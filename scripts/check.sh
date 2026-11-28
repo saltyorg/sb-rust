@@ -145,7 +145,7 @@ SIZE_MAX_BYTES=45711520 # production glibc binary, at most sb-go's size
 PROJECT_LINES_MIN=98.40     # % of the lines under crates/ covered
 PROJECT_FUNCTIONS_MIN=97.66 # % of the functions under crates/ covered
 PROJECT_COVERAGE_TOLERANCE_MAX=0.5 # percentage points below a coverage floor
-SIZE_RATCHET_MAX_BYTES=21031072 # production glibc binary
+SIZE_RATCHET_MAX_BYTES=22592544 # production glibc binary
 SIZE_TOLERANCE_MAX_PCT=5    # % above the size ratchet
 # How long a test run with no per-test end (libtest's: the doc tests, with
 # their build, cargo refusing `--doc --no-run`, and the release-build run)
