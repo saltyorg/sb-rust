@@ -32,6 +32,20 @@ to other specs"). It is one plan, in the slices listed at the end.
    `who`. It reads `/usr/share/misc/pci.ids` (Ubuntu's `pci.ids`
    package, which pciutils depends on) for GPU names when the file is
    there; without it GPUs show by number.
+   *Amended 2026-11-28 (the maintainer's decision): every source sb motd
+   reads must be on a default 22.04, 24.04 and 26.04 server install (the
+   `ubuntu-minimal`, `ubuntu-standard`, `ubuntu-server` and
+   `openssh-server` seeds); what Saltbox installs is no source. A default
+   26.04 has no `last` (Ubuntu moved it to `wtmpdb`, which no seed
+   installs), so Last login reads `/var/log/wtmp` itself, and User
+   Sessions and Services ask systemd over D-Bus
+   ([ADR-032](../decisions/ADR-032-systemd-over-d-bus.md)), not
+   `loginctl` and `systemctl`. The banner's `toilet` and `boxes` stay
+   (decision 1; the maintainer's decision of the same day), and so do
+   update-notifier's scripts and `apt list`, Package Status' fallbacks
+   (`update-notifier-common` is on a default install through
+   `ubuntu-server`). The sources are in
+   `docs/platform-notes/motd-sources.md`.*
 4. **motd.yml** is `<saltbox root>/motd.yml` (`SB_SALTBOX_DIR` or
    `/srv/git/saltbox`). It is optional. Saltbox writes it with real
    credentials only for the `motd-generate-config` tag (0600, owned by the
@@ -236,10 +250,10 @@ mount points.
 | Memory Usage | `procfs::Meminfo`: MemAvailable, or else Free+Cached+Buffers; sb-go's `xG used, free, cached, available, total` | `/proc/meminfo` |
 | Package Status | update-notifier's `updates-available` file, then `/usr/lib/update-notifier/apt-check --human-readable --no-esm-messages`, then `apt list --upgradable` (children, 5 s each; `motd/info.go:372-570`) | same |
 | Reboot Status | `/var/run/reboot-required` and `.pkgs`; without the flag file the line is hidden (difference 37) | the same files, then `/usr/lib/update-notifier/update-motd-reboot-required` |
-| User Sessions | `loginctl list-sessions --output=json` up to 24.04, `--json=short` after, counting user sessions, then one `loginctl show-session -p Id -p State <ids>` to leave out the closing ones (decision 6, Difference 7) | `who` |
-| Last login | `last -w -n 5` (decision 6), with sb-go's text `user at Day Mon D HH:MM until HH:MM (dur) from IP` | `last -n 5`, then `lastlog -u root`, then `who -u` |
+| User Sessions | logind over D-Bus (sb-host's `logind`): `org.freedesktop.login1.Manager.ListSessions`, then each session's `Class` and `State` properties, counting the sessions of a login's class that aren't `closing` (decision 6, Difference 7; *amended 2026-11-28, ADR-032: was `loginctl list-sessions` and `show-session`*) | `who` |
+| Last login | `/var/log/wtmp` read by sb, glibc's `struct utmp` records newest first, the login chosen and its end read by util-linux `last`'s rules (decision 6, "Last login" below), with sb-go's text `user at Day Mon D HH:MM until HH:MM (dur) from IP` (*amended 2026-11-28: was `last -w -n 5`*) | `last -n 5`, then `lastlog -u root`, then `who -u` |
 | Disk Usage | `procfs` mountinfo plus `rustix::fs::statvfs`, with df's rules (below) and the bar of decision 8 | `df -H -x … --output=target,pcent,size` |
-| Services | `sb_host::services(filters)` with motd.yml's `systemd` additions and display names (`motd/systemd.go`) | `host.GetFilteredServices` |
+| Services | `sb_host::services(filters)` with motd.yml's `systemd` additions and display names (`motd/systemd.go`); the list comes from systemd's manager over D-Bus (*amended 2026-11-28, ADR-032, the host spec's service list: was systemctl's JSON*) | `host.GetFilteredServices` |
 | Docker | sb-docker's `connect::rows`, `sb docker ps`'s rows (decision 13) | `systemctl is-active docker`, `docker ps -a` |
 | Traefik | the same listing's `traefik` row, then reqwest `GET http://traefik:8080/api/http/routers` with a 3 s connect timeout (decision 15), its client without the platform's root certificates for a plain-http base and no proxy variable | `docker ps`, `curl` |
 | Certificates | Traefik's API: `GET /api/overview`'s `certificates` counts and `GET /api/certificates?sortBy=validUntil&per_page=1`'s one certificate, alongside the routers request (decision 27, below) | none (Difference 34) |
@@ -280,6 +294,89 @@ mount points.
   rTorrent's multicall, which list every torrent, are read whole up to
   64 and 16 MiB, and a larger answer is an error line (verification
   notes, M45).
+
+**Last login, from wtmp** (decision 6, Difference 8; the maintainer,
+2026-11-28). These rules are the reference for sb-go too.
+- **The file** is `/var/log/wtmp` (`SB_MOTD_WTMP` in the tests), mode
+  0664 `root:utmp` on every release, so any user may read it. sshd writes
+  it on all three releases (the platform note).
+- **The records** are glibc's `struct utmp`, in the machine's byte order,
+  as each release's headers and compilers lay it out (glibc 2.35, 2.39
+  and 2.43, `bits/utmp.h`; `__WORDSIZE_TIME64_COMPAT32` is 1 on x86_64
+  and 0 on aarch64):
+
+  | Field | amd64 offset, size | arm64 offset, size |
+  |---|---|---|
+  | `ut_type` (short) | 0, 2 | 0, 2 |
+  | `ut_pid` | 4, 4 | 4, 4 |
+  | `ut_line` | 8, 32 | 8, 32 |
+  | `ut_user` | 44, 32 | 44, 32 |
+  | `ut_host` | 76, 256 | 76, 256 |
+  | `ut_tv.tv_sec` | 340, 4 (unsigned from glibc 2.40, signed before; read unsigned) | 344, 8 (signed) |
+  | the record | 384 | 400 |
+
+  A text field ends at its first NUL or at its end (`last`'s
+  `mem2strcpy`). Whole records are read from the file's start; a partial
+  record at the end is left out, as glibc's reader stops at a short read.
+  util-linux `last` aligns its reads to the file's end instead, so a
+  partial tail would shift every record it reads.
+- **The walk** is util-linux `last`'s `process_wtmp_file` without
+  options (`login-utils/last.c` at v2.39.3, the same in v2.37.2 and
+  v2.41.3 for these rules:
+  https://github.com/util-linux/util-linux/blob/v2.39.3/login-utils/last.c),
+  newest record first:
+  1. A record's type is corrected as `last` corrects it: a `ut_line`
+     starting with `~` is a shutdown (user `shutdown`), a boot (`reboot`)
+     or a run level (`runlevel`); otherwise a record that isn't a
+     `DEAD_PROCESS` (8) with a user and a line, the user not starting
+     with `LOGIN`, is a `USER_PROCESS` (7), and one without a user is a
+     `DEAD_PROCESS`.
+  2. A shutdown, a boot, and a run level `0` or `6` (`ut_pid & 255`) end
+     the boot that the records after it belonged to: the logouts seen so
+     far are forgotten, and a login older than it ended `down` after a
+     shutdown, else `crash`, at that record's time.
+  3. A `DEAD_PROCESS` with a line is a logout, kept by its line.
+  4. The first `USER_PROCESS` is the last login. Its end is the nearest
+     newer logout kept for its line; else, after a boot ended (2), `down` or `crash`; else it is
+     open: still logged in, unless `last`'s `is_phantom` says it's gone.
+     It is gone when its time is before this boot (now less
+     `CLOCK_BOOTTIME`, `last`'s `get_boot_time` in `lib/monotonic.c`;
+     `/proc/stat`'s `btime` is the same second), when the user isn't known (`getpwnam`), when
+     `/proc/<ut_pid>/loginuid` reads another uid or no number, or, without
+     that file, when `/dev/<ut_line>` is missing or owned by another uid.
+  5. No login, and a missing, unreadable or empty file, read `No recent
+     logins`. sb-go's `-n 5` window, in which five newer boots hid a
+     login, is gone: the newest login shows however many boots came
+     after it.
+- **The text** keeps sb-go's forms, the user, date, end and source in
+  the value colour:
+
+  | Case | Text |
+  |---|---|
+  | logged out | `sbuser at Sat Nov 28 02:05 until 02:06 (00:01) from 192.0.2.9` |
+  | still logged in | `sbuser at Sat Nov 28 02:05 (still logged in) from 192.0.2.9` |
+  | gone, no logout recorded | `sbuser at Sat Nov 28 02:05 from 192.0.2.9` |
+  | ended by a shutdown or a crash | `sbuser at Sat Nov 28 02:05 until down (00:01) from 192.0.2.9`, `... until crash (1+02:03) from ...` |
+  | no host (a console) | `... from local` |
+  | none | `No recent logins` |
+
+  The date is `last`'s ctime form cut to the minute with the day
+  unpadded (`%a %b %-d %H:%M`; sb-go joined `last`'s fields with one
+  space), the end `%H:%M`, both in the local zone (`/etc/localtime`, else
+  UTC; `TZ` isn't read, as the log viewer's). The duration is `last`'s
+  `list`: `D+HH:MM` from a day on, else `HH:MM`, minutes and, past a day,
+  hours without a sign, and `-00:MM` for less than an hour below zero
+  (a clock set back). The source is `ut_host`
+  as written, whole (sb-go's `last -n 5` cut it at 16 columns and the
+  user at 8), and `local` when it is empty.
+- **On 26.04** wtmp holds logins only: systemd 259 ships no `/run/utmp`
+  and no `systemd-update-utmp`, so glibc's `logout()` fails at every
+  logout, and OpenSSH writes the logout record only when it succeeded
+  (`syslogin_perform_logout`,
+  https://github.com/openssh/openssh-portable/blob/V_10_2_P1/loginrec.c).
+  No boot or shutdown is recorded either. So the last login never reads
+  `until …`: it is `(still logged in)` while its process lives, and
+  `user at Day Mon D HH:MM from IP` once it is gone.
 
 **Disk Usage, df's rules.** The mounts come from `/proc/self/mountinfo`.
 - The filesystem types tmpfs, overlay, fuse.mergerfs and fuse.rclone are
@@ -462,10 +559,32 @@ never reach stdout, stderr or the run log.
      `tty` for either); and, under pam_motd on 22.04 and 24.04, the login
      being made, which utmp gets only after pam_motd has run (the
      platform note).
+   - *Amended 2026-11-28 (the maintainer's decision, ADR-032): the
+     sessions come from logind over D-Bus, `ListSessions` and each
+     session's `Class` and `State` properties, in place of `loginctl`'s
+     list and its `show-session` child. The counting stays: the classes
+     above and `closing` sessions are left out. D-Bus has every
+     session's class on every release, where `loginctl`'s list had it on
+     259 only; a command run over SSH without a terminal is of class
+     `user` on all three (the platform note), so it still counts. A
+     session whose class or state can't be read counts, as one that
+     `show-session` didn't answer for did. Without an answer from the
+     bus within sb-go's 5 s (dbus stopped, an error), the line reads
+     `No active sessions`, as a failed `loginctl` did, and the run log
+     gets the cause.*
 8. **Last login comes from `last` alone.** The `lastlog` and `who -u`
    fallbacks are dropped (decision 6), and a failure reads `No recent
    logins`. It runs `last -w -n 5`: a long user or an IPv6 source shows
    whole, where sb-go's `last -n 5` cut them at 8 and 16 columns.
+   *Amended 2026-11-28 (the maintainer's decision): Last login reads
+   `/var/log/wtmp` itself, by `last`'s rules ("Last login, from wtmp"
+   above), as a default 26.04 has no `last`. The user and the source are
+   whole, as with `-w`. Three texts differ from sb-go's reading of
+   `last`: a login that is gone without a logout record reads `user at
+   … from IP`, where sb-go read util-linux's `gone - no logout` as
+   `until no ()`; a source without a `.` or `:` (a host name) shows as
+   written, where sb-go took it for the date and showed `local`; and on
+   26.04, where wtmp has no logouts, no login reads `until …`.*
 9. **Distribution, Kernel, Uptime, Load Averages, Processes and Disk
    Usage run no children** (decision 16). They show the same text, which
    the container matrix checks against the tools on each release.
@@ -663,13 +782,15 @@ Cargo.lock.
 | Crate | Version | Why | Docs | In Cargo.lock |
 |---|---|---|---|---|
 | reqwest (rustls) through `sb_config::http::Http` | 0.13.5 | the thin HTTP clients (map policy 3) | https://docs.rs/reqwest/0.13.5/reqwest/ | yes, in sb |
-| serde, serde_json | 1.0.154 | every JSON API, loginctl's JSON | https://docs.rs/serde_json/1.0.154/serde_json/ | yes, in sb |
+| serde, serde_json | 1.0.154 | every JSON API | https://docs.rs/serde_json/1.0.154/serde_json/ | yes, in sb |
 | quick-xml | 0.42.0 | rTorrent's XML-RPC: write `methodCall`, read `methodResponse` (int, i4, i8, string, array, fault) | https://docs.rs/quick-xml/0.42.0/quick_xml/ | yes |
 | procfs (`default-features = false`) | 0.18.0 | meminfo, loadavg, uptime, the process list, mountinfo (cpuinfo in the tests, the scan's reference); 23.7M downloads in 90 days | https://docs.rs/procfs/0.18.0/procfs/ | **no** |
 | rustix (`system`, `fs`) | 1.1.6 | `uname`, `statvfs` | https://docs.rs/rustix/1.1.6/rustix/system/fn.uname.html, https://docs.rs/rustix/1.1.6/rustix/fs/fn.statvfs.html | yes, in sb |
+| rustix (`time`) | 1.1.6 | Last login's boot time, `CLOCK_BOOTTIME` as `last`'s `get_boot_time` reads it (*added 2026-11-28*) | https://docs.rs/rustix/1.1.6/rustix/time/fn.clock_gettime.html | yes, in sb |
+| nix (`user`) | 0.31.3 | Last login's user lookup, `getpwnam_r`, as `last`'s `is_phantom` (*added 2026-11-28*) | https://docs.rs/nix/0.31.3/nix/unistd/struct.User.html#method.from_name | yes, in sb |
 | shlex | 2.0.1 | `--banner-file-toilet` args | https://docs.rs/shlex/2.0.1/shlex/fn.split.html | yes |
 | regex | 1.13.1 | `--share`'s candidates for IP addresses, each confirmed by `std::net::IpAddr`'s parser | https://docs.rs/regex/1.13.1/regex/ | yes, in sb |
-| jiff | 0.2.38 | last-login times, if a later task needs them (M40 passes `last`'s date through as text, as sb-go does) | https://docs.rs/jiff/0.2.38/jiff/ | yes, in sb |
+| jiff | 0.2.38 | last-login times in the local zone (`TimeZone::tzif` on `/etc/localtime`; *amended 2026-11-28: M40 passed `last`'s date through as text*) | https://docs.rs/jiff/0.2.38/jiff/ | yes, in sb |
 | tokio, tokio-util, futures-util | workspace | tasks, `CancellationToken`, timeouts | https://docs.rs/tokio/latest/tokio/time/fn.timeout.html | yes |
 | sb-cli-core, sb-term-ui, sb-exec, sb-host, sb-config, sb-docker | workspace | startup and run log, paint/`DisplayText`/bar, children, services, motd.yml and HTTP, containers | — | yes |
 | insta, assert_cmd, `sb_config::testing::Fake`, sb-docker's `testing` | workspace | tests only | — | yes |
@@ -679,13 +800,34 @@ Cargo.lock.
   (sysinfo-0.40.0 `src/unix/linux/system.rs:614-624`). It stays for
   host's release check.
 - sysinfo `disk` gives no `f_bfree`, so it can't reproduce df's percent.
-- logind over D-Bus (zbus) or sd-login (the `systemd` and `libsystemd`
+- ~~logind over D-Bus (zbus) or sd-login (the `systemd` and `libsystemd`
   crates) for User Sessions: sb has no D-Bus dependency (tui spec) and
   links nothing from libsystemd (ADR-020); `loginctl` is decision 6's
-  source.
+  source.~~ *Reversed 2026-11-28 (the maintainer's decision, ADR-032):
+  User Sessions and Services ask logind and systemd over D-Bus, with
+  zbus. sd-login stays out (ADR-020: nothing linked from libsystemd).
+  Also not used, in ADR-032: logind's `/run/systemd/sessions/<id>` files
+  (each starts "This is private data. Do not parse."), systemd's private
+  socket (0700 on 24.04 and 26.04, and its protocol isn't stable), and
+  Varlink (259 alone, and it lists neither sessions nor timers' next
+  runs).*
 - utmp-rs for Last login: stale, and 26.04's `last` is wtmpdb's, whose
   records are no utmp file (M40).
 - `utmp-rs` is stale, and utmp is going away.
+  *Amended 2026-11-28: Last login reads wtmp with sb's own decoder, the
+  domain logic of `last`'s rules beside a fixed record layout. utmp-rs
+  0.4.0 still doesn't fit: its last release is 2024-09-27, it has 11,885
+  downloads in 90 days and 3 dependents (crates.io, 2026-11-28); it reads
+  `tv_sec` signed on amd64, where glibc 2.43 writes it unsigned; it fails
+  an entry whose user isn't UTF-8; and it would add the `time` crate and
+  zerocopy 0.7 beside sb's jiff. The rules over the records are `last`'s
+  in any case, which no crate has.*
+- wtmpdb's database (rusqlite), lastlog2, `/var/log/lastlog` and the
+  journal for Last login (*2026-11-28*): wtmpdb and lastlog2 aren't on a
+  default install; lastlog has no logouts and is sized by the highest
+  uid; the journal's sshd and logind messages differ by release (26.04's
+  `sshd-session`), hold the login being made already, and last as long
+  as the journal's retention.
 - `dxr`, `qbit-rs`, starr-like crates: map policy 3.
 - figlet-rs: decision 1.
 - rs-release 0.1.12 for os-release: it fails the whole file on a line
@@ -712,6 +854,10 @@ Cargo.lock.
 **Binary size.** procfs's cost is measured on the production binary when
 it lands; the GPU parser is a few hundred lines of std. An ADR follows
 only if the growth crosses the ratchet's tolerance.
+
+*Amended 2026-11-28:* the D-Bus client for User Sessions and Services is
+sb-host's, on zbus and zbus_systemd (ADR-032, its sizes and the host
+spec's Tech Stack); motd takes no D-Bus crate of its own.
 
 ## Commands
 
@@ -740,7 +886,7 @@ crates/motd/                 sb-motd
   src/gpu.rs                 sysfs scan, the host's pci.ids parser
   src/disk.rs                mountinfo, statvfs, df's rules, bars
   src/packages.rs            package and reboot status
-  src/logins.rs              loginctl sessions, last
+  src/logins.rs              User Sessions (sb-host's logind), Last login (wtmp)
   src/services.rs            Services (host's list, display names)
   src/docker.rs              Docker and Traefik
   src/providers/             arr, plex, emby, jellyfin, sabnzbd, nzbget, qbittorrent, rtorrent
@@ -785,7 +931,12 @@ Nothing touches a real host's state, and every fixture is synthetic.
     (https://docs.rs/procfs/0.18.0/procfs/trait.FromRead.html), sysfs
     trees in a temporary directory, mountinfo plus statvfs results, and
     loginctl and `last` outputs captured from the matrix containers
-    (synthetic users);
+    (synthetic users) (*amended 2026-11-28: wtmp records the tests build,
+    in each architecture's layout: a login alone, one with its logout, a
+    reboot and a shutdown after a login, a long user, an IPv6 host, a
+    truncated and an empty file, and a session whose process lives or is
+    gone; logind's and systemd's answers from a fake bus, sb-host's
+    `bus::testing`, never the host's*);
   - df's percent and `-H` sizes (cases taken from coreutils' rounding);
   - procps' uptime forms;
   - GPU names from a synthetic fixture `pci.ids` (written by hand in the
@@ -838,6 +989,8 @@ Nothing touches a real host's state, and every fixture is synthetic.
   (`sortBy=validUntil&per_page=1`).
 - **Children** run as stand-in programs first on `PATH`, as exec's and
   host's tests do: `toilet`, `boxes`, `loginctl`, `last`, `systemctl`.
+  (*Amended 2026-11-28: `toilet` and `boxes`; the bus is a fake, and
+  wtmp a file the test writes.*)
   update-notifier's absolute paths come from a `Paths` value the tests
   point at a temporary directory. Cases: missing, failing, hanging past
   5 s, and odd output.
@@ -870,6 +1023,17 @@ Nothing touches a real host's state, and every fixture is synthetic.
     lines equal lspci's for the same devices, from the container's own
     pci.ids;
   - `who` against logind's count, and the parsing of `last`.
+  - *Amended 2026-11-28 (the maintainer's decision): every release is a
+    default install, the `ubuntu-minimal`, `ubuntu-standard`,
+    `ubuntu-server` and `openssh-server` seeds and nothing else (no
+    wtmpdb: an earlier run installed it, which hid that a default 26.04
+    has no `last`). The tools for the comparisons that need one
+    (`lsb_release`, `lspci`) are those the seeds bring. User Sessions and
+    Last login are checked against real SSH logins, as root and as a
+    normal user, under pam_motd and run by hand, and once more with
+    dbus stopped; Services against systemd's own list. wtmp's arm64
+    layout is checked on each release's arm64 root under QEMU, with
+    records sshd wrote there.*
   - The results go to `docs/platform-notes/motd-sources.md` with the
     versions and method, and no host details. A form that differs between
     releases is pinned per release in the unit tests.
@@ -1095,6 +1259,10 @@ Nothing touches a real host's state, and every fixture is synthetic.
      verification notes).
    - The first entry that isn't a reboot, shutdown or wtmp line is shown,
      as in sb-go.
+   - *Amended 2026-11-28 (the maintainer's decision): sessions come from
+     logind over D-Bus (ADR-032), and the last login from
+     `/var/log/wtmp`, read by `last`'s rules ("Last login, from wtmp"),
+     both checked on the three releases' default installs (Testing).*
 7. **`--share` masks IPs and hosts everywhere** (decided.md E-Q6, with
    the maintainer's brief of 2026-11-13).
    - IPs read `xxx.xxx.xxx.xxx` and `xxxx:xxxx:xxxx:xxxx` (sb-go's
@@ -1155,6 +1323,9 @@ Nothing touches a real host's state, and every fixture is synthetic.
     because sysinfo exposes neither key. Children remain only where no file
     or call answers: update-notifier's two scripts, `apt list`,
     `loginctl`, `last`, `toilet`, `boxes`, `systemctl` (inside host).
+    *Amended 2026-11-28: update-notifier's two scripts, `apt list`,
+    `toilet` and `boxes`; sessions and services are D-Bus calls
+    (ADR-032), and Last login reads wtmp.*
 17. **motd.yml is read once** through config's `check_file(settings,
     "motd.yml")`, the one per-file check `sb edit` uses too (cli-core's
     `read_small` at 1 MiB, `sb_config::parse` with ADR-022's acceptance,
@@ -1237,6 +1408,29 @@ Nothing touches a real host's state, and every fixture is synthetic.
   made, so Last login shows it ("still logged in"); on 22.04 and 24.04
   sshd writes wtmp after pam_motd, so the previous login shows (the
   M40 matrix). sb-go behaves the same; sb doesn't change it.
+  *Amended 2026-11-28: that 26.04 run had wtmpdb installed, which a
+  default 26.04 lacks. On default installs sshd writes the login to wtmp
+  after pam_motd on all three releases, so Last login shows the previous
+  login everywhere (the platform note).*
+- **26.04 records no logout** (2026-11-28). systemd 259 ships no
+  `/run/utmp`, so glibc's `logout()` fails at each SSH logout and OpenSSH
+  writes no logout record to wtmp; no boot or shutdown is recorded
+  either. Last login there never shows `until HH:MM (duration)`, and
+  whether the login is still open comes from `last`'s process check
+  alone ("Last login, from wtmp"). Only the journal holds when a 26.04
+  login ended (logind's "Removed session"), which sb doesn't read for it.
+- **wtmp is rotated** (logrotate's monthly `wtmp` entry): right after a
+  rotation it is empty, and Last login reads `No recent logins` until
+  the next login, as `last` does. sb doesn't read `wtmp.1`.
+- **wtmp's time is 32 bits on amd64:** signed up to glibc 2.39 (22.04,
+  24.04), so its records end in 2038 there; unsigned from 2.40 (26.04),
+  to 2106. arm64's is 64 bits.
+- **A console login** through `login(1)`, and hosts made from cloud
+  images rather than the server seeds, weren't part of the matrix.
+- **User Sessions and Services need dbus-daemon** (ADR-032), which every
+  default install runs; without it they read `No active sessions` and
+  the services' error line, as `loginctl` and `systemctl` failed then
+  too.
 - **GPU names are as current as the host's pci.ids**, as lspci's are;
   `update-pciids` or a newer `pci.ids` package refreshes both.
 - **The 30 s cap is sb-go's.** A source that hangs still delays the login

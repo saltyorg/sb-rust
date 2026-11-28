@@ -66,6 +66,14 @@ left out: benchmark.go and the journal log stream (Scope).
    probe.* The
    texts motd shows stay sb-go's (motd/systemd.go). proto-logs' picker status
    rule belongs to the picker in `tui`, not here.
+   *Amended 2026-11-28 (the maintainer's decision,
+   [ADR-032](../decisions/ADR-032-systemd-over-d-bus.md)): the facts come
+   from systemd's manager over D-Bus, its documented stable interface
+   (https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html),
+   through zbus and zbus_systemd's typed proxies, not from systemctl.
+   Times are D-Bus's microseconds since the epoch, so nothing is parsed;
+   0 is no time. logind's sessions, for motd's User Sessions, come the
+   same way (`logind`, below).*
 5. **The supported lists stay in host:**
    - the runtime list (22.04, 24.04, 26.04), already here;
    - setup's list (24.04, 26.04).
@@ -393,7 +401,39 @@ name `docker`. `with_additional(names)` adds motd's configured names, with
 unit file is left out, as sb-go leaves out `not-found` units. The result
 is sorted by name, without duplicates, and `not-found` units are dropped.
 
-**How it is read.** Each call below is a capture with a 10 s timeout.
+*Amended 2026-11-28 (ADR-032): how it is read, over D-Bus.* One
+connection to the system bus (`DBUS_SYSTEM_BUS_ADDRESS`, else
+`/var/run/dbus/system_bus_socket`, as zbus and sd-bus find it), then two
+rounds, each limited to 10 s, at most 20 s in all, and each ended by the
+caller's token:
+1. `org.freedesktop.systemd1.Manager.ListUnitsByPatterns([], patterns)`
+   with the `.service` and `.timer` patterns below, beside
+   `ListUnitFilesByPatterns([], patterns)` with the `.service` ones (the
+   calls `systemctl list-units --all` and `list-unit-files` make; a unit
+   file's name is its path's last part). Connecting is part of this
+   round.
+2. At once: each selected matched unit's `ActiveEnterTimestamp` and
+   `StateChangeTimestamp` (`org.freedesktop.systemd1.Unit`), on the
+   object path the listing gave (a unit only on disk, not loaded, has
+   neither, as `show` gave `n/a`); and each matched service's timer's
+   `Triggers`, `NextElapseUSecRealtime` and `NextElapseUSecMonotonic`.
+   A timer's next run is systemctl's `calc_next_elapse` from
+   `list-timers`: with a monotonic time set (not 0 or `UINT64_MAX`), the
+   realtime now plus its distance from the monotonic now, the earlier of
+   that and the realtime time when that is set too; else the realtime
+   time (src/systemctl/systemctl-list-units.c at v249, v255 and v259:
+   https://github.com/systemd/systemd/blob/v255/src/systemctl/systemctl-list-units.c).
+   The service it is for is each unit the timer triggers, as
+   `list-timers`' `activates`. Only the matched services' own timers
+   (`<name>.timer`) are read, where `list-timers --all` read every
+   timer: a timer of another name that triggers a matched service isn't
+   seen.
+The rules of the steps below (patterns, matching, the selection) are
+unchanged. A failed connection or listing is the error below, its cause
+zbus's; a failed property read leaves that service's fields empty, and
+the run log gets why.
+
+**How it is read** (until 2026-11-28). Each call below is a capture with a 10 s timeout.
 The two listings are scoped by the filters' patterns, after `--`: a
 prefix filter is `<prefix>*`, an exact name (a default or one of motd's
 configured services) `<name>`, each as `<…>.service` (and `<…>.timer`
@@ -459,6 +499,20 @@ Services slice and tui's first slice comes first.
   the monotonic timestamp and `/proc/uptime`, falling back to the wall
   clock. The UTC wall-clock timestamp gives the same value in one step.
 
+### logind's sessions (*added 2026-11-28, ADR-032*)
+
+`Logind::sessions()` lists logind's sessions for motd's User Sessions
+(motd spec, Difference 7): `org.freedesktop.login1.Manager.ListSessions`,
+then each session's `Class` and `State` properties at once, on the
+object path the list gave
+(https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html).
+Each session is its ID with its class and state, `None` where the
+property couldn't be read (a session gone between the calls); which ones
+count is motd's rule. The whole call is limited to 5 s (sb-go's limit
+for `who`); no bus, a refused connection, an error or the limit is
+`SessionsError`, with zbus's cause. Both the system bus and these reads
+are open to every user.
+
 ### Differences from sb-go (the complete list)
 
 Pinned tests are named in Success criteria.
@@ -475,11 +529,12 @@ Pinned tests are named in Success criteria.
    sb-go's verbose and debug messages go to the run log (assumption 2).
 6. **The service list reads systemctl's JSON.** It also shows unloaded,
    disabled leftovers. One listing error replaces sb-go's per-pattern
-   text.
+   text. *Amended 2026-11-28 (ADR-032): it reads systemd over D-Bus.*
 7. **Timeouts sb-go doesn't have:** 10 s on `package_installed`'s
    `dpkg-query` for python-env (until its libpq-dev check went,
    2026-11-21; sb-go's desktop check already had 5 s, which stays),
-   10 s on each `systemctl` query, and 5 s on `lsb_release`. A hung call would hang sb-go.
+   10 s on each `systemctl` query (*2026-11-28: on each of the service
+   list's two D-Bus rounds*), and 5 s on `lsb_release`. A hung call would hang sb-go.
 8. **`add_repositories` writes atomically,** keeping owner and mode,
    instead of truncating in place.
 9. **The runtime comes from the active-enter wall-clock timestamp**
@@ -580,7 +635,14 @@ what both do.
   (journal spec, assumption 3 and API: a correction to this list), and
   for the wake wait's `poll`, `journal::FollowWait`. Not `AsyncFd`, whose
   constructors 1.54.1 deprecates as unsound (journal spec, decision 12)
-- **serde and serde_json:** systemctl's JSON
+- **serde and serde_json:** systemctl's JSON (*until 2026-11-28*)
+- **zbus 6.5 and zbus_systemd 0.26201** (*added 2026-11-28, ADR-032*):
+  the system bus client, zbus with no default features and `tokio` and
+  `proxy` (its `service` and `p2p` only in the `testing` feature, for
+  the fake bus); zbus_systemd's generated proxies, its `login1` and
+  `systemd1` features, `zbus-async-tokio`. zbus: 46.5 M downloads in 90
+  days, 778 dependents; zbus_systemd: 0.83 M in 90 days, released with
+  each systemd version (crates.io, 2026-11-28)
 - **jiff 0.2:** times
 - **tempfile 3:** atomic saves
 - **thiserror:** errors, one enum per part, with sb-go's texts
@@ -655,7 +717,11 @@ fn installed(status: &str) -> bool {
     kept.
   - **systemctl parsing:** JSON fixtures from systemd 249 (22.04), 255
     (24.04) and 26.04's systemd. Also `format_duration`,
-    `format_next_in` and the matching rules.
+    `format_next_in` and the matching rules. *Amended 2026-11-28: the
+    service list and logind's sessions against a fake bus in the test
+    (`bus::testing`: a peer-to-peer zbus server that answers `Hello` and
+    serves invented units, timers and sessions), never the host's bus;
+    `calc_next_elapse` on invented times.*
   - **Ownership on a temp tree** through an injected lchown: an unknown
     user skips; a symlink is changed and its target isn't; a symlinked
     root changes only the link; a vanished entry is skipped.

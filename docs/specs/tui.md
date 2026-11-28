@@ -837,7 +837,9 @@ no real systemctl.
   container logged in the window, at most Saltbox's 30 MiB of rotated
   log (M73's security pass).
 - **Services have no live signal:** a change shows within the 5 s
-  refresh (no D-Bus dependency, proto-logs).
+  refresh (no D-Bus dependency, proto-logs). *Amended 2026-11-28: the
+  list itself now comes over D-Bus (ADR-032); the picker still reads it
+  every 5 s and subscribes to no signal.*
 
 ## Whole-log search, save and print (the log viewer)
 
