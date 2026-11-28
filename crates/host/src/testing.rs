@@ -21,8 +21,16 @@ pub(crate) struct Ran {
 pub(crate) async fn in_step(
     body: impl AsyncFnOnce(&mut sb_term_ui::Step, &sb_cli_core::cancel::Shutdown) -> anyhow::Result<()>,
 ) -> Ran {
+    in_step_on(indicatif::InMemoryTerm::new(60, 400), body).await
+}
+
+/// [`in_step`] drawing on `term`, which the test can read while `body`
+/// runs (a step's line shown is an event to wait for).
+pub(crate) async fn in_step_on(
+    term: indicatif::InMemoryTerm,
+    body: impl AsyncFnOnce(&mut sb_term_ui::Step, &sb_cli_core::cancel::Shutdown) -> anyhow::Result<()>,
+) -> Ran {
     use sb_term_ui::{Labels, Options, Runner, Target};
-    let term = indicatif::InMemoryTerm::new(60, 400);
     let options = Options {
         target: Target::InMemory {
             term: term.clone(),

@@ -86,7 +86,7 @@ invented; no test reads the host's data.
 - [x] 4.2: signal tests end on events and on bounds measured at the
       moment.
 - [x] 4.3: the double-click tests stretch the drain instead of retrying.
-- [ ] 4.4: host's and docker's fixed delays wait for state.
+- [x] 4.4: host's and docker's fixed delays wait for state.
 - [ ] 4.5: ops' Ctrl-C follows the event it is meant to follow; the
       helper fails out loud.
 - [ ] 4.6: thin PTY and motd margins.

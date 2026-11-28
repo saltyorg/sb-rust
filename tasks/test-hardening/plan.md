@@ -1561,7 +1561,7 @@ For each, assert the guard reports the matching rule.
 - Wait for `calls.log` before signalling.
 - Wait for the step's retry line on the in-memory terminal, or a seam that marks "in delay".
 - Use a 2 s hung-check timeout.
-- The give-up test's schedule assertions move to the paused clock. The real-time test keeps "timed out, at least 3 polls".
+- The give-up test's schedule assertions move to the paused clock. The real-time test keeps "timed out, not before the limit, 3 polls at most" (a stall only takes polls away, as sb-go's timer does).
 
 **Acceptance:**
 - [ ] Each test passes with a planted SIGSTOP of 1 s of the stand-in, the stall B5 names.

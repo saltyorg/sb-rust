@@ -305,7 +305,9 @@ mod tests {
             "echo none; exec sleep 60",
         );
         let mut setup = Setup::new().with_detect_virt(program);
-        setup.timeout = Duration::from_millis(200);
+        // Long enough that a loaded host still gets the `none` out before
+        // it; the check's own timeout is what's tested, not its length.
+        setup.timeout = Duration::from_secs(2);
         let error = setup
             .check_lxc(&CancellationToken::new())
             .await

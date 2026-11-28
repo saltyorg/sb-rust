@@ -841,11 +841,13 @@ mod tests {
         assert!(!shown.contains('\u{1b}'), "{shown:?}");
     }
 
-    /// At its limit: sb-go's timeout, the first poll at once, the last at
-    /// the limit and no sleep after it, so a limit of two intervals takes
-    /// three polls and ends at the limit, not an interval past it (real
-    /// time: tokio's paused clock runs ahead while a real socket waits;
-    /// [`wait_until`]'s own tests run the schedule on it).
+    /// At its limit: sb-go's timeout, after the polls the limit holds (a
+    /// limit of two intervals: three at most, fewer when a loaded host
+    /// delays them, as sb-go's timer does), and not before the limit.
+    /// Real time: tokio's paused clock runs ahead while a real socket
+    /// waits. The schedule itself (three polls, the last at the limit, no
+    /// sleep after it) is tested on the paused clock, where a loaded host
+    /// can't move it: `a_limit_of_two_intervals_polls_three_times`.
     #[tokio::test]
     async fn the_wait_gives_up_at_its_limit() {
         let fake = FakeController::start().expect("fake");
@@ -856,9 +858,8 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(c.wait(&job("job-1")).await, Err(ControlError::Timeout));
         let elapsed = started.elapsed();
-        assert_eq!(fake.seen().len(), 3);
+        assert!((1..=3).contains(&fake.seen().len()), "{:?}", fake.seen());
         assert!(elapsed >= limit, "{elapsed:?}");
-        assert!(elapsed < limit + interval, "{elapsed:?}");
         assert_eq!(
             ControlError::Timeout.to_string(),
             "timeout waiting for job completion"
@@ -1180,6 +1181,24 @@ mod tests {
         assert_eq!(ended, Err(ControlError::Timeout));
         assert_eq!(asked, [0, 9, 18, 27, 36, 45, 54, 60]);
         assert_eq!(started.elapsed(), Duration::from_secs(64));
+    }
+
+    /// A limit of two intervals, the polls answering at once: the first
+    /// poll at once, the last at the limit, and the wait ends there, not
+    /// an interval past it.
+    #[tokio::test(start_paused = true)]
+    async fn a_limit_of_two_intervals_polls_three_times() {
+        let interval = Duration::from_millis(300);
+        let started = tokio::time::Instant::now();
+        let mut asked = Vec::new();
+        let ended = wait_until(interval * 2, interval, interval, || {
+            asked.push(started.elapsed());
+            async { Ok(Polled::Waiting) }
+        })
+        .await;
+        assert_eq!(ended, Err(ControlError::Timeout));
+        assert_eq!(asked, [Duration::ZERO, interval, interval * 2]);
+        assert_eq!(started.elapsed(), interval * 2);
     }
 
     /// A failed poll at the limit ends the wait with its error, whatever
