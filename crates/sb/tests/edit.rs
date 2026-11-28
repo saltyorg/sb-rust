@@ -1044,7 +1044,7 @@ fn ctrl_c_at_the_question_interrupts() {
 }
 
 /// `signal` sent to sb from outside while it waits at the question: sb
-/// ends by that signal (cli-core spec, "Cancellation"), within 2 s, with
+/// ends by that signal (cli-core spec, "Cancellation"), promptly, with
 /// "interrupted" on the screen, the run log's ending written, the
 /// terminal restored and the editor not run again.
 fn a_signal_at_the_question_ends_sb(signal: Signal, name: &str) {
@@ -1053,15 +1053,21 @@ fn a_signal_at_the_question_ends_sb(signal: Signal, name: &str) {
     let mut pty = asked(&world, &[&broken]);
     let sb = pty.child.process_id().expect("sb's pid");
     let pid = Pid::from_raw(i32::try_from(sb).expect("pid")).expect("pid");
+    // Promptly: the question looks for a signal every 100 ms; the bound is
+    // a second after a run of `sb version` timed here and now, so a loaded
+    // host's costs are on both sides, ten times the question's look.
+    let quick = Instant::now();
+    let version = common::sb().arg("version").output().expect("sb version");
+    assert!(version.status.success(), "sb version: {version:?}");
+    let bound = quick.elapsed() + Duration::from_secs(1);
     kill_process(pid, signal).expect("kill");
     let sent = Instant::now();
     let status = pty.exit();
-    // Promptly: the question looks for a signal every 100 ms; the bound
-    // leaves room for a loaded host.
     assert!(
-        sent.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        sent.elapsed()
+        sent.elapsed() < bound,
+        "{:?}, past {bound:?}\n{}",
+        sent.elapsed(),
+        pty.contents()
     );
     assert_eq!(
         status.signal(),

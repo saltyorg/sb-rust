@@ -582,9 +582,12 @@ fn a_dotted_service_name_opens_its_log() {
     assert!(pty.exit().success());
 }
 
-/// A service's change shows within 6 s, without input: the picker reads
-/// the services again every 5 s (tui spec, success criterion 4), and the
-/// run log has the change but none of the refresh's own records.
+/// A service's change shows within a refresh, without input: the picker
+/// reads the services again every 5 s (tui spec, success criterion 4),
+/// and the run log has the change but none of the refresh's own records.
+/// The bound is the 5 s and a second, after a run of `sb version` timed
+/// here and now, so a loaded host's costs are on both sides: a picker
+/// that missed a refresh takes up to 10 s.
 #[test]
 fn a_service_change_shows_within_six_seconds() {
     if !root_gate::requested() {
@@ -592,18 +595,22 @@ fn a_service_change_shows_within_six_seconds() {
     }
     let world = World::new(UNITS, UNIT_FILES);
     world.write_journal();
+    let quick = std::time::Instant::now();
+    let version = common::sb().arg("version").output().expect("sb version");
+    assert!(version.status.success(), "sb version: {version:?}");
+    let bound = quick.elapsed() + std::time::Duration::from_secs(6);
     let mut pty = Pty::spawn(&["logs"], world.envs());
     assert!(pty.showing("Needs attention (1)"), "{}", pty.contents());
     let recovered = UNITS.replace(
         r#""active":"failed","sub":"failed""#,
         r#""active":"active","sub":"running""#,
     );
-    std::fs::write(world.dir.path().join("units.json"), recovered).expect("units");
+    world.units(&recovered);
     let changed = std::time::Instant::now();
     assert!(pty.showing("all healthy"), "{}", pty.contents());
     assert!(
-        changed.elapsed() < std::time::Duration::from_secs(6),
-        "{:?}",
+        changed.elapsed() < bound,
+        "{:?}, past {bound:?}",
         changed.elapsed()
     );
     assert!(

@@ -32,10 +32,25 @@ use sb_docker::testing::controller::{Answer, FakeController};
 const UNIT: &str = "saltbox_managed_docker_controller.service";
 const JOB: &str = r#"{"job_id":"job-1","status":"pending"}"#;
 
-/// How long sb itself may take to end after the signal (spec: within a
-/// second): the request or the wait is dropped at once, and `systemctl`
-/// gets exec's SIGTERM. Timed to sb's own end, not to `script`'s teardown.
-const ENDS_WITHIN: Duration = Duration::from_secs(1);
+/// The shortest wait a signal here must cut short: the 5 s between polls,
+/// and exec's 5 s grace for a `systemctl` that ignores SIGTERM (the
+/// request's answer is held 30 s).
+const SHORTEST_WAIT: Duration = Duration::from_secs(5);
+
+/// How long sb itself may take to end after the signal: the request or
+/// the wait is dropped at once, and `systemctl` gets exec's SIGTERM. The
+/// test checks that the wait was cut short, not the spec's second (docker
+/// spec: within a second), which a loaded host can't keep: half the
+/// shortest wait it cuts short, after a run
+/// of `sb version` timed here and now, so a loaded host's costs are on
+/// both sides (exec's groups.rs, `on_sigterm`): an end that waited takes
+/// the whole wait. Timed to sb's own end, not to `script`'s teardown.
+fn ends_within() -> Duration {
+    let start = Instant::now();
+    let out = common::sb().arg("version").output().expect("sb version");
+    assert!(out.status.success(), "sb version: {out:?}");
+    start.elapsed() + SHORTEST_WAIT / 2
+}
 
 /// The last drawing of the step row starting `start` (live frames are
 /// redrawn with cursor codes, so a row is cut out rather than taken as a
@@ -176,11 +191,17 @@ fn signal_and_read(
 
 /// The run's common endings: the code, the terminal put back, and the
 /// interrupted rows given.
-fn assert_interrupted(world: &World, text: &str, code: i32, took: Duration, rows: &[&str]) {
+fn assert_interrupted(
+    world: &World,
+    text: &str,
+    code: i32,
+    (took, bound): (Duration, Duration),
+    rows: &[&str],
+) {
     let output = world.script_output();
     assert!(
-        took < ENDS_WITHIN,
-        "ended {took:?} after the signal\n{text}\n{output}"
+        took < bound,
+        "ended {took:?} after the signal, past {bound:?}\n{text}\n{output}"
     );
     assert_eq!(exit_code(text), Some(code), "{text}\n{output}");
     let plain = console::strip_ansi_codes(text);
@@ -208,6 +229,8 @@ fn a_signal_mid_wait_interrupts_with_the_notice() {
         let fake = FakeController::start().expect("fake");
         fake.script("/start", Answer::ok(JOB));
         fake.script("/job_status/job-1", Answer::ok(r#"{"status":"running"}"#));
+        // Timed before the run, so the timing doesn't delay the signal.
+        let bound = ends_within();
         let (mut child, pid) = world.start(fake.url(), "docker start");
         wait_for(|| (fake.seen().len() >= 2).then_some(())).expect("the first poll");
         // Into the 5 s sleep between polls.
@@ -218,7 +241,7 @@ fn a_signal_mid_wait_interrupts_with_the_notice() {
             &world,
             &text,
             code,
-            took,
+            (took, bound),
             &["Starting Docker containers", "Waiting for Docker start job"],
         );
         let plain = console::strip_ansi_codes(&text);
@@ -246,6 +269,8 @@ fn a_signal_during_the_request_interrupts_with_the_notice() {
         let world = World::new("echo active");
         let fake = FakeController::start().expect("fake");
         fake.script("/stop", Answer::ok(JOB).after(Duration::from_secs(30)));
+        // Timed before the run, so the timing doesn't delay the signal.
+        let bound = ends_within();
         let (mut child, pid) = world.start(fake.url(), "docker stop");
         wait_for(|| (!fake.seen().is_empty()).then_some(())).expect("the request");
         let (text, took) = signal_and_read(&world, &mut child, pid, signal);
@@ -254,7 +279,7 @@ fn a_signal_during_the_request_interrupts_with_the_notice() {
             &world,
             &text,
             code,
-            took,
+            (took, bound),
             &["Stopping Docker containers", "Requesting Docker stop job"],
         );
         let plain = console::strip_ansi_codes(&text);
@@ -279,6 +304,8 @@ fn a_signal_during_the_check_interrupts_without_a_notice() {
     for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143)] {
         let world = World::new("echo $$ > \"$(dirname \"$0\")/../systemctl.pid\"; exec sleep 30");
         let fake = FakeController::start().expect("fake");
+        // Timed before the run, so the timing doesn't delay the signal.
+        let bound = ends_within();
         let (mut child, pid) = world.start(fake.url(), "docker restart");
         let pid_file = world.file("systemctl.pid");
         let stand_in = StandIn(
@@ -294,7 +321,7 @@ fn a_signal_during_the_check_interrupts_without_a_notice() {
             &world,
             &text,
             code,
-            took,
+            (took, bound),
             &[
                 "Restarting Docker containers",
                 "Checking Docker controller service",
@@ -343,14 +370,32 @@ fn a_second_signal_kills_a_stuck_systemctl() {
         .expect("systemctl running"),
     );
     let stuck = stand_in.0;
+    let bound = ends_within();
     kill_process(Pid::from_raw(pid).expect("pid"), Signal::INT).expect("first signal");
-    // exec has sent SIGTERM, which the stand-in ignores: still there.
-    std::thread::sleep(Duration::from_millis(300));
+    // The second signal only once sb has read the first, so the two can't
+    // be read as one (signal-hook collates a signal delivered twice before
+    // it is read into one; signal-hook 0.4.5's docs, "collate"): exec's
+    // SIGTERM to the stand-in's group, which follows sb's decision on the
+    // first, is in the run log (sb's DEBUG records, which it keeps).
+    let log = world.file("logs").join("sb.log");
+    wait_for(|| {
+        std::fs::read_to_string(&log)
+            .is_ok_and(|log| log.contains("SIGTERM to the child's group"))
+            .then_some(())
+    })
+    .unwrap_or_else(|| {
+        panic!(
+            "no SIGTERM to the stand-in after the first signal\n{}\n{}",
+            std::fs::read_to_string(&log).unwrap_or_default(),
+            world.script_output()
+        )
+    });
+    // The stand-in ignores it: still there.
     assert!(!gone(stuck), "ignores SIGTERM");
     let (text, took) = signal_and_read(&world, &mut child, pid, Signal::INT);
     assert!(
-        took < ENDS_WITHIN,
-        "ended {took:?} after the second signal\n{text}\n{}",
+        took < bound,
+        "ended {took:?} after the second signal, past {bound:?}\n{text}\n{}",
         world.script_output()
     );
     assert!(

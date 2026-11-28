@@ -45,9 +45,20 @@ impl World {
              *) exit 9 ;;\n\
              esac\n",
         );
-        std::fs::write(world.dir.path().join("units.json"), units).expect("units");
+        world.units(units);
         std::fs::write(world.dir.path().join("files.json"), unit_files).expect("files");
         world
+    }
+
+    /// The stand-in `systemctl`'s answer to `list-units` from now on:
+    /// written beside it, then renamed over it, so a listing running
+    /// meanwhile reads the old answer or the new one, never half of one
+    /// (rename(2) replaces the name atomically).
+    pub fn units(&self, units: &str) {
+        let path = self.dir.path().join("units.json");
+        let new = self.dir.path().join("units.json.new");
+        std::fs::write(&new, units).expect("units");
+        std::fs::rename(&new, &path).expect("units in place");
     }
 
     /// A world whose `systemctl` is `script`, `$WORLD` its directory.

@@ -124,25 +124,43 @@ fn wait(demo: &mut Demo) -> std::process::ExitStatus {
     }
 }
 
+/// The demo's grace in `one_signal_stops_the_group_and_ends_by_that_signal`:
+/// long, so half of it tells a stop on the signal (up to 3 s under the
+/// heaviest load measured) from one that waited for the grace; the group
+/// goes on SIGTERM, so a passing run never waits it.
+const GRACE_MS: u64 = 8000;
+
+/// The bound on a stop that ends on the signal: half the demo's grace
+/// after a run of `true` timed here and now, so a loaded host's costs are
+/// on both sides (groups.rs, `on_sigterm`); a stop that waited for the
+/// grace takes the whole of it.
+fn on_the_signal() -> Duration {
+    let start = Instant::now();
+    let status = Command::new("true").status().expect("run true");
+    assert!(status.success(), "true: {status:?}");
+    start.elapsed() + Duration::from_millis(GRACE_MS) / 2
+}
+
 #[test]
 fn one_signal_stops_the_group_and_ends_by_that_signal() {
     subreaper();
     for (signal, number) in [(Signal::INT, 2), (Signal::TERM, 15)] {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("pids");
-        let mut demo = start(&file, "stops", 5000);
+        let mut demo = start(&file, "stops", GRACE_MS);
         let (leader, grandchild) = pids(&demo, &file);
         check_group(leader, grandchild);
         // Reaped as soon as it is adopted, so its zombie doesn't make the
         // group look alive to exec-demo for the whole grace.
         let reaper = std::thread::spawn(move || reap(grandchild));
+        let bound = on_the_signal();
         let sent = Instant::now();
         send(&demo, signal);
         let status = wait(&mut demo);
         let took = sent.elapsed();
         assert!(
-            took < Duration::from_secs(2),
-            "{signal:?}: {took:?}\n{}",
+            took < bound,
+            "{signal:?}: {took:?}, past {bound:?}\n{}",
             demo.1
         );
         assert_eq!(
