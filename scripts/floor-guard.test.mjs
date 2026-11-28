@@ -1438,6 +1438,8 @@ const CRATES = {
 // The system tools check.sh, check-commit-messages.sh and the stubs run.
 const SYSTEM_TOOLS = ['awk', 'basename', 'bash', 'cat', 'chmod', 'curl', 'dirname', 'env', 'find', 'getconf', 'git', 'grep', 'id',
   'mkdir', 'ip', 'mktemp', 'mount', 'rm', 'sed', 'setsid', 'sha256sum', 'sleep', 'sort', 'stat', 'tar', 'truncate', 'unshare', 'xargs'];
+// The host's GNU timeout, which the timeout stub hands its run to.
+const REAL_TIMEOUT = execFileSync('bash', ['-c', 'command -v timeout'], { encoding: 'utf8' }).trim();
 const stubs = (versions, arch) => {
   const log = 'printf \'%s|%s|%s|%s|%s\\n\' "$(basename "$0")" "${CARGO_TARGET_DIR-unset}"'
     + ' "${CARGO_BUILD_TARGET_DIR-unset}" "${CARGO_LLVM_COV_TARGET_DIR-unset}" "$*" >>"$STUB_LOG"\n';
@@ -1460,7 +1462,12 @@ const stubs = (versions, arch) => {
   const version = (text) => 'if [ "$1" = --version ]; then echo "warning: 3 settings ignored" >&2; echo "' + text + '"; exit 0; fi\n';
   const out = {
     cargo: 'if [ "$1 $2" = "install --list" ]; then printf \'%s\' "' + installed + '"; exit 0; fi\n'
-      + 'case "$1 $2" in "llvm-cov --version" | "mutants --version" | "nextest --version" | "deny --version") exec "cargo-$1" "$@" ;; esac\n',
+      + 'case "$1 $2" in "llvm-cov --version" | "mutants --version" | "nextest --version" | "deny --version") exec "cargo-$1" "$@" ;; esac\n'
+      // The run's name, which the probes below write and RUN_FAILS_AT,
+      // STOP_RUN_AT and TIMEOUT_EXPIRES name: cargo's subcommand, but for
+      // `test`'s three: the doc tests (`doc`), the release-build run's
+      // build (`build`, --no-run) and its run (`release`).
+      + 'run=$1; [ "$1" = test ] && case " $* " in *" --doc "*) run=doc ;; *" --no-run "*) run=build ;; *" release-tests "*) run=release ;; esac\n',
     'cargo-llvm-cov': cargoVersion('cargo-llvm-cov'), 'cargo-mutants': cargoVersion('cargo-mutants'),
     'cargo-nextest': cargoVersion('cargo-nextest'), 'cargo-deny': cargoVersion('cargo-deny'),
     // The timed runs' export (--export-json): each command's wall-clock
@@ -1504,6 +1511,15 @@ const stubs = (versions, arch) => {
       + (versions.gitleaks === 'go-build' ? 'version is set by build process' : versions.gitleaks) + '"; exit 0; fi\n'
       + 'cat >"$STUB_LOG.gitleaks"\n',
     uname: 'echo ' + arch + '\n',
+    // GNU timeout(1) itself, as bounded_tests runs it (`--kill-after=S
+    // LIMIT CMD...`), so its process group and statuses are the real
+    // ones; with TIMEOUT_EXPIRES set to a run's name (`doc`, `release`:
+    // the cargo stub's), that run is a hang (`sleep 30`), which the real
+    // timeout ends at a limit of 1 s, without the gate's wait.
+    timeout: 'k=$1; shift 2\n'
+      + 'run=$2; [ "$2" = test ] && case " $* " in *" --doc "*) run=doc ;; *" release-tests "*) run=release ;; esac\n'
+      + 'if [ "$1" = cargo ] && [ "${TIMEOUT_EXPIRES:-}" = "$run" ]; then exec "' + REAL_TIMEOUT + '" "$k" 1 sleep 30; fi\n'
+      + 'exec "' + REAL_TIMEOUT + '" "$k" 1800 "$@"\n',
     // The host's CPUs: 64, or STUB_NPROC.
     nproc: 'echo "${STUB_NPROC:-64}"\n',
   };
@@ -1690,14 +1706,14 @@ const stubs = (versions, arch) => {
   // saying so.
   out.cargo += 'if [ -n "${TEST_SANDBOX_PROBE:-}" ]; then case "$1" in llvm-cov | test | nextest)\n'
     + '  for w in "host $TEST_SANDBOX_PROBE/written" "etc $TEST_SANDBOX_ETC" "tmpdir ${TMPDIR:-/tmp}/written" "target target/written"; do\n'
-    + '    if (echo test >"${w#* }") 2>/dev/null; then echo "$1 ${w%% *} ok"; else echo "$1 ${w%% *} refused"; fi >>"$TEST_SANDBOX_RESULT"\n'
+    + '    if (echo test >"${w#* }") 2>/dev/null; then echo "$run ${w%% *} ok"; else echo "$run ${w%% *} refused"; fi >>"$TEST_SANDBOX_RESULT"\n'
     + '  done\n'
-    + '  if mkdir "/tmp/$TEST_SANDBOX_TMP_CHILD" 2>/dev/null; then echo "$1 tmp ok"; else echo "$1 tmp refused"; fi >>"$TEST_SANDBOX_RESULT"\n'
-    + '  cat /proc/self/mountinfo >"$TEST_SANDBOX_RESULT.mountinfo.$1"\n'
-    + '  $SANDBOX_READLINK /proc/self/ns/net >"$TEST_SANDBOX_RESULT.net.$1"\n'
-    + '  $SANDBOX_READLINK /proc/self/ns/pid >"$TEST_SANDBOX_RESULT.pid.$1"\n'
-    + '  $SANDBOX_LS -A /run >"$TEST_SANDBOX_RESULT.run.$1"\n'
-    + '  $SANDBOX_STAT -c "%a %u" /tmp >"$TEST_SANDBOX_RESULT.tmpmode.$1" ;;\n'
+    + '  if mkdir "/tmp/$TEST_SANDBOX_TMP_CHILD" 2>/dev/null; then echo "$run tmp ok"; else echo "$run tmp refused"; fi >>"$TEST_SANDBOX_RESULT"\n'
+    + '  cat /proc/self/mountinfo >"$TEST_SANDBOX_RESULT.mountinfo.$run"\n'
+    + '  $SANDBOX_READLINK /proc/self/ns/net >"$TEST_SANDBOX_RESULT.net.$run"\n'
+    + '  $SANDBOX_READLINK /proc/self/ns/pid >"$TEST_SANDBOX_RESULT.pid.$run"\n'
+    + '  $SANDBOX_LS -A /run >"$TEST_SANDBOX_RESULT.run.$run"\n'
+    + '  $SANDBOX_STAT -c "%a %u" /tmp >"$TEST_SANDBOX_RESULT.tmpmode.$run" ;;\n'
     + 'esac; fi\n';
   out.cargo += 'if [ "$1" = llvm-cov ] && [ -n "${TEST_WRITES_ETC:-}" ]; then\n'
     + '  echo test >"$TEST_WRITES_ETC" || { echo "the test could not write $TEST_WRITES_ETC"; exit 101; }\n'
@@ -1705,15 +1721,15 @@ const stubs = (versions, arch) => {
   // With SIGNALS_PROBE set, each test run writes the signals it starts
   // with ignored (/proc's SigIgn mask), as `<subcommand> <mask>`.
   out.cargo += 'if [ -n "${SIGNALS_PROBE:-}" ]; then case "$1" in llvm-cov | test | nextest)\n'
-    + '  while read -r k v; do [ "$k" = SigIgn: ] && echo "$1 $v" >>"$SIGNALS_PROBE"; done </proc/$$/status ;;\n'
+    + '  while read -r k v; do [ "$k" = SigIgn: ] && echo "$run $v" >>"$SIGNALS_PROBE"; done </proc/$$/status ;;\n'
     + 'esac; fi\n';
   // With STUB_SKIPS set, each test run appends a skip line, as
   // sb-cli-core's testing::skip does, for each test it names (a
   // comma-separated list) to the gate's SB_TEST_SKIPS, twice, as tests that
   // skip in a pass's baseline and in its mutant would.
   out.cargo += 'if [ -n "${STUB_SKIPS:-}" ]; then case "$1" in llvm-cov | test | nextest | mutants)\n'
-    + '  case " $* " in *" --list "*) ;; *)\n'
-    + '    ( IFS=,; for n in $STUB_SKIPS; do for _ in 1 2; do echo "skipped: $1::$n (crates/foo/tests/t.rs): needs root" >>"${SB_TEST_SKIPS:?}"; done; done ) ;;\n'
+    + '  case " $* " in *" --list "* | *" --no-run "*) ;; *)\n'
+    + '    ( IFS=,; for n in $STUB_SKIPS; do for _ in 1 2; do echo "skipped: $run::$n (crates/foo/tests/t.rs): needs root" >>"${SB_TEST_SKIPS:?}"; done; done ) ;;\n'
     + '  esac ;;\n'
     + 'esac; fi\n';
   // With GIT_CONFIG_PROBE set, each test run (the coverage run, the doc
@@ -1726,7 +1742,7 @@ const stubs = (versions, arch) => {
     + '  case " $* " in *" --list "*) ;; *)\n'
     + '    st() { if [ "$1" = "${TMPDIR:-}/empty.gitconfig" ] && [ -f "$1" ] && [ ! -s "$1" ]; then echo empty; else echo "$1"; fi; }\n'
     + '    x=${XDG_CONFIG_HOME-unset}; case $x in "${TMPDIR:-}"/*) [ -e "$x" ] || x=none ;; esac\n'
-    + '    echo "$1 $(st "${GIT_CONFIG_GLOBAL-unset}") $(st "${GIT_CONFIG_SYSTEM-unset}") $x ${GIT_CONFIG-unset} ${GIT_CONFIG_COUNT-unset} ${GIT_CONFIG_PARAMETERS-unset}" >>"$GIT_CONFIG_PROBE" ;;\n'
+    + '    echo "$run $(st "${GIT_CONFIG_GLOBAL-unset}") $(st "${GIT_CONFIG_SYSTEM-unset}") $x ${GIT_CONFIG-unset} ${GIT_CONFIG_COUNT-unset} ${GIT_CONFIG_PARAMETERS-unset}" >>"$GIT_CONFIG_PROBE" ;;\n'
     + '  esac ;;\n'
     + 'esac; fi\n';
   // With MUTANTS_LISTED set, cargo-mutants lists one mutant in the wide
@@ -1744,10 +1760,10 @@ const stubs = (versions, arch) => {
     + 'fi\n';
   // The SB_TEST_ROOT each test run (the coverage run, the doc tests, the
   // release-build run) is given, `unset` when there is none.
-  out.cargo += 'case "$1" in llvm-cov | test | nextest) printf \'%s %s\\n\' "$1" "${SB_TEST_ROOT-unset}" >>"$STUB_LOG.root" ;; esac\n';
+  out.cargo += 'case "$1" in llvm-cov | test | nextest) printf \'%s %s\\n\' "$run" "${SB_TEST_ROOT-unset}" >>"$STUB_LOG.root" ;; esac\n';
   // With RUN_FAILS_AT set (`llvm-cov` or `nextest`), that test run fails
   // as a failing test makes cargo fail, with status 101.
-  out.cargo += 'if [ -n "${RUN_FAILS_AT:-}" ] && [ "$1" = "$RUN_FAILS_AT" ]; then exit 101; fi\n';
+  out.cargo += 'if [ -n "${RUN_FAILS_AT:-}" ] && [ "$run" = "$RUN_FAILS_AT" ]; then exit 101; fi\n';
   // A test run given SB_TEST_BINARY writes `<subcommand> <path>` to
   // STUB_LOG.binary; with BINARY_RUN_FAILS set, it fails as a failing
   // test makes cargo fail, with status 101.
@@ -1762,7 +1778,7 @@ const stubs = (versions, arch) => {
   // was stopped (2026-11-17). Both run `STOP_SLEEP 60 STOP_MARK` (sleep
   // sums its arguments), so the test finds them on the host by that mark,
   // with their output closed, so that neither holds the test's pipes.
-  out.cargo += 'if [ -n "${STOP_RUN:-}" ] && [ "$1" = "$STOP_RUN_AT" ]; then\n'
+  out.cargo += 'if [ -n "${STOP_RUN:-}" ] && [ "$run" = "$STOP_RUN_AT" ]; then\n'
     + '  $STOP_SLEEP 60 "$STOP_MARK" </dev/null >/dev/null 2>&1 &\n'
     + '  echo ready >"$STOP_RUN"\n'
     + '  exec $STOP_SLEEP 60 "$STOP_MARK" </dev/null >/dev/null 2>&1\n'
@@ -1780,6 +1796,15 @@ const stubs = (versions, arch) => {
     + 'echo "Saltbox CLI version: 0.1.0"\n';
   return Object.fromEntries(Object.entries(out).filter(([t]) => versions[t] !== null)
     .map(([t, body]) => [t, '#!/bin/sh\n' + log + body]));
+};
+
+// A cargo call's run name, as the cargo stub names it: its subcommand, but
+// for `test`'s doc tests, the release-build run's build and its run.
+const runName = (args) => {
+  const [sub] = args.split(' ');
+  const a = ' ' + args + ' ';
+  if (sub !== 'test') return sub;
+  return a.includes(' --doc ') ? 'doc' : a.includes(' --no-run ') ? 'build' : a.includes(' release-tests ') ? 'release' : 'test';
 };
 
 // checkRun(stage, options): runs scripts/check.sh in a scratch repository.
@@ -2158,8 +2183,9 @@ function leakDuringPass(age) {
 // A gate stopped with SIGTERM by its pid alone ends its coverage pass and
 // its release-build test run, each with the processes it started: they
 // run in a process group of their own, which the EXIT trap signals
-// (in_group), where they ran on, adopted by init (2026-11-17).
-for (const at of ['llvm-cov', 'nextest']) {
+// (in_group), where they ran on, adopted by init (2026-11-17). The
+// release-build run is under timeout(1), as the gate runs it.
+for (const at of ['llvm-cov', 'release']) {
   test('check.sh: stopping the gate by its pid ends its ' + at + ' run and that run\'s children', () => {
     const dir = mkdtempSync(join(tmpdir(), 'stop-'));
     const file = join(dir, 'pids');
@@ -2211,13 +2237,13 @@ test('check.sh: full runs sb\'s seam-free tests on the release binary, and fails
 // A failing test run fails the gate with its own status, through the
 // run's own process group (in_group), and the steps after it don't run.
 test('check.sh: a failing coverage or release-build run fails the gate with its status', () => {
-  for (const [at, after] of [['llvm-cov', 'diff-cover'], ['nextest', 'mutants']]) {
+  for (const [at, after] of [['llvm-cov', 'diff-cover'], ['build', 'mutants'], ['release', 'mutants']]) {
     const r = checkRun('task', { work: { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' }, env: { RUN_FAILS_AT: at } });
     assert.equal(r.status, 101, at + ':\n' + r.output);
     assert.doesNotMatch(r.output, /check task: all passed/, r.output);
     // The runs, not the version checks before the stages.
     const ran = r.calls.filter((c) => !/(^|\s)(--version|install --list)$/.test(c.args))
-      .map((c) => (c.tool === 'cargo' ? c.args.split(' ')[0] : c.tool));
+      .map((c) => (c.tool === 'cargo' ? runName(c.args) : c.tool));
     assert.ok(ran.includes(at), at + ' never ran:\n' + r.output);
     assert.ok(!ran.includes(after), after + ' ran after a failing ' + at + ':\n' + r.output);
   }
@@ -2235,7 +2261,7 @@ test('check.sh: the test runs start with SIGINT, SIGQUIT and SIGTERM not ignored
   try {
     passes(checkRun('task', { work: { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' }, logDir: dir, env: { SIGNALS_PROBE: file } }), 'task');
     const masks = readFileSync(file, 'utf8').trim().split('\n').map((l) => l.split(' '));
-    assert.deepEqual(masks.map(([sub]) => sub), ['llvm-cov', 'test', 'nextest'], masks.join('\n'));
+    assert.deepEqual(masks.map(([sub]) => sub), ['llvm-cov', 'doc', 'build', 'release'], masks.join('\n'));
     // SIGINT is signal 2 (bit 1), SIGQUIT 3 (bit 2), SIGTERM 15 (bit 14):
     // the sandbox's unshare --fork ignores SIGTERM around its fork, which
     // a test's own SIGTERM trap must not inherit.
@@ -2848,17 +2874,40 @@ test('check.sh task: the crates\' tests run once under coverage, then the doc te
   const r = checkRun('task', { work: { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' } });
   passes(r, 'task');
   const runs = r.calls.filter((c) => c.tool === 'cargo' && /^(llvm-cov|test|nextest) /.test(c.args)).map((c) => c.args);
-  assert.equal(runs.length, 3, r.output);
-  assert.match(runs[0], /^llvm-cov .*-p sb -p sb-foo /);
+  assert.equal(runs.length, 4, r.output);
+  // Coverage under nextest, its `release-tests` profile's per-test end
+  // (cargo-llvm-cov passes --profile to nextest).
+  assert.match(runs[0], /^llvm-cov nextest --locked --profile release-tests -p sb -p sb-foo .*--lcov --output-path target\/lcov\.info$/);
   assert.match(runs[1], /^test .*--doc .*-p sb-foo/);
   // The release build's run: the crates the coverage run tests, under
-  // the `release-tests` cargo profile (its own directory) and nextest
-  // profile (its per-test timeout, every failure reported).
+  // the `release-tests` cargo profile (its own directory), built first,
+  // then run by libtest, a process a test binary (Q4), every failure
+  // reported.
   const crates = runs[0].match(/(?: -p \S+)+/)[0];
   assert.match(crates, / -p sb -p sb-foo /);
-  assert.equal(runs[2], 'nextest run --locked --cargo-profile release-tests --profile release-tests' + crates);
-  // No cargo test run but the doc tests, and none over the workspace.
-  assert.ok(!r.calls.some((c) => c.tool === 'cargo' && /^test (?!.*--doc)/.test(c.args)), r.output);
+  assert.equal(runs[2], 'test --locked --quiet --profile release-tests --no-run' + crates);
+  assert.equal(runs[3], 'test --locked --quiet --profile release-tests --no-fail-fast --lib --bins --tests' + crates);
+  // The doc tests and the release-build run, not its build, end at the
+  // gate's limit, through timeout(1).
+  const bounded = r.calls.filter((c) => c.tool === 'timeout').map((c) => c.args);
+  assert.deepEqual(bounded, ['--kill-after=30 1800 cargo ' + runs[1], '--kill-after=30 1800 cargo ' + runs[3]], r.output);
+  // nextest only under cargo-llvm-cov at task (and sb's seam-free tests
+  // at full).
+  assert.ok(!r.calls.some((c) => c.tool === 'cargo' && /^nextest /.test(c.args)), r.output);
+});
+
+// A run with no per-test end that is still running at the gate's limit
+// (timeout's 124) fails the gate with a line naming its step, and the
+// steps after it don't run.
+test('check.sh task: the doc tests or the release-build run, still running at the limit, fail naming the step', () => {
+  for (const [at, step, after] of [['doc', 'tests (doc tests)', 'diff-cover'], ['release', 'tests (crates), release build', 'mutants']]) {
+    const r = checkRun('task', { work: { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' }, env: { TIMEOUT_EXPIRES: at } });
+    assert.equal(r.status, 124, at + ':\n' + r.output);
+    assert.ok(r.output.includes('check: ' + step + ': still running after 1800 s, ended (a hung test?)'), at + ':\n' + r.output);
+    const ran = r.calls.filter((c) => !/(^|\s)(--version|install --list)$/.test(c.args))
+      .map((c) => (c.tool === 'cargo' ? runName(c.args) : c.tool));
+    assert.ok(!ran.includes(after), after + ' ran after ' + at + ' was ended:\n' + r.output);
+  }
 });
 
 // The output of the step whose heading starts with `heading`, up to the
@@ -2869,7 +2918,7 @@ const stepOutput = (output, heading) => {
   const next = output.indexOf('\x1b[1m== ', start);
   return output.slice(start, next < 0 ? undefined : next);
 };
-const TEST_RUNS = [['tests (crates), with', 'llvm-cov'], ['tests (doc tests)', 'test'], ['tests (crates), release build', 'nextest'],
+const TEST_RUNS = [['tests (crates), with', 'llvm-cov'], ['tests (doc tests)', 'doc'], ['tests (crates), release build', 'release'],
   ['mutation score', 'mutants']];
 const MUTANT_CAUGHT = '{"caught":1,"missed":0,"timeout":0}';
 
@@ -2913,7 +2962,7 @@ test("check.sh task: no test run reads the host's git configuration", () => {
     });
     passes(r, 'task');
     assert.equal(readFileSync(probe, 'utf8'),
-      TEST_RUNS.map(([, run]) => run + ' empty empty none unset unset unset\n').join(''), r.output);
+      ['llvm-cov', 'doc', 'build', 'release', 'mutants'].map((run) => run + ' empty empty none unset unset unset\n').join(''), r.output);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -3072,7 +3121,7 @@ test('check.sh: a run that asks for the root tests without root exits 2, before 
   passes(r, 'task');
   assert.match(r.output, /check: the root tests don't run: this run isn't root/, r.output);
   assert.match(r.output, /not root: the tests run without the sandbox/, r.output);
-  assert.equal(r.rootTests, 'llvm-cov unset\ntest unset\nnextest unset\n', r.output);
+  assert.equal(r.rootTests, 'llvm-cov unset\ndoc unset\nbuild unset\nrelease unset\n', r.output);
   assert.ok(stepOutput(r.output, TEST_RUNS[0][0]).includes('\nskipped: 1\nskipped: llvm-cov::a_root_test (crates/foo/tests/t.rs): needs root\n'),
     r.output);
 });
@@ -3087,7 +3136,7 @@ test('check.sh: a root run gives each test run SB_TEST_ROOT=1, and says whether 
     const r = checkRun('task', { work, env: ask });
     passes(r, 'task');
     assert.match(r.output, line, r.output);
-    assert.equal(r.rootTests, 'llvm-cov 1\ntest 1\nnextest 1\n', r.output);
+    assert.equal(r.rootTests, 'llvm-cov 1\ndoc 1\nbuild 1\nrelease 1\n', r.output);
   }
 });
 
@@ -3253,7 +3302,7 @@ test("check.sh: a test can't write a host file or /etc, or reach a host daemon; 
         TEST_SANDBOX_TMP_CHILD: tmpChild, SANDBOX_READLINK: tool('readlink'), SANDBOX_LS: tool('ls'), SANDBOX_STAT: tool('stat') },
     });
     passes(r, 'task');
-    const subs = ['llvm-cov', 'test', 'nextest'];
+    const subs = ['llvm-cov', 'doc', 'build', 'release'];
     assert.equal(readFileSync(result, 'utf8'),
       subs.map((sub) => [sub + ' host refused', sub + ' etc refused', sub + ' tmpdir ok', sub + ' target ok', sub + ' tmp ok'].join('\n') + '\n').join(''),
       r.output);

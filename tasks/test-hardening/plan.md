@@ -1439,7 +1439,8 @@ For each, assert the guard reports the matching rule.
 - D3: the same step, and `crates/ansible/tests/cache.rs:359-366` (`while !pid.exists()` with no deadline).
 
 **What:**
-- The coverage run becomes `cargo llvm-cov nextest` with a nextest profile that ends a test after 60 s, as decided. It keeps `--lcov --output-path target/lcov.info`, from cargo-llvm-cov's README "Get coverage of cargo-nextest", at 0.9.1.
+- The coverage run becomes `cargo llvm-cov nextest` with a nextest profile that ends a test after 60 s, as decided. It keeps `--lcov --output-path target/lcov.info` (cargo-llvm-cov 0.9.1's `nextest` subcommand; its `--profile` is nextest's, its source's "nextest profile will be propagated").
+  - *Chosen:* the `release-tests` profile is reused, with its 60 s end and its reporting, rather than a coverage profile (a `tool-config-changed` approval). With the release-build run under `cargo test` (Q4), it serves the coverage run and sb's tests on the release binary; so 3.15's LEAK lines show in the coverage run, and 4.8's leak timeout fails a leak there.
 - The run where tests share a process: the release-build run, under `cargo test --profile release-tests` inside GNU `timeout` (Q4).
 - The doc-test step gets GNU `timeout` with a long limit that names the step when it expires. libtest has no per-test timeout.
 - The hang-shaped tests wrap their futures in `tokio::time::timeout(..).await.expect("ended")`.
@@ -1692,7 +1693,7 @@ For each, assert the guard reports the matching rule.
 
 **What:**
 - Each deliberate orphan is reaped, or killed by its test, before the test ends: by PID, from the shell's `$!`, written to a file.
-- Then `release-tests` gets the leak timeout.
+- Then `release-tests` gets the leak timeout. Since 4.1a that profile is the coverage run's (and sb's tests on the release binary's): a leak fails the coverage run, the release-build run being libtest's (Q4).
 
 **Acceptance:**
 - [ ] The release-build run shows no LEAK.

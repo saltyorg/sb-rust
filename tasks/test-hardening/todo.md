@@ -80,7 +80,7 @@ invented; no test reads the host's data.
 
 ## Batch 4: timing and hangs
 
-- [ ] 4.1a: the coverage run ends a hung test; the release-build run
+- [x] 4.1a: the coverage run ends a hung test; the release-build run
       under `cargo test` inside `timeout` (Q4); CONSTRAINTS.md.
 - [ ] 4.1b: the hang-shaped tests bound themselves.
 - [ ] 4.2: signal tests end on events and on bounds measured at the

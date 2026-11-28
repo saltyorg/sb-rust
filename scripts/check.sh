@@ -79,10 +79,11 @@ fi
 # (set to freeze sb-config's configparser texts) would have every test
 # run write its texts there.
 unset SB_TEST_BINARY SB_LIVE_DOCKER SB_LIVE_PYTHON SB_TEST_NO_SYSTEMD SB_CONFIGPARSER_TEXTS
-# nextest's runs (the mutation passes' and the release-build tests) read
-# their settings from .config/nextest.toml's profiles alone: an inherited NEXTEST_*
-# variable (a profile, retries, a test-thread count, another config file)
-# would override it (https://nexte.st/docs/configuration/env-vars/). So
+# nextest's runs (the mutation passes', the coverage run and sb's tests
+# on the release binary) read their settings from .config/nextest.toml's
+# profiles alone: an inherited NEXTEST_* variable (a profile, retries, a
+# test-thread count, another config file) would override it
+# (https://nexte.st/docs/configuration/env-vars/). So
 # would an inherited CARGO_MUTANTS_* one (cargo-mutants 27.1.0 reads its
 # job count and its minimum test timeout from them): more mutants at once
 # slow every test towards the per-test timeout (ADR-021).
@@ -146,6 +147,12 @@ PROJECT_FUNCTIONS_MIN=97.66 # % of the functions under crates/ covered
 PROJECT_COVERAGE_TOLERANCE_MAX=0.5 # percentage points below a coverage floor
 SIZE_RATCHET_MAX_BYTES=21031072 # production glibc binary
 SIZE_TOLERANCE_MAX_PCT=5    # % above the size ratchet
+# How long a test run with no per-test end (libtest's: the doc tests, with
+# their build, cargo refusing `--doc --no-run`, and the release-build run)
+# may run before bounded_tests ends it: some ten times the slowest
+# measured (the release-build run's 150 s, in task), so only a hang
+# reaches it under the host's load.
+TEST_RUN_LIMIT_S=1800
 # The releases the production binary must run on: the host spec's runtime
 # list, sb-host's SUPPORTED_RUNTIME_RELEASES. The oldest is the image's
 # (build/Dockerfile, ADR-020).
@@ -1099,6 +1106,25 @@ tests_in_sandbox() {
   return "$status"
 }
 
+# bounded_tests STEP CMD...: CMD as tests_in_sandbox runs it, ended by
+# GNU timeout(1) after TEST_RUN_LIMIT_S (SIGTERM, then SIGKILL 30 s
+# later) with a line naming STEP, so a hung test fails the gate rather
+# than holds it up. timeout's 124 (or 137 after the SIGKILL) is the
+# step's status. timeout runs CMD in a process group of its own, which it
+# signals at the limit; a stopped gate reaches it through the sandbox's
+# own TERM trap (sandbox_inner), which signals timeout, as in_group's
+# signal to its group no longer reaches CMD directly.
+# https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html
+bounded_tests() {
+  local name=$1 status=0
+  shift
+  tests_in_sandbox timeout --kill-after=30 "$TEST_RUN_LIMIT_S" "$@" || status=$?
+  if ((status == 124 || status == 137)); then
+    echo "check: $name: still running after ${TEST_RUN_LIMIT_S} s, ended (a hung test?)" >&2
+  fi
+  return "$status"
+}
+
 # no_git_config DIR: sets `git_env` to an env(1) prefix that keeps
 # the host's git configuration from every git a test run starts, sb's own
 # included (sb-repo's checkouts in the ops and ansible tests): the global
@@ -1340,15 +1366,23 @@ task() {
   # sandbox (stale_snapshots).
   step "no insta pending snapshots under crates/"
   stale_snapshots
-  # The crates' unit and integration tests run once, under coverage: a
-  # failing test fails cargo-llvm-cov as it fails cargo test
-  # (https://github.com/taiki-e/cargo-llvm-cov#usage: "cargo llvm-cov" runs
-  # `cargo test`). It runs no doc tests on a stable toolchain, so those run
-  # after it (ADR-016).
+  # The crates' unit and integration tests run once, under coverage, each
+  # in a process of its own under cargo-nextest: a failing test fails
+  # cargo-llvm-cov as it fails nextest, and a test still running after
+  # 60 s is ended and fails, naming itself, rather than holding up the
+  # gate (cargo-llvm-cov 0.9.1's `nextest` subcommand, `cargo llvm-cov
+  # nextest --help`: "This internally calls `cargo nextest run`"; its
+  # `--profile` names nextest's profile and `--cargo-profile` cargo's,
+  # "nextest profile will be propagated",
+  # https://docs.rs/crate/cargo-llvm-cov/0.9.1/source/src/cli.rs). The nextest profile is `release-tests` (.config/nextest.toml),
+  # the per-test end and the reporting the release binary's run shares;
+  # the build is cargo's default test profile, as before. It runs no doc
+  # tests, so those run after it (ADR-016).
   step "tests (crates), with changed-line coverage >= ${COVERAGE_MIN}%"
   need script
   need setsid
   need cargo-llvm-cov
+  need cargo-nextest
   need diff-cover
   # Each test run in a process group of its own, ended with check.sh
   # (in_group).
@@ -1357,9 +1391,12 @@ task() {
   if [[ $(id -u) == 0 ]]; then
     echo "in the sandbox; hangup's a_session_scope_stop_takes_the_grace skips (no systemd): check.sh full runs it in crates/sb/tests/hangup-systemd.sh's container"
   fi
-  tests_in_sandbox cargo llvm-cov --locked --quiet "${pkg_args[@]}" --lcov --output-path target/lcov.info
+  tests_in_sandbox cargo llvm-cov nextest --locked --profile release-tests "${pkg_args[@]}" \
+    --lcov --output-path target/lcov.info
+  # libtest has no per-test end, so the doc tests end, whole, at
+  # TEST_RUN_LIMIT_S (bounded_tests).
   step "tests (doc tests)"
-  tests_in_sandbox cargo test --locked --quiet --doc "${pkg_args[@]}"
+  bounded_tests "tests (doc tests)" cargo test --locked --quiet --doc "${pkg_args[@]}"
   step "changed-line coverage >= ${COVERAGE_MIN}% (diff-cover)"
   # New files are untracked until committed; without --include-untracked
   # they would not count as changed lines. With nothing changed there is
@@ -1377,19 +1414,26 @@ task() {
   # debug run passed (8830411; the maintainer, 2026-11-16). The cargo
   # profile is `release-tests` (Cargo.toml: the release profile's code in
   # target/release-tests/, so the test build of sb never sits at
-  # target/release/sb), the nextest one `release-tests` too
-  # (.config/nextest.toml: a test still running after 60 s fails rather
-  # than holds up the gate, though under heavy load on a shared host a
-  # slow test could fail there alone; every failure is reported). After
-  # the cheap coverage check, so that one fails first. The whole
-  # workspace, as measured with the gate's usual scope (8 cores): 40 s with
-  # nothing to rebuild, 75 s after a change to a leaf crate, 150 s after
-  # one to cli-core; four timing-heavy crates alone (term-ui, tui, exec,
-  # cli-core) took 35 to 55 s, a saving of up to about 100 s, with the
-  # other crates' release builds left untested.
+  # target/release/sb). Under `cargo test`, libtest's thread a test in
+  # each test binary's one process: the gate's one run where tests share a
+  # process, which catches races between them (signal listeners, tracing's
+  # interest, `OnceLock` state) that nextest's process a test doesn't
+  # (the test-hardening plan's Q4, the maintainer, 2026-11-26). Every
+  # failure is reported (--no-fail-fast). libtest has no per-test end, so
+  # the build runs first and the run then ends, whole, at
+  # TEST_RUN_LIMIT_S (bounded_tests), with a line naming the step; libtest
+  # names a test still running after 60 s. After the cheap coverage
+  # check, so that one fails first. The whole workspace, as measured with
+  # the gate's usual scope (8 cores): 40 s with nothing to rebuild, 75 s
+  # after a change to a leaf crate, 150 s after one to cli-core; four
+  # timing-heavy crates alone (term-ui, tui, exec, cli-core) took 35 to
+  # 55 s, a saving of up to about 100 s, with the other crates' release
+  # builds left untested. The libraries', binaries' and integration tests,
+  # as nextest ran them here: the doc tests ran in their step.
   step "tests (crates), release build"
-  need cargo-nextest
-  tests_in_sandbox cargo nextest run --locked --cargo-profile release-tests --profile release-tests "${pkg_args[@]}"
+  in_sandbox cargo test --locked --quiet --profile release-tests --no-run "${pkg_args[@]}"
+  bounded_tests "tests (crates), release build" \
+    cargo test --locked --quiet --profile release-tests --no-fail-fast --lib --bins --tests "${pkg_args[@]}"
   # CI's task job leaves the passes to the local gate (the header,
   # SB_GATE_MUTATION; CONSTRAINTS.md, Mutation).
   if [[ ${SB_GATE_MUTATION:-on} == off ]]; then
