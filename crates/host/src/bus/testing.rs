@@ -17,7 +17,6 @@
 //! `org.freedesktop.systemd1` and `org.freedesktop.login1` reach it.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -180,33 +179,30 @@ impl Shared {
     }
 }
 
-/// A unit's object path: its name with every byte but ASCII letters and
-/// digits as `_xx`, systemd's `bus_label_escape`.
+/// A unit's object path, as systemd makes it (`zbus_systemd`'s
+/// `bus_path_encode`, systemd's `bus_label_escape`:
+/// <https://docs.rs/zbus_systemd/0.26201.0/zbus_systemd/fn.bus_path_encode.html>).
 #[must_use]
 pub fn unit_path(name: &str) -> String {
-    format!("{UNIT_PREFIX}/{}", escape(name))
+    encoded(UNIT_PREFIX, name)
 }
 
-/// A session's object path.
+/// A session's object path (a leading digit escaped, as logind's
+/// `/org/freedesktop/login1/session/_34` for session 4).
 #[must_use]
 pub fn session_path(id: &str) -> String {
-    format!("{SESSION_PREFIX}/{}", escape(id))
+    encoded(SESSION_PREFIX, id)
+}
+
+fn encoded(prefix: &str, id: &str) -> String {
+    let prefix = zbus::ObjectPath::try_from(prefix).expect("a valid prefix");
+    zbus_systemd::bus_path_encode(&prefix, id)
+        .as_str()
+        .to_string()
 }
 
 const UNIT_PREFIX: &str = "/org/freedesktop/systemd1/unit";
 const SESSION_PREFIX: &str = "/org/freedesktop/login1/session";
-
-fn escape(name: &str) -> String {
-    let mut label = String::new();
-    for byte in name.bytes() {
-        if byte.is_ascii_alphanumeric() {
-            label.push(char::from(byte));
-        } else {
-            let _ = write!(label, "_{byte:02x}");
-        }
-    }
-    label
-}
 
 fn object_path(path: &str) -> OwnedObjectPath {
     OwnedObjectPath::try_from(path.to_string()).expect("a valid object path")

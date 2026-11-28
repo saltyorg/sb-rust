@@ -9,19 +9,17 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-/// Where the system bus is: zbus's system bus, or a test's fake one.
+/// Where the system bus is: zbus's system bus (`Bus::default()`), or a
+/// test's fake one. Why not zbus's `Builder::method_timeout`
+/// (<https://docs.rs/zbus/6.5.0/zbus/connection/struct.Builder.html#method.method_timeout>):
+/// it limits each method call, not the connection and its `Hello`, and
+/// takes no token; [`round`] limits both.
 #[derive(Debug, Clone, Default)]
 pub struct Bus {
     address: Option<String>,
 }
 
 impl Bus {
-    /// The system bus.
-    #[must_use]
-    pub fn system() -> Self {
-        Self::default()
-    }
-
     /// The bus at a D-Bus `address` instead (tests: [`testing::FakeBus`]).
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
@@ -60,6 +58,30 @@ pub(crate) async fn round<T>(
             Err(format!("the system bus didn't answer within {limit:?}"))
         }),
     }
+}
+
+/// How many reads of a round are in flight at once, each a unit's, a
+/// timer's or a session's two or three calls: dbus-daemon allows each
+/// connection a limited number of pending replies and answers the rest
+/// `LimitsExceeded` (`max_replies_per_connection`, dbus-daemon(1); the
+/// system bus's compiled-in 128, which the `system.conf` of dbus 1.12.20,
+/// 1.14.10 and 1.16.2, 22.04's to 26.04's, lists as the default). The
+/// service list's round runs its units' reads (2 calls each) beside its
+/// timers' (3 each), so at most 16 x 2 + 16 x 3 = 80 replies wait at once.
+pub(crate) const IN_FLIGHT: usize = 16;
+
+/// `calls` run at most [`IN_FLIGHT`] at a time, their answers in order
+/// (futures' `StreamExt::buffered`,
+/// <https://docs.rs/futures-util/0.3.34/futures_util/stream/trait.StreamExt.html#method.buffered>).
+/// A `Vec`, not any iterator: a mapping closure held across the awaits
+/// keeps the caller's future from being `Send` (rustc's higher-ranked
+/// lifetime check on the closure).
+pub(crate) async fn bounded<F: Future>(calls: Vec<F>) -> Vec<F::Output> {
+    use futures_util::StreamExt as _;
+    futures_util::stream::iter(calls)
+        .buffered(IN_FLIGHT)
+        .collect()
+        .await
 }
 
 #[cfg(any(test, feature = "testing"))]

@@ -14,14 +14,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use futures_util::future::join_all;
 use jiff::{SignedDuration, Timestamp};
 use tokio_util::sync::CancellationToken;
 use zbus::OwnedObjectPath;
 use zbus::proxy::CacheProperties;
 use zbus_systemd::systemd1::{ManagerProxy, TimerProxy, UnitProxy};
 
-use crate::bus::{Bus, round};
+use crate::bus::{Bus, bounded, round};
 
 /// sb-go's prefix of the units Saltbox manages.
 const MANAGED_PREFIX: &str = "saltbox_managed_";
@@ -156,16 +155,15 @@ impl Service {
     }
 }
 
-/// Which matched services `show` is asked for their two times.
+/// Which matched services' two times are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timed {
     /// Every one: the log picker shows when a failed or stopped one
     /// changed state (tui spec).
     All,
     /// The active ones: motd shows a time for those alone
-    /// ([`Service::runtime`]), and each unit's times cost systemd more
-    /// work (about 1.25 ms each through `show`, performance research,
-    /// round 5).
+    /// ([`Service::runtime`]), and each unit's times are two more calls
+    /// to systemd.
     Active,
 }
 
@@ -195,7 +193,7 @@ impl Systemd {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            bus: Bus::system(),
+            bus: Bus::default(),
             timeout: TIMEOUT,
         }
     }
@@ -256,9 +254,8 @@ impl Systemd {
     ///
     /// The round of listings, the connection included, and then the
     /// round of properties each run their calls at once on one connection
-    /// (`tokio::join!` and futures' `join_all`,
-    /// <https://docs.rs/tokio/1.54.1/tokio/macro.join.html>,
-    /// <https://docs.rs/futures-util/0.3.34/futures_util/future/fn.join_all.html>),
+    /// (`tokio::join!`, <https://docs.rs/tokio/1.54.1/tokio/macro.join.html>,
+    /// and sb-host's `bus::bounded`, 16 calls in flight at most),
     /// each round within the limit: at most two limits. Cancelling
     /// `token` ends either.
     ///
@@ -323,6 +320,7 @@ impl Systemd {
         tracing::info!(count = found.len(), "systemd services listed");
         Ok(found.into_values().collect())
     }
+
     /// The first round: the connection, then both listings at once, the
     /// unit rows and the unit-file rows (a file's name the last part of
     /// its path).
@@ -384,12 +382,18 @@ impl Systemd {
         token: &CancellationToken,
     ) -> Result<(HashMap<String, Times>, HashMap<String, Timestamp>), String> {
         let (stamps, nexts, monotonic) = round(self.timeout, token, async {
-            let stamps = join_all(
+            let stamps = bounded(
                 asked
                     .iter()
-                    .map(|(name, path)| unit_times(connection, name, path)),
+                    .map(|(name, path)| unit_times(connection, name, path))
+                    .collect(),
             );
-            let nexts = join_all(timers.iter().map(|path| next_run(connection, path)));
+            let nexts = bounded(
+                timers
+                    .iter()
+                    .map(|path| next_run(connection, path))
+                    .collect(),
+            );
             let (stamps, nexts) = tokio::join!(stamps, nexts);
             Ok((stamps, nexts, monotonic_now()))
         })
@@ -504,11 +508,14 @@ async fn next_run(
 /// `CLOCK_MONOTONIC` in microseconds: systemd's monotonic clock, which
 /// `NextElapseUSecMonotonic` is on (rustix's `clock_gettime`,
 /// <https://docs.rs/rustix/1.1.6/rustix/time/fn.clock_gettime.html>).
+/// The `Timespec` becomes a `Duration` through rustix's `TryFrom`
+/// (<https://docs.rs/rustix/1.1.6/rustix/time/type.Timespec.html>).
 fn monotonic_now() -> u64 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    let secs = u64::try_from(now.tv_sec).unwrap_or(0);
-    let nanos = u64::try_from(now.tv_nsec).unwrap_or(0);
-    secs.saturating_mul(1_000_000).saturating_add(nanos / 1000)
+    Duration::try_from(now)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_micros()).ok())
+        .unwrap_or(0)
 }
 
 /// `t` in microseconds since the epoch, 0 before it.

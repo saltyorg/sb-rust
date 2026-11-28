@@ -20,6 +20,7 @@ pub mod disk;
 pub mod journal;
 pub mod logind;
 pub mod owner;
+pub mod sessions;
 pub mod setup;
 pub mod systemd;
 #[cfg(test)]

@@ -37,7 +37,7 @@ sb-cli-core.workspace = true
 sb-exec.workspace = true
 tokio-util.workspace = true
 # The service list and logind's sessions over the system bus (ADR-032),
-# the bus calls of a round at once (`join_all`).
+# a round's reads 16 at a time (`StreamExt::buffered`).
 zbus.workspace = true
 zbus_systemd.workspace = true
 futures-util.workspace = true

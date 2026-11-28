@@ -9,12 +9,11 @@
 
 use std::time::Duration;
 
-use futures_util::future::join_all;
 use tokio_util::sync::CancellationToken;
 use zbus::proxy::CacheProperties;
 use zbus_systemd::login1::{ManagerProxy, SessionProxy};
 
-use crate::bus::{Bus, round};
+use crate::bus::{Bus, bounded, round};
 
 /// The whole call's limit: sb-go's 5 s for `who`.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,7 +54,7 @@ impl Logind {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            bus: Bus::system(),
+            bus: Bus::default(),
             timeout: TIMEOUT,
         }
     }
@@ -119,8 +118,9 @@ impl Logind {
                         };
                         Session { id, class, state }
                     }
-                });
-            Ok(join_all(read).await)
+                })
+                .collect();
+            Ok(bounded(read).await)
         })
         .await;
         listed.map_err(|cause| SessionsError { cause })
