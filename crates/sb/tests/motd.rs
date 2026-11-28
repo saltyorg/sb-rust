@@ -175,7 +175,8 @@ fn nothing_selected_is_sb_gos_error() {
 /// `--share` masks Last login's source and every address in the
 /// values (criterion 7); without it the source shows as given. wtmp is
 /// an invented file at `SB_MOTD_WTMP`: a login and its logout, so the
-/// line needs no look at this host's processes.
+/// line needs no look at this host's processes; the zone is UTC
+/// (`apply_sb_env`'s `SB_MOTD_LOCALTIME` names no file).
 #[test]
 fn share_masks_the_last_login_source() {
     use sb_motd::logins::testing::{login, logout};
@@ -203,11 +204,9 @@ fn share_masks_the_last_login_source() {
         &[("SB_MOTD_WTMP", &wtmp)],
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let stdout = text(&out.stdout);
-    assert!(stdout.starts_with("Last login:  sbuser at "), "{stdout}");
-    assert!(
-        stdout.ends_with(" (00:42) from xxx.xxx.xxx.xxx\n\n"),
-        "{stdout}"
+    assert_eq!(
+        text(&out.stdout),
+        "Last login:  sbuser at Sat Nov 14 23:10 until 23:52 (00:42) from xxx.xxx.xxx.xxx\n\n"
     );
     let out = motd(&["--login"], logs.path(), &[("SB_MOTD_WTMP", &wtmp)]);
     assert!(

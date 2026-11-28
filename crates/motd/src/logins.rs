@@ -18,7 +18,9 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use sb_host::journal::{Journal, Release, Source};
 use sb_host::logind::{Logind, Session};
+use sb_host::sessions::session_end;
 use serde_json::json;
 
 use crate::Out;
@@ -34,23 +36,87 @@ pub struct Sources {
     pub logind: Logind,
     pub wtmp: PathBuf,
     pub localtime: PathBuf,
+    /// The journal a gone login's end is looked up in, and the release it
+    /// is read as; none, no lookup.
+    pub journal: Option<(Source, Release)>,
 }
 
 impl Sources {
-    /// The system bus, and `SB_MOTD_WTMP` or `/var/log/wtmp` (the
-    /// variable for the end-to-end tests, as `SB_MOTD_TRAEFIK_URL`).
+    /// The system bus, `SB_MOTD_WTMP` or `/var/log/wtmp`,
+    /// `SB_MOTD_LOCALTIME` or `/etc/localtime` (the variables for the
+    /// end-to-end tests, as `SB_MOTD_TRAEFIK_URL`; a root relaunch keeps
+    /// none of them, cli-core's `root`), and the host's journal, or
+    /// `SB_JOURNAL_DIR`'s as `sb logs` reads it, as this release reads it
+    /// (none on a release sb doesn't know).
     #[must_use]
     pub fn from_env() -> Self {
-        Self::from_var(std::env::var_os("SB_MOTD_WTMP"))
+        Self::from_vars(
+            |name| std::env::var_os(name),
+            sb_host::ubuntu_release().ok(),
+        )
     }
 
-    fn from_var(wtmp: Option<std::ffi::OsString>) -> Self {
+    fn from_vars(
+        var: impl Fn(&str) -> Option<std::ffi::OsString>,
+        release: Option<Release>,
+    ) -> Self {
+        let journal = match var("SB_JOURNAL_DIR").filter(|dir| !dir.is_empty()) {
+            Some(dir) => Source::Directory(PathBuf::from(dir)),
+            None => Source::Local,
+        };
+        let path = |name: &str, system: &str| {
+            var(name)
+                .filter(|path| !path.is_empty())
+                .map_or_else(|| PathBuf::from(system), PathBuf::from)
+        };
         Self {
             logind: Logind::new(),
-            wtmp: wtmp
-                .filter(|path| !path.is_empty())
-                .map_or_else(|| PathBuf::from("/var/log/wtmp"), PathBuf::from),
-            localtime: PathBuf::from("/etc/localtime"),
+            wtmp: path("SB_MOTD_WTMP", "/var/log/wtmp"),
+            localtime: path("SB_MOTD_LOCALTIME", "/etc/localtime"),
+            journal: release.map(|release| (journal, release)),
+        }
+    }
+}
+
+/// The journal's lookup of a gone login's end: logind's entries read
+/// within 5 s, sb-go's limit for a child, on the blocking pool (the read
+/// isn't cancelled at the limit, only waited for no longer).
+const JOURNAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `login`'s end from logind's journal entries when wtmp has none and the
+/// session is gone (sb-host's `sessions::session_end`; motd spec, "Last
+/// login, from wtmp"): a logout at the session's removal, else `login`
+/// as it was. The journal can't be opened, has no such entries, or takes
+/// too long: as it was, logged.
+async fn with_journal_end(login: Login, journal: Option<&(Source, Release)>) -> Login {
+    let (End::Gone, Some((source, release))) = (login.end, journal) else {
+        return login;
+    };
+    let (source, release) = (source.clone(), *release);
+    let (leader, time) = (login.record.pid, login.record.time);
+    let lookup = sb_cli_core::spawn::blocking(move || {
+        let at = Timestamp::from_second(time).ok()?;
+        match Journal::open(source, &release) {
+            Ok(journal) => session_end(&journal, leader, at),
+            Err(err) => {
+                tracing::info!(error = %err, "journal not opened for a login's end");
+                None
+            }
+        }
+    });
+    match tokio::time::timeout(JOURNAL_LIMIT, lookup).await {
+        Ok(Ok(Some(end))) => Login {
+            end: End::Logout(end.as_second()),
+            ..login
+        },
+        Ok(Ok(None)) => login,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "the journal's lookup for a login's end failed");
+            login
+        }
+        Err(_) => {
+            tracing::warn!("the journal took too long for a login's end");
+            login
         }
     }
 }
@@ -153,7 +219,7 @@ async fn shown(sources: &Sources, paint: &Paint, share: bool) -> Option<Shown> {
         }
     })
     .await;
-    let login = read.ok().flatten()?;
+    let login = with_journal_end(read.ok().flatten()?, sources.journal.as_ref()).await;
     let source = if share {
         crate::redact::mask_source
     } else {
@@ -189,7 +255,7 @@ fn text(login: &Login, zone: &TimeZone, paint: &Paint, source: fn(&str) -> Strin
         format!(
             "{head} until {} ({}) from {}",
             paint.value(end),
-            duration(to - record.time),
+            duration(to.saturating_sub(record.time)),
             paint.value(&from)
         )
     };
@@ -257,6 +323,7 @@ pub async fn last_login_out(sources: &Sources, paint: &Paint, share: bool) -> Ou
 /// wtmp files built for the end-to-end tests.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
+    #[doc(inline)]
     pub use crate::wtmp::testing::{login, logout, record};
 }
 

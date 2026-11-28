@@ -9,6 +9,7 @@ use std::path::Path;
 use jiff::tz::{Offset, TimeZone};
 use sb_host::bus::Bus;
 use sb_host::bus::testing::{FakeBus, Session as Fake, World};
+use sb_host::journal::{Release, Source};
 use sb_host::logind::{Logind, Session};
 
 use super::*;
@@ -23,8 +24,8 @@ fn painted() -> Paint {
     Paint::new(&theme, true)
 }
 
-/// An invented second: Sat Nov 28 2026 02:05:00 UTC.
-const AT: i64 = 1_795_831_500;
+/// An invented second: Sat Nov 14 2026 23:10:00 UTC.
+const AT: i64 = 1_794_697_800;
 
 fn session(id: &str, class: Option<&str>, state: Option<&str>) -> Session {
     Session {
@@ -126,15 +127,22 @@ async fn the_sessions_value_is_the_count() {
 }
 
 #[test]
-fn the_wtmp_path_is_the_systems_unless_the_tests_set_one() {
-    // The path compared, never read: the default it names.
-    let system = Path::new("/var/log/wtmp");
-    assert_eq!(Sources::from_var(None).wtmp, system);
-    assert_eq!(Sources::from_var(Some("".into())).wtmp, system);
+fn the_paths_are_the_systems_unless_the_tests_set_them() {
+    // The paths compared, never read: the defaults they name.
+    let (wtmp, zone) = (Path::new("/var/log/wtmp"), Path::new("/etc/localtime"));
+    let none = Sources::from_vars(|_| None, None);
     assert_eq!(
-        Sources::from_var(Some("/x/wtmp".into())).wtmp,
-        Path::new("/x/wtmp")
+        (none.wtmp.as_path(), none.localtime.as_path()),
+        (wtmp, zone)
     );
+    let empty = Sources::from_vars(|_| Some("".into()), None);
+    assert_eq!(
+        (empty.wtmp.as_path(), empty.localtime.as_path()),
+        (wtmp, zone)
+    );
+    let set = Sources::from_vars(|name| Some(format!("/x/{name}").into()), None);
+    assert_eq!(set.wtmp, Path::new("/x/SB_MOTD_WTMP"));
+    assert_eq!(set.localtime, Path::new("/x/SB_MOTD_LOCALTIME"));
 }
 
 /// Records as the file holds them, oldest first, decoded newest first,
@@ -347,6 +355,18 @@ fn a_long_user_and_an_ipv6_host_come_whole() {
     assert_eq!(found.record.time, AT);
 }
 
+/// A PID's every byte is read: 0x12345678 has none zero, so a field
+/// read off by one byte shows.
+#[test]
+fn a_pid_reads_whole() {
+    let found = newest_login(
+        newest_first(&[login(0x1234_5678, "pts/0", "sbuser", "", AT)]),
+        |_| false,
+    )
+    .unwrap();
+    assert_eq!(found.record.pid, 0x1234_5678);
+}
+
 /// A time past 2038 reads as written: amd64's is unsigned (glibc 2.40
 /// on), arm64's 64 bits.
 #[test]
@@ -409,6 +429,14 @@ fn only_a_regular_file_is_read() {
     let error = wtmp::open(&fifo).unwrap_err();
     assert_eq!(error.to_string(), "not a regular file");
     assert!(wtmp::open(dir.path()).is_err());
+    // A hard link: two names for one file, one of them not wtmp's.
+    let linked = dir.path().join("linked");
+    std::fs::hard_link(&real, &linked).unwrap();
+    assert_eq!(
+        wtmp::open(&linked).unwrap_err().to_string(),
+        "a file with other links"
+    );
+    std::fs::remove_file(&linked).unwrap();
     assert!(wtmp::open(&dir.path().join("none")).is_err());
     assert_eq!(wtmp::open(&real).unwrap().count(), 1);
 }
@@ -476,6 +504,15 @@ fn without_its_process_the_terminals_owner_decides() {
     assert!(is_phantom(&sbuser(4242, "pts/7", AT), &mine), "no terminal");
     std::fs::write(dir.path().join("dev/pts/7"), "").unwrap();
     assert!(!is_phantom(&sbuser(4242, "pts/7", AT), &mine));
+    // A process without a loginuid (a kernel without audit) asks the
+    // terminal too.
+    std::fs::create_dir_all(dir.path().join("proc/4242")).unwrap();
+    assert!(!is_phantom(&sbuser(4242, "pts/7", AT), &mine));
+    // A line that leaves `/dev`, or names it, isn't looked at.
+    std::fs::write(dir.path().join("outside"), "").unwrap();
+    for line in ["../outside", "pts/../../outside", "/outside", "", "."] {
+        assert!(is_phantom(&sbuser(4242, line, AT), &mine), "{line}");
+    }
     let theirs = Host {
         uid_of: |name| (name == "sbuser").then_some(u32::MAX - 1),
         ..mine
@@ -506,29 +543,29 @@ fn each_end_reads_in_sb_gos_text() {
     };
     assert_eq!(
         one(logout(1201, "pts/0", AT + 60), false),
-        "sbuser at Sat Nov 28 02:05 until 02:06 (00:01) from 192.0.2.9"
+        "sbuser at Sat Nov 14 23:10 until 23:11 (00:01) from 192.0.2.9"
     );
     assert_eq!(
         one(shutdown(AT + 60), false),
-        "sbuser at Sat Nov 28 02:05 until down (00:01) from 192.0.2.9"
+        "sbuser at Sat Nov 14 23:10 until down (00:01) from 192.0.2.9"
     );
     assert_eq!(
         one(boot(AT + 86_400 + 2 * 3600 + 3 * 60), false),
-        "sbuser at Sat Nov 28 02:05 until crash (1+02:03) from 192.0.2.9"
+        "sbuser at Sat Nov 14 23:10 until crash (1+02:03) from 192.0.2.9"
     );
     assert_eq!(
         one(logout(1201, "pts/1", AT + 60), false),
-        "sbuser at Sat Nov 28 02:05 (still logged in) from 192.0.2.9"
+        "sbuser at Sat Nov 14 23:10 (still logged in) from 192.0.2.9"
     );
     assert_eq!(
         one(logout(1201, "pts/1", AT + 60), true),
-        "sbuser at Sat Nov 28 02:05 from 192.0.2.9"
+        "sbuser at Sat Nov 14 23:10 from 192.0.2.9"
     );
     // No host: a console's `local`.
     let console = found(&[login(1201, "tty1", "root", "", AT)], false);
     assert_eq!(
         shown_text(&console, &plain),
-        "root at Sat Nov 28 02:05 (still logged in) from local"
+        "root at Sat Nov 14 23:10 (still logged in) from local"
     );
     // A single-digit day unpadded, as sb-go joined `last`'s fields.
     let early = found(
@@ -556,8 +593,8 @@ fn the_parts_are_in_the_value_colour() {
         format!(
             "{} at {} until {} (00:42) from {}",
             paint.value("sbuser"),
-            paint.value("Sat Nov 28 02:05"),
-            paint.value("02:47"),
+            paint.value("Sat Nov 14 23:10"),
+            paint.value("23:52"),
             paint.value("2001:db8::1:2:3:4")
         )
     );
@@ -567,7 +604,7 @@ fn the_parts_are_in_the_value_colour() {
         format!(
             "{} at {} (still logged in) from {}",
             paint.value("sbuser"),
-            paint.value("Sat Nov 28 02:05"),
+            paint.value("Sat Nov 14 23:10"),
             paint.value("192.0.2.9")
         )
     );
@@ -586,7 +623,7 @@ fn the_times_are_local() {
     );
     assert_eq!(
         text(&seen, &east, &Paint::plain(), str::to_string).text,
-        "sbuser at Sat Nov 28 03:05 until 03:06 (00:01) from local"
+        "sbuser at Sun Nov 15 00:10 until 00:11 (00:01) from local"
     );
 }
 
@@ -628,7 +665,7 @@ fn share_masks_the_source() {
         );
         assert_eq!(
             shown.text,
-            format!("sbuser at Sat Nov 28 02:05 (still logged in) from {masked}")
+            format!("sbuser at Sat Nov 14 23:10 (still logged in) from {masked}")
         );
         assert_eq!(shown.from, masked);
     }
@@ -647,7 +684,7 @@ fn the_user_and_the_host_go_through_display_text() {
     assert_eq!(shown.from, "evl\u{fffd}");
     assert_eq!(
         shown.text,
-        "evl\u{fffd} at Sat Nov 28 02:05 (still logged in) from evl\u{fffd}"
+        "evl\u{fffd} at Sat Nov 14 23:10 (still logged in) from evl\u{fffd}"
     );
     assert!(!shown.text.contains('\x1b'));
 }
@@ -682,6 +719,7 @@ async fn last_login_reads_its_file() {
         logind: Logind::new().with_bus(Bus::at("unix:path=/nonexistent/bus")),
         wtmp: path.clone(),
         localtime: dir.path().join("no-localtime"),
+        journal: None,
     };
     let plain = Paint::plain();
     let none = json!({"user": null, "from": null, "text": "No recent logins"});
@@ -710,7 +748,7 @@ async fn last_login_reads_its_file() {
     )
     .unwrap();
     let out = last_login_out(&sources, &plain, false).await;
-    let line = "sbuser at Sat Nov 28 02:05 until 02:47 (00:42) from 2001:db8::1:2:3:4";
+    let line = "sbuser at Sat Nov 14 23:10 until 23:52 (00:42) from 2001:db8::1:2:3:4";
     assert_eq!(out.text, line);
     assert_eq!(
         out.json,
@@ -719,7 +757,7 @@ async fn last_login_reads_its_file() {
     let shared = last_login_out(&sources, &plain, true).await;
     assert_eq!(
         shared.text,
-        "sbuser at Sat Nov 28 02:05 until 02:47 (00:42) from xxxx:xxxx:xxxx:xxxx"
+        "sbuser at Sat Nov 14 23:10 until 23:52 (00:42) from xxxx:xxxx:xxxx:xxxx"
     );
 }
 
@@ -731,4 +769,132 @@ fn a_zone_file_that_isnt_tzif_is_utc() {
     std::fs::write(&bad, b"not a zone").unwrap();
     assert_eq!(local_zone(&bad), TimeZone::UTC);
     assert_eq!(local_zone(&dir.path().join("none")), TimeZone::UTC);
+}
+
+/// The journal source: `SB_JOURNAL_DIR`'s directory, else the host's,
+/// and none without a release.
+#[test]
+fn the_journal_is_the_hosts_unless_the_tests_set_one() {
+    let release = Release::parse("26.04").unwrap();
+    let local = Sources::from_vars(|_| None, Some(release));
+    assert_eq!(local.journal, Some((Source::Local, release)));
+    let dir = Sources::from_vars(
+        |name| (name == "SB_JOURNAL_DIR").then(|| "/x/journal".into()),
+        Some(release),
+    );
+    assert_eq!(
+        dir.journal,
+        Some((Source::Directory("/x/journal".into()), release))
+    );
+    assert_eq!(Sources::from_vars(|_| None, None).journal, None);
+}
+
+/// A login of 2020, before any boot of the test's host, so it is gone
+/// without a look at the host's processes.
+const OLD: i64 = 1_600_000_000;
+
+/// A journal file with logind's new-session and removed-session entries
+/// for leader 1201's session `c3`, at these seconds.
+fn logind_journal(dir: &Path, new: i64, removed: Option<i64>) -> Source {
+    use sb_host::journal::testing::crafted::{boot_field, journal_of};
+    let mut rows = vec![(sb_host::sessions::NEW_SESSION, new)];
+    rows.extend(removed.map(|at| (sb_host::sessions::REMOVED_SESSION, at)));
+    let payloads: Vec<Vec<Vec<u8>>> = rows
+        .iter()
+        .map(|(id, _)| {
+            vec![
+                [b"MESSAGE_ID=".as_slice(), id].concat(),
+                b"SESSION_ID=c3".to_vec(),
+                b"LEADER=1201".to_vec(),
+                boot_field(7),
+            ]
+        })
+        .collect();
+    let refs: Vec<Vec<&[u8]>> = payloads
+        .iter()
+        .map(|p| p.iter().map(Vec::as_slice).collect())
+        .collect();
+    let items: Vec<&[&[u8]]> = refs.iter().map(Vec::as_slice).collect();
+    let (mut c, offsets) = journal_of(&items);
+    for (&e, &(_, second)) in offsets.iter().zip(&rows) {
+        c.set(e + 24, u64::try_from(second).unwrap() * 1_000_000);
+        let e = usize::try_from(e).unwrap();
+        c.b[e + 40..e + 56].copy_from_slice(&[7; 16]);
+    }
+    let file = c.file();
+    let path = dir.join(format!("system-{new}-{}.journal", removed.unwrap_or(0)));
+    std::fs::copy(file.path(), &path).unwrap();
+    Source::Files(vec![path])
+}
+
+/// A gone login wtmp has no logout for (every ended 26.04 login) takes
+/// its end from logind's journal entries: `until HH:MM (duration)`; with
+/// no removal there, or no journal, it stays gone.
+#[tokio::test]
+async fn a_gone_logins_end_comes_from_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let wtmp = dir.path().join("wtmp");
+    std::fs::write(&wtmp, login(1201, "pts/0", "sbuser", "192.0.2.9", OLD)).unwrap();
+    let release = Release::parse("26.04").unwrap();
+    let sources = |journal| Sources {
+        logind: Logind::new().with_bus(Bus::at("unix:path=/nonexistent/bus")),
+        wtmp: wtmp.clone(),
+        localtime: dir.path().join("no-localtime"),
+        journal,
+    };
+    let plain = Paint::plain();
+    let ended = logind_journal(dir.path(), OLD - 1, Some(OLD + 42 * 60));
+    assert_eq!(
+        last_login_out(&sources(Some((ended, release))), &plain, false)
+            .await
+            .text,
+        "sbuser at Sun Sep 13 12:26 until 13:08 (00:42) from 192.0.2.9"
+    );
+    let open = logind_journal(dir.path(), OLD - 1, None);
+    assert_eq!(
+        last_login_out(&sources(Some((open, release))), &plain, false)
+            .await
+            .text,
+        "sbuser at Sun Sep 13 12:26 from 192.0.2.9"
+    );
+    let missing = Source::Directory(dir.path().join("no-journal"));
+    assert_eq!(
+        last_login_out(&sources(Some((missing, release))), &plain, false)
+            .await
+            .text,
+        "sbuser at Sun Sep 13 12:26 from 192.0.2.9"
+    );
+    assert_eq!(
+        last_login_out(&sources(None), &plain, false).await.text,
+        "sbuser at Sun Sep 13 12:26 from 192.0.2.9"
+    );
+}
+
+/// Only a gone login is looked up: one with its wtmp logout keeps it,
+/// whatever the journal says.
+#[tokio::test]
+async fn a_logged_out_login_keeps_its_wtmp_logout() {
+    let dir = tempfile::tempdir().unwrap();
+    let wtmp = dir.path().join("wtmp");
+    std::fs::write(
+        &wtmp,
+        [
+            login(1201, "pts/0", "sbuser", "192.0.2.9", OLD),
+            logout(1201, "pts/0", OLD + 60),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let release = Release::parse("24.04").unwrap();
+    let journal = logind_journal(dir.path(), OLD - 1, Some(OLD + 42 * 60));
+    let sources = Sources {
+        logind: Logind::new().with_bus(Bus::at("unix:path=/nonexistent/bus")),
+        wtmp,
+        localtime: dir.path().join("no-localtime"),
+        journal: Some((journal, release)),
+    };
+    assert_eq!(
+        last_login_out(&sources, &Paint::plain(), false).await.text,
+        "sbuser at Sun Sep 13 12:26 until 12:27 (00:01) from 192.0.2.9"
+    );
 }

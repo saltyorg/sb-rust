@@ -270,8 +270,13 @@ impl Host {
 
 /// `last`'s `is_phantom`: whether a login with no end recorded is gone. It
 /// is when it began before this boot, when its user isn't known, when
-/// `/proc/<pid>/loginuid` holds another uid or no number, or, without that
-/// file, when `/dev/<line>` is missing or owned by another uid.
+/// `/proc/<pid>/loginuid` holds another uid or no number (procfs's
+/// `Process::loginuid`,
+/// <https://docs.rs/procfs/0.18.0/procfs/process/struct.Process.html#method.loginuid>),
+/// or, without that process or file, when `/dev/<line>` is missing or
+/// owned by another uid. A line that isn't a relative path of plain parts
+/// (`/etc/x`, `../x`) is gone too: `last` joins it to `/dev/` as text,
+/// where it could name any file, which sb doesn't stat.
 pub(crate) fn is_phantom(record: &Record, host: &Host) -> bool {
     if record.time < host.boot {
         return true;
@@ -281,17 +286,20 @@ pub(crate) fn is_phantom(record: &Record, host: &Host) -> bool {
     let Some(uid) = std::str::from_utf8(&record.user).ok().and_then(host.uid_of) else {
         return true;
     };
-    let loginuid = host.proc.join(record.pid.to_string()).join("loginuid");
-    if let Ok(text) = std::fs::read_to_string(loginuid) {
-        // fscanf's `%u`: leading blanks, then digits.
-        let digits: String = text
-            .trim_start()
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
-        return digits.parse::<u32>() != Ok(uid);
+    let process = procfs::process::Process::new_with_root(host.proc.join(record.pid.to_string()));
+    match process.and_then(|process| process.loginuid()) {
+        Ok(found) => return found != uid,
+        Err(procfs::ProcError::NotFound(_)) => {}
+        Err(_) => return true,
     }
-    let line = std::ffi::OsStr::from_bytes(&record.line);
+    let line = Path::new(std::ffi::OsStr::from_bytes(&record.line));
+    if line.as_os_str().is_empty()
+        || !line
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return true;
+    }
     match std::fs::metadata(host.dev.join(line)) {
         Ok(meta) => meta.uid() != uid,
         Err(_) => true,
@@ -299,11 +307,14 @@ pub(crate) fn is_phantom(record: &Record, host: &Host) -> bool {
 }
 
 /// The file's whole records, newest first. Opened without following a
-/// link and without blocking (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,
-/// rustix's `open`, <https://docs.rs/rustix/1.1.6/rustix/fs/fn.open.html>),
-/// and only a regular file is read: `/var/log` is `root:syslog 0775` on
-/// Ubuntu, so a FIFO or a link there must neither hang nor redirect the
-/// read. Records are aligned to the file's start, as glibc's reader reads
+/// link, without blocking and without taking a terminal (`O_NOFOLLOW |
+/// O_NONBLOCK | O_NOCTTY | O_CLOEXEC`, rustix's `open`,
+/// <https://docs.rs/rustix/1.1.6/rustix/fs/fn.open.html>), and only a
+/// regular file with one link is read: `/var/log` is `root:syslog 0775` on
+/// Ubuntu, so a FIFO, a symbolic link or a hard link to another file there
+/// must neither hang nor redirect the read. Its owner isn't checked:
+/// `last` checks none, and a writer of `/var/log` can write wtmp's records
+/// anyway. Records are aligned to the file's start, as glibc's reader reads
 /// them; a partial last record is left out.
 ///
 /// # Errors
@@ -314,13 +325,16 @@ pub(crate) fn open(path: &Path) -> io::Result<Records> {
     use rustix::fs::{Mode, OFlags};
     let fd = rustix::fs::open(
         path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
     let file = File::from(fd);
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(io::Error::other("not a regular file"));
+    }
+    if meta.nlink() != 1 {
+        return Err(io::Error::other("a file with other links"));
     }
     let size = usize::try_from(meta.len()).unwrap_or(usize::MAX);
     Ok(Records {

@@ -319,6 +319,7 @@ fn report_and_log(root: &Path) -> (String, String) {
                 .with_bus(sb_host::bus::Bus::at("unix:path=/nonexistent/bus")),
             wtmp: "/nonexistent/wtmp".into(),
             localtime: "/nonexistent/localtime".into(),
+            journal: None,
         },
         banner: sb_motd::banner::Tools::system(),
     };

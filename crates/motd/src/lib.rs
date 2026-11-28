@@ -1349,6 +1349,7 @@ mod tests {
             logind: sb_host::logind::Logind::new().with_bus(Bus::at("unix:path=/nonexistent/bus")),
             wtmp: "/nonexistent/wtmp".into(),
             localtime: "/nonexistent/localtime".into(),
+            journal: None,
         }
     }
 
