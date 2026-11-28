@@ -1270,8 +1270,27 @@ mod tests {
             ..small(dir.path(), SHORT)
         };
         let shutdown = Shutdown::new();
-        interrupt_after(&shutdown, Duration::from_millis(500));
-        let (result, text) = output(&bench, &shutdown).await;
+        // Ctrl-C once the download has begun: the slow fake has the
+        // archive's request (30 s at most, else the test fails saying so).
+        let ((result, text), ()) = tokio::join!(output(&bench, &shutdown), async {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !slow
+                    .seen()
+                    .iter()
+                    .any(|seen| seen.target == "/app/speedtest.tgz")
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "the download of /app/speedtest.tgz never began: {:?}",
+                    slow.seen()
+                )
+            });
+            shutdown.signalled(2);
+        });
         assert!(result.is_err(), "{text}");
         assert!(text.contains("Disk write"), "{text}");
         assert!(!text.contains("Speedtest"), "{text}");

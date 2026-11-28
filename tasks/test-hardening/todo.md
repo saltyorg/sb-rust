@@ -87,7 +87,7 @@ invented; no test reads the host's data.
       moment.
 - [x] 4.3: the double-click tests stretch the drain instead of retrying.
 - [x] 4.4: host's and docker's fixed delays wait for state.
-- [ ] 4.5: ops' Ctrl-C follows the event it is meant to follow; the
+- [x] 4.5: ops' Ctrl-C follows the event it is meant to follow; the
       helper fails out loud.
 - [ ] 4.6: thin PTY and motd margins.
 - [ ] 4.7: negative waits become recorded order; the redundant sleeps go.

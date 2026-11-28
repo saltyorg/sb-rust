@@ -59,12 +59,14 @@ struct World {
     /// The physical cores the tag listings see (none: the host's).
     cores: std::cell::Cell<Option<usize>>,
     /// The run is interrupted (Ctrl-C) once every one of these files is
-    /// there, or after 30 s.
+    /// there; the test fails, naming them, if they aren't within 30 s.
     ctrl_c_once: std::cell::RefCell<Vec<PathBuf>>,
     /// Each question asked appends `ask <question>` to this file.
     events: std::cell::RefCell<Option<PathBuf>>,
-    /// How long the Ctrl-C waits once its files are there.
-    ctrl_c_delay: std::cell::Cell<Duration>,
+    /// What the Ctrl-C also waits for on the run's screen once its files
+    /// are there (a step's line), 30 s at most; only with
+    /// [`World::ctrl_c_once`] set.
+    ctrl_c_shown: std::cell::RefCell<Option<String>>,
 }
 
 impl World {
@@ -86,7 +88,7 @@ impl World {
             cores: std::cell::Cell::new(None),
             ctrl_c_once: std::cell::RefCell::new(Vec::new()),
             events: std::cell::RefCell::new(None),
-            ctrl_c_delay: std::cell::Cell::new(Duration::ZERO),
+            ctrl_c_shown: std::cell::RefCell::new(None),
         }
     }
 
@@ -151,23 +153,45 @@ impl World {
     }
 
     /// The Ctrl-C [`World::ctrl_c_once`] asks for, on `shutdown`: pressed
-    /// once its files are there (30 s at most), by a task of its own.
-    fn ctrl_c(&self, shutdown: &Shutdown) {
+    /// once its files are there, and [`World::ctrl_c_shown`] on `screen`,
+    /// by a task of its own, which the run joins: past 30 s, it presses
+    /// anyway, so the run ends, then fails the test naming what didn't
+    /// come.
+    fn ctrl_c(
+        &self,
+        shutdown: &Shutdown,
+        screen: &indicatif::InMemoryTerm,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let waited = self.ctrl_c_once.take();
-        let delay = self.ctrl_c_delay.get();
-        if !waited.is_empty() {
-            let shutdown = shutdown.clone();
-            drop(tokio::spawn(async move {
-                let deadline = std::time::Instant::now() + Duration::from_secs(30);
-                while !waited.iter().all(|file| file.exists())
-                    && std::time::Instant::now() < deadline
-                {
+        let shown = self.ctrl_c_shown.take();
+        if waited.is_empty() {
+            return None;
+        }
+        let shutdown = shutdown.clone();
+        let screen = screen.clone();
+        Some(tokio::spawn(async move {
+            let ready = || {
+                waited.iter().all(|file| file.exists())
+                    && shown
+                        .as_ref()
+                        .is_none_or(|text| screen.contents().contains(text.as_str()))
+            };
+            let came = tokio::time::timeout(Duration::from_secs(30), async {
+                while !ready() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                tokio::time::sleep(delay).await;
-                shutdown.signalled(2);
-            }));
-        }
+            })
+            .await
+            .is_ok();
+            shutdown.signalled(2);
+            assert!(
+                came,
+                "the Ctrl-C's wait ran out: files {:?} (there: {:?}), on the screen {shown:?}\n{}",
+                waited,
+                waited.iter().map(|file| file.exists()).collect::<Vec<_>>(),
+                screen.contents()
+            );
+        }))
     }
 
     /// update on the world with `args`, `terminal` as term-ui's rule
@@ -226,7 +250,7 @@ impl World {
         };
         let term = indicatif::InMemoryTerm::new(100, 400);
         let shutdown = self_update.map_or_else(Shutdown::new, |update| update.shutdown.clone());
-        self.ctrl_c(&shutdown);
+        let pressed = self.ctrl_c(&shutdown, &term);
         let asked = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&asked);
         let mut replies = replies.iter().copied();
@@ -274,6 +298,7 @@ impl World {
             &update, terminal, ask, confirm, runner, &shutdown, &mut lines,
         )
         .await;
+        joined(pressed).await;
         let asked = asked.lock().expect("asked").clone();
         let confirmed = confirmed.lock().expect("confirmed").clone();
         Ran {
@@ -290,6 +315,19 @@ impl World {
             asked,
             confirmed,
             lines: String::from_utf8_lossy(&lines).into_owned(),
+        }
+    }
+}
+
+/// The Ctrl-C's task ([`World::ctrl_c`]) joined: its failure fails the
+/// test with the helper's own message, as it wrote it.
+async fn joined(pressed: Option<tokio::task::JoinHandle<()>>) {
+    if let Some(pressed) = pressed
+        && let Err(err) = pressed.await
+    {
+        match err.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(err) => panic!("the Ctrl-C's task: {err}"),
         }
     }
 }
@@ -2695,13 +2733,13 @@ async fn ctrl_c_after_saltboxs_pull_still_names_it() {
             &script.display().to_string(),
         ],
     );
-    // Once Sandbox's fetch hangs and Saltbox's reset has brought the new
-    // file, with time for its ownership step and HEAD read to end.
+    // Once Sandbox's fetch hangs and Saltbox's step has ended (its reset,
+    // ownership step and HEAD read): its line is on the screen.
     *world.ctrl_c_once.borrow_mut() = vec![
         meet.path().join("sandbox.started"),
         world.saltbox().join("upstream.txt"),
     ];
-    world.ctrl_c_delay.set(Duration::from_millis(1500));
+    *world.ctrl_c_shown.borrow_mut() = Some("✓ Saltbox repository updated (master)".to_owned());
     let ran = world
         .run(&args(&PIPED), Err("piped".to_owned()), &[], None, &roomy())
         .await;

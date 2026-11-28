@@ -1412,15 +1412,13 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
             let (result, ()) = tokio::join!(apt.update_lists(step), async {
                 // Once the attempt runs: the stand-in has logged its call
                 // (its line, not only the file).
-                let deadline = std::time::Instant::now() + Duration::from_secs(20);
-                while lines(&calls_dir, "calls.log").is_empty() {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "{} never had the call",
-                        calls.display()
-                    );
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    while lines(&calls_dir, "calls.log").is_empty() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{} never had the call", calls.display()));
                 shutdown.signalled(SIGINT);
             });
             result
@@ -1449,15 +1447,13 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
             let (result, ()) = tokio::join!(apt.update_lists(step), async {
                 // In the 20 s delay: the first attempt has failed and its
                 // retry line is on the screen.
-                let deadline = std::time::Instant::now() + Duration::from_secs(20);
-                while !screen.contents().contains("retrying in 20s") {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "no retry line within 20 s\n{}",
-                        screen.contents()
-                    );
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
+                tokio::time::timeout(Duration::from_secs(20), async {
+                    while !screen.contents().contains("retrying in 20s") {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("no retry line within 20 s\n{}", screen.contents()));
                 shutdown.signalled(SIGINT);
             });
             result
