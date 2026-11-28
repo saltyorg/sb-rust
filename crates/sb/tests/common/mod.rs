@@ -196,6 +196,9 @@ pub fn apply_sb_env(cmd: &mut std::process::Command) {
         "DBUS_SYSTEM_BUS_ADDRESS",
         format!("unix:path={}", none.join("no-system-bus").display()),
     );
+    // Nor the host's logins: a wtmp that doesn't exist, unless a test
+    // points `SB_MOTD_WTMP` at its own invented records.
+    cmd.env("SB_MOTD_WTMP", none.join("no-wtmp"));
     // Nor the host's journal: a directory that doesn't exist, unless a
     // test points `SB_JOURNAL_DIR` at its own crafted files.
     cmd.env("SB_JOURNAL_DIR", none.join("no-journal"));

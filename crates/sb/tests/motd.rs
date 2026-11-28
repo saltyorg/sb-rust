@@ -173,30 +173,45 @@ fn nothing_selected_is_sb_gos_error() {
 }
 
 /// `--share` masks Last login's source and every address in the
-/// values (criterion 7); without it the source shows as given. `last` is
-/// a stand-in first on `PATH`.
+/// values (criterion 7); without it the source shows as given. wtmp is
+/// an invented file at `SB_MOTD_WTMP`: a login and its logout, so the
+/// line needs no look at this host's processes.
 #[test]
 fn share_masks_the_last_login_source() {
+    use sb_motd::logins::testing::{login, logout};
     if !root_gate::requested() {
         return;
     }
     let logs = temp();
-    let tools = temp();
-    let last = tools.path().join("last");
-    sb_cli_core::testing::write_program(
-        &last,
-        "#!/bin/sh\necho 'sbuser   pts/0        192.0.2.9        Sat Nov 14 23:10   still logged in'\n",
+    let files = temp();
+    let wtmp = files.path().join("wtmp");
+    // Sat Nov 14 2026 23:10:00 UTC, and 42 minutes later.
+    let at = 1_794_697_800;
+    std::fs::write(
+        &wtmp,
+        [
+            login(1201, "pts/0", "sbuser", "192.0.2.9", at),
+            logout(1201, "pts/0", at + 42 * 60),
+        ]
+        .concat(),
+    )
+    .expect("wtmp");
+    let wtmp = wtmp.display().to_string();
+    let out = motd(
+        &["--login", "--share"],
+        logs.path(),
+        &[("SB_MOTD_WTMP", &wtmp)],
     );
-    let path = tools.path().display().to_string();
-    let out = motd(&["--login", "--share"], logs.path(), &[("PATH", &path)]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        "Last login:  sbuser at Sat Nov 14 23:10 (still logged in) from xxx.xxx.xxx.xxx\n\n"
-    );
-    let out = motd(&["--login"], logs.path(), &[("PATH", &path)]);
+    let stdout = text(&out.stdout);
+    assert!(stdout.starts_with("Last login:  sbuser at "), "{stdout}");
     assert!(
-        text(&out.stdout).contains("from 192.0.2.9\n"),
+        stdout.ends_with(" (00:42) from xxx.xxx.xxx.xxx\n\n"),
+        "{stdout}"
+    );
+    let out = motd(&["--login"], logs.path(), &[("SB_MOTD_WTMP", &wtmp)]);
+    assert!(
+        text(&out.stdout).ends_with("from 192.0.2.9\n\n"),
         "{}",
         text(&out.stdout)
     );

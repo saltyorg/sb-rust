@@ -121,7 +121,8 @@ privileged: `CAP_SYS_ADMIN` only to remount its own cgroup and to mount,
    with sb-go's exclusions.
 5. `last -w -n 5`, loginctl's JSON and `loginctl show-session -p Id -p
    State` of every session written as the unit tests' fixtures
-   (`crates/motd/tests/fixtures/logins/<release>/`), the kernel release
+   (`crates/motd/tests/fixtures/logins/<release>/`, removed 2026-11-28
+   with the `loginctl` and `last` parsing), the kernel release
    and the boot time replaced by placeholders.
 6. A command run over SSH without a terminal, and the counts again.
 

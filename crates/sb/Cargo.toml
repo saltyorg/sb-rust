@@ -86,9 +86,12 @@ sha2.workspace = true
 hex.workspace = true
 # `sb logs` end to end: crafted journal files in `SB_JOURNAL_DIR`
 # (sb-journal's, through sb-host: deny.toml lets only sb-host wrap the
-# reader), the screen on a PTY read through vt100 (tui spec, Testing
-# Strategy).
+# reader), systemd on a fake bus (`bus::testing`), the screen on a PTY
+# read through vt100 (tui spec, Testing Strategy).
 sb-host = { workspace = true, features = ["testing"] }
+# `sb motd` end to end: an invented wtmp in `SB_MOTD_WTMP`
+# (`logins::testing`).
+sb-motd = { workspace = true, features = ["testing"] }
 portable-pty.workspace = true
 vt100.workspace = true
 # tests/entropy.rs: aws-lc built without CPU-jitter entropy (ADR-027),

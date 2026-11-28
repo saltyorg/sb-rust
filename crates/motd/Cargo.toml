@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# wtmp records built for sb's end-to-end tests (`logins::testing`); never
+# in a release build.
+testing = []
+
 [dependencies]
 # The run log's paths and file reads, and the theme's roles.
 sb-cli-core.workspace = true
@@ -19,8 +24,12 @@ procfs.workspace = true
 regex.workspace = true
 # `uname(2)` for Kernel, `statvfs(3)` and `stat(2)` for Disk Usage (motd
 # spec, Sections; decision 16).
-rustix = { workspace = true, features = ["fs", "system"] }
-# loginctl's session list and Traefik's routers (motd spec, Tech Stack),
+# `clock_gettime(CLOCK_BOOTTIME)` for Last login's boot, as `last`'s
+# `get_boot_time`; `open` with `O_NOFOLLOW` for wtmp.
+rustix = { workspace = true, features = ["fs", "system", "time"] }
+# Last login's user lookup (`getpwnam_r`), as `last`'s `is_phantom`.
+nix.workspace = true
+# Traefik's routers (motd spec, Tech Stack),
 # and `--generate-config`'s schema examples, as sb-config keeps them.
 serde.workspace = true
 serde_json.workspace = true
@@ -55,12 +64,13 @@ shlex.workspace = true
 # pci.ids' wanted vendors' lines (memmem) and line ends, for GPU's
 # names (the file read as bytes).
 memchr.workspace = true
-# Every child: update-notifier's scripts, apt, loginctl and last
+# Every child: update-notifier's scripts, apt, toilet and boxes
 # (CONSTRAINTS.md).
 sb-exec.workspace = true
 thiserror.workspace = true
 # Services: the systemd service list and its duration texts (motd
-# decision 14), and the time they are measured at.
+# decision 14), and the time they are measured at; User Sessions:
+# logind's sessions (ADR-032).
 sb-host.workspace = true
 jiff.workspace = true
 # The sections' tasks and the 30 s cap (motd decision 11).
@@ -75,7 +85,7 @@ sb-cli-core = { workspace = true, features = ["testing"] }
 # Docker's fake Engine API and Traefik's fake server (motd spec, Testing).
 sb-docker = { workspace = true, features = ["testing"] }
 sb-config = { workspace = true, features = ["testing"] }
-# systemctl pointed at a stand-in (`Systemd::with_program`).
+# systemd and logind on a fake bus (`bus::testing`).
 sb-host = { workspace = true, features = ["testing"] }
 # The runner's tests on tokio's paused clock (motd spec, Testing); `net`
 # for the held refused port of docker.rs's tests.

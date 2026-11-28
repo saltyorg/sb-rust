@@ -12,7 +12,7 @@ mod disk;
 mod docker;
 pub mod gpu;
 mod layout;
-mod logins;
+pub mod logins;
 mod out;
 mod packages;
 mod providers;
@@ -21,6 +21,7 @@ pub mod run;
 mod services;
 mod system;
 mod text;
+mod wtmp;
 
 use std::sync::Arc;
 
@@ -437,6 +438,7 @@ pub async fn report(
     let sources = Sources {
         docker: DockerSettings::from_env(),
         systemd: Systemd::new(),
+        logins: logins::Sources::from_env(),
         banner: banner::Tools::system(),
     };
     report_from(options, colours, sources, load).await
@@ -480,6 +482,7 @@ pub async fn report_from(
 pub struct Sources {
     pub docker: DockerSettings,
     pub systemd: Systemd,
+    pub logins: logins::Sources,
     pub banner: banner::Tools,
 }
 
@@ -585,6 +588,7 @@ async fn gather(
         paint,
         containers,
         systemd: Arc::new(sources.systemd),
+        logins: Arc::new(sources.logins),
         systemd_settings,
         apps: Arc::new(apps),
         providers,
@@ -619,6 +623,7 @@ pub async fn report_json(
     let sources = Sources {
         docker: DockerSettings::from_env(),
         systemd: Systemd::new(),
+        logins: logins::Sources::from_env(),
         banner: banner::Tools::system(),
     };
     report_json_from(options, sources, load).await
@@ -788,6 +793,7 @@ struct Context {
     paint: Paint,
     containers: Arc<docker::Containers>,
     systemd: Arc<Systemd>,
+    logins: Arc<logins::Sources>,
     systemd_settings: Option<Arc<config::Systemd>>,
     apps: Arc<std::collections::BTreeMap<config::App, config::AppSection>>,
     providers: Arc<providers::Shared>,
@@ -834,15 +840,14 @@ fn job(section: Section, context: &Context) -> run::Job {
         Section::Reboot => {
             Box::pin(async move { packages::reboot(&packages::Paths::system(), &paint) })
         }
-        Section::Sessions => Box::pin(async move {
-            let release = system::version_id_here();
-            logins::sessions_out(&logins::Tools::system(), release.as_deref(), &paint).await
-        }),
+        Section::Sessions => {
+            let logins = Arc::clone(&context.logins);
+            Box::pin(async move { logins::sessions_out(&logins.logind, &paint).await })
+        }
         Section::LastLogin => {
             let share = context.share;
-            Box::pin(async move {
-                logins::last_login_out(&logins::Tools::system(), &paint, share).await
-            })
+            let logins = Arc::clone(&context.logins);
+            Box::pin(async move { logins::last_login_out(&logins, &paint, share).await })
         }
         Section::Disk => Box::pin(async move { disk::disk_here(&paint).await }),
         Section::Services => {
@@ -1075,6 +1080,7 @@ mod tests {
         let sources = Sources {
             docker: settings,
             systemd: Systemd::new().with_bus(bus.bus()),
+            logins: no_logins(),
             banner: banner::Tools::system(),
         };
         let text = report_with(
@@ -1337,12 +1343,22 @@ mod tests {
         assert_eq!(Paint::with(&theme, false, &motd.colours).label("x"), "x");
     }
 
+    /// Logins nowhere: a bus and files that aren't there.
+    fn no_logins() -> logins::Sources {
+        logins::Sources {
+            logind: sb_host::logind::Logind::new().with_bus(Bus::at("unix:path=/nonexistent/bus")),
+            wtmp: "/nonexistent/wtmp".into(),
+            localtime: "/nonexistent/localtime".into(),
+        }
+    }
+
     /// Sources for a report of Kernel alone: no daemon is asked, and
     /// the bus is a socket that isn't there.
     fn kernel_only() -> Sources {
         Sources {
             docker: docker::Settings::default(),
             systemd: Systemd::new().with_bus(Bus::at("unix:path=/nonexistent/bus")),
+            logins: no_logins(),
             banner: banner::Tools::system(),
         }
     }
@@ -1495,6 +1511,7 @@ mod tests {
         let sources = || Sources {
             docker: docker::Settings::default(),
             systemd: Systemd::new().with_bus(bus.bus()),
+            logins: no_logins(),
             banner: banner::Tools::system(),
         };
         let loaded = config::Loaded {
@@ -1566,6 +1583,7 @@ mod tests {
         let sources = Sources {
             docker: docker::Settings::default(),
             systemd: Systemd::new().with_bus(bus.bus()),
+            logins: no_logins(),
             banner: banner::Tools {
                 toilet,
                 ..banner::Tools::system()
@@ -1612,6 +1630,7 @@ mod tests {
         let sources = Sources {
             docker: docker::Settings::default(),
             systemd: Systemd::new().with_bus(bus.bus()),
+            logins: no_logins(),
             banner: banner::Tools {
                 toilet,
                 ..banner::Tools::system()

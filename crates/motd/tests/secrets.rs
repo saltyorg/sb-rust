@@ -314,6 +314,12 @@ fn report_and_log(root: &Path) -> (String, String) {
         docker: DockerSettings::default(),
         systemd: sb_host::systemd::Systemd::new()
             .with_bus(sb_host::bus::Bus::at("unix:path=/nonexistent/bus")),
+        logins: sb_motd::logins::Sources {
+            logind: sb_host::logind::Logind::new()
+                .with_bus(sb_host::bus::Bus::at("unix:path=/nonexistent/bus")),
+            wtmp: "/nonexistent/wtmp".into(),
+            localtime: "/nonexistent/localtime".into(),
+        },
         banner: sb_motd::banner::Tools::system(),
     };
     let captured = Captured::default();

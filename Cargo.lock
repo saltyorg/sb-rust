@@ -3433,6 +3433,7 @@ dependencies = [
  "insta",
  "jiff",
  "memchr",
+ "nix 0.31.3",
  "procfs",
  "quick-xml",
  "regex",

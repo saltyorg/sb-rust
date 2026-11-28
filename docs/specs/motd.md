@@ -886,7 +886,8 @@ crates/motd/                 sb-motd
   src/gpu.rs                 sysfs scan, the host's pci.ids parser
   src/disk.rs                mountinfo, statvfs, df's rules, bars
   src/packages.rs            package and reboot status
-  src/logins.rs              User Sessions (sb-host's logind), Last login (wtmp)
+  src/logins.rs              User Sessions (sb-host's logind), Last login's text
+  src/wtmp.rs                wtmp's records and `last`'s rules (2026-11-28)
   src/services.rs            Services (host's list, display names)
   src/docker.rs              Docker and Traefik
   src/providers/             arr, plex, emby, jellyfin, sabnzbd, nzbget, qbittorrent, rtorrent
