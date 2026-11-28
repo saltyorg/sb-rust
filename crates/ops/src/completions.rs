@@ -12,11 +12,16 @@ use sb_term_ui::{Labels, Runner};
 
 /// What the refresh writes under and registers: the shells' directories
 /// (completion's `Paths::for_sb`, a test's root under the `testing`
-/// feature) and sb's own executable, as `std::env::current_exe` gave it.
+/// feature), the name sb was invoked as and sb's own executable, as
+/// `std::env::current_exe` gave it.
 #[derive(Debug, Clone, Copy)]
 pub struct Refresh<'a> {
     /// Where the shells' files go: `Paths::for_sb`, or a test's root.
     pub paths: &'a Paths,
+    /// The name sb was invoked as (completion's `invoked_name`, carried
+    /// across the root relaunch): the names follow it (completion spec,
+    /// "Names").
+    pub name: &'a str,
     /// `std::env::current_exe`'s answer; its error is the refresh's
     /// warning, as completion's `refresh` gives it.
     pub executable: &'a std::io::Result<PathBuf>,
@@ -36,7 +41,7 @@ pub async fn refresh(runner: &mut Runner, refresh: &Refresh<'_>) -> Result<(), E
         .step(
             Labels::new("Checking shell completions", "Shell completions checked"),
             async |step| {
-                sb_completion::refresh(step, refresh.paths, refresh.executable).await;
+                sb_completion::refresh(step, refresh.paths, refresh.name, refresh.executable).await;
                 Ok(())
             },
         )

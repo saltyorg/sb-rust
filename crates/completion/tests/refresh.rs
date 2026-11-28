@@ -76,7 +76,7 @@ fn refreshed(paths: &Paths, executable: &std::io::Result<PathBuf>) -> Ran {
         let mut runner = Runner::start("sb update", &shutdown, None, options);
         let result = runner
             .step(Labels::new("Updating", "Updated"), async |step| {
-                sb_completion::refresh(step, paths, executable).await;
+                sb_completion::refresh(step, paths, "sb", executable).await;
                 Ok(())
             })
             .await;

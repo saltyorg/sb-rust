@@ -3,7 +3,8 @@
 //! `--help`, `version` and completion run as the calling user. Every other
 //! command, when not root, replaces sb with
 //! `sudo -u root --preserve-env=VISUAL,EDITOR,SB_COLOR_PROFILE,NO_COLOR
-//! <exe> <args>`. sb-go
+//! <exe> <args>`, `--invoked-as=<name>` first when sb was run under
+//! another file name than `<exe>`'s ([`INVOKED_AS`]). sb-go
 //! spawns sudo as a child and forwards its exit code (host/system.go
 //! `RelaunchAsRoot`); sb-rust execs instead, so signals and the exit code
 //! belong to the real run and nothing of the first process is left. If
@@ -89,6 +90,36 @@ pub fn sudo_args(exe: &Path, args: &[OsString]) -> Vec<OsString> {
     all
 }
 
+/// The long name of sb's hidden option that carries the name sb was
+/// invoked as into the root run (completion spec, "Names"). sb's `Cli`
+/// declares it; only the relaunch passes it.
+pub const INVOKED_AS: &str = "invoked-as";
+
+/// The root run's arguments from this run's `argv`: its arguments after
+/// argv[0], with `--invoked-as=<name>` first when argv[0]'s file name
+/// differs from `exe`'s. `exe` is `current_exe`, `/proc/self/exe` on
+/// Linux, a symlink's target: run as `sb3 -> /opt/x/sb`, sudo would run
+/// `/opt/x/sb` with that as argv[0], and the name `sb3` would be lost
+/// (sudo passes a command's argv as given). An argument, not a variable
+/// through `--preserve-env` or the symlink's path: under a sudoers rule
+/// naming sb's path without SETENV, sudo refuses both, and a rule naming
+/// a command without arguments allows any (sudoers(5), `Cmnd_List`;
+/// docs/platform-notes/exec-processes.md). A run with sb's own name
+/// passes its arguments unchanged.
+fn relaunch_args(exe: &Path, argv: Vec<OsString>) -> Vec<OsString> {
+    let mut argv = argv.into_iter();
+    let invoked = argv.next();
+    let name = invoked.as_deref().map(Path::new).and_then(Path::file_name);
+    let mut relaunched = Vec::new();
+    if let Some(name) = name.filter(|name| Some(*name) != exe.file_name()) {
+        let mut arg = OsString::from(format!("--{INVOKED_AS}="));
+        arg.push(name);
+        relaunched.push(arg);
+    }
+    relaunched.extend(argv);
+    relaunched
+}
+
 /// The relaunch couldn't make this run root.
 #[derive(Debug, thiserror::Error)]
 pub enum RelaunchError {
@@ -97,7 +128,8 @@ pub enum RelaunchError {
 }
 
 /// Startup step 3: when the command needs root and this isn't root, hand
-/// this executable and its arguments to `exec` ([`relaunch_as_root`] in
+/// this executable and its arguments ([`relaunch_args`]: the name it was
+/// invoked as carried) to `exec` ([`relaunch_as_root`] in
 /// sb), which only returns on failure. `Ok` means run the command here.
 ///
 /// # Errors
@@ -113,7 +145,7 @@ pub fn ensure_root(
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(RelaunchError::Exec)?;
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let args = relaunch_args(&exe, std::env::args_os().collect());
     Err(RelaunchError::Exec(exec(&exe, &args)))
 }
 
@@ -210,6 +242,45 @@ mod tests {
             let result = ensure_root(needs_root, euid, |_, _| panic!("exec must not be called"));
             assert!(result.is_ok(), "{needs_root} {euid}");
         }
+    }
+
+    /// A run through a symlink (`sb3`, whose target's file is `sb`) hands
+    /// its name over as `--invoked-as=<name>` before its arguments; a run
+    /// whose argv[0] has the executable's own file name hands over its
+    /// arguments as they are (completion spec, "Names"). The name is
+    /// argv[0]'s file name, bytes as they are.
+    #[test]
+    fn a_run_under_another_name_hands_its_name_over() {
+        let args = |argv: &[&[u8]]| -> Vec<OsString> {
+            argv.iter()
+                .map(|arg| OsString::from_vec(arg.to_vec()))
+                .collect()
+        };
+        let exe = Path::new("/opt/x/sb");
+        assert_eq!(
+            relaunch_args(exe, args(&[b"sb3", b"update", b"-e"])),
+            args(&[b"--invoked-as=sb3", b"update", b"-e"])
+        );
+        assert_eq!(
+            relaunch_args(exe, args(&[b"/usr/local/bin/sb3", b"update"])),
+            args(&[b"--invoked-as=sb3", b"update"])
+        );
+        assert_eq!(
+            relaunch_args(exe, args(&[b"/usr/local/bin/s\xffb", b"update"])),
+            args(&[b"--invoked-as=s\xffb", b"update"])
+        );
+        for same in [&b"sb"[..], b"./target/release/sb", b"/opt/x/sb"] {
+            assert_eq!(
+                relaunch_args(exe, args(&[same, b"update"])),
+                args(&[b"update"]),
+                "{same:?}"
+            );
+        }
+        assert_eq!(relaunch_args(exe, args(&[])), args(&[]));
+        assert_eq!(
+            relaunch_args(exe, args(&[b"", b"update"])),
+            args(&[b"update"])
+        );
     }
 
     /// sb-go's `sudo --preserve-env=VISUAL,EDITOR <exe> <args...>`, asking

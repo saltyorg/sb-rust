@@ -43,9 +43,12 @@ const SB_GO_TREE: &str = include_str!("../tests/fixtures/sb-go-command-tree.tsv"
 /// and the branch commands with `update`'s hidden `--skip-git` (ops
 /// decisions 40 to 42, differences 65 and 66), and `sb fact get` and
 /// `sb fact list` with their `--json` (tui spec, decisions 43 to 46,
-/// difference 40; sb-go's `sb fact` takes no arguments).
+/// difference 40; sb-go's `sb fact` takes no arguments), and the hidden
+/// `--invoked-as` that the root relaunch passes (completion spec,
+/// "Names"; cli-core spec, startup step 3).
 const EXTENSIONS: &[&str] = &[
     "flag\tsb\tglobal\tcolor",
+    "flag\tsb\tlocal\tinvoked-as",
     "flag\tsb docker ps\tlocal\tjson",
     "flag\tsb list\tlocal\tjson",
     "flag\tsb list\tlocal\trefresh",

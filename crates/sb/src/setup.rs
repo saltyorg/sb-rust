@@ -21,14 +21,20 @@ use sb_python_env::{Env, Layout};
 use sb_release::{Arch, Releases};
 use sb_term_ui::{Options, Runner};
 
-/// `sb setup`.
+/// `sb setup`, its completion refresh for `invoked`, the name sb was
+/// invoked as (completion's `invoked_name`).
 ///
 /// # Errors
 ///
 /// The guard's refusal, the branch question unanswered, the release
 /// client or the architecture (all before any step), the runtime not
 /// built, or the run's failed step.
-pub fn setup(args: &SetupArgs, shutdown: &Shutdown, log: Option<&RunLog>) -> anyhow::Result<()> {
+pub fn setup(
+    args: &SetupArgs,
+    invoked: &str,
+    shutdown: &Shutdown,
+    log: Option<&RunLog>,
+) -> anyhow::Result<()> {
     if args.verbose {
         tracing::info!("--verbose given: accepted and ignored, sb has no verbose mode");
     }
@@ -70,6 +76,7 @@ pub fn setup(args: &SetupArgs, shutdown: &Shutdown, log: Option<&RunLog>) -> any
         run_id: &python.run_id,
         completions: Refresh {
             paths: &completion_paths,
+            name: invoked,
             executable: &executable,
         },
     };

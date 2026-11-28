@@ -48,6 +48,21 @@ pub fn sb_as_nobody_from(
     sudo_script: &str,
     env: &[(&str, &str)],
 ) -> (u32, Output, PathBuf) {
+    run_as_nobody(build, None, args, log_dir, sudo_dir, sudo_script, env)
+}
+
+/// [`sb_as_nobody_from`], run through a symlink `link` beside the copy
+/// when given, as sb installed under another name is (`sb3 -> sb`):
+/// argv[0] is the link's path, `current_exe` the copy's.
+pub fn run_as_nobody(
+    build: &Path,
+    link: Option<&str>,
+    args: &[&str],
+    log_dir: &Path,
+    sudo_dir: &Path,
+    sudo_script: &str,
+    env: &[(&str, &str)],
+) -> (u32, Output, PathBuf) {
     std::fs::set_permissions(sudo_dir, std::fs::Permissions::from_mode(0o755)).expect("chmod dir");
     let sudo = sudo_dir.join("sudo");
     sb_cli_core::testing::write_program(&sudo, sudo_script);
@@ -64,6 +79,16 @@ pub fn sb_as_nobody_from(
     for path in [&sudo, &program] {
         assert!(can_run(path), "nobody can't run {}", path.display());
     }
+    let run = link.map_or_else(
+        || program.clone(),
+        |link| {
+            let path = program_dir.join(link);
+            if std::fs::symlink_metadata(&path).is_err() {
+                std::os::unix::fs::symlink("sb", &path).expect("link to the copy");
+            }
+            path
+        },
+    );
     let mut setpriv = as_nobody();
     super::common::apply_sb_env(&mut setpriv);
     let child = setpriv
@@ -88,7 +113,7 @@ pub fn sb_as_nobody_from(
             log_dir.join("no-docker.sock").display()
         ))
         .args(env.iter().map(|(name, value)| format!("{name}={value}")))
-        .arg(&program)
+        .arg(&run)
         .args(args)
         // The test's own working directory is in the checkout, which
         // `nobody` may not be able to enter either.

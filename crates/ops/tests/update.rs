@@ -245,6 +245,7 @@ impl World {
             stdout_terminal: false,
             completions: Refresh {
                 paths: &completion_paths,
+                name: "sb",
                 executable: &executable,
             },
         };

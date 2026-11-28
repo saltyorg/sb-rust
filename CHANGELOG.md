@@ -199,6 +199,12 @@ you could trip over.
   terminals, in lists where some have none, such as install's tags,
   and under ble.sh); `SB_COMPLETION_DESCRIPTIONS` no longer turns them
   off.
+- **Shell completion follows the name sb runs as.** sb installed beside
+  sb-go as `sb2`, or as a symlink `sb3`, writes, prints and registers
+  completion for that name only (`sb3 completion install`, `sb3 update`,
+  `source <(SB_COMPLETE=bash sb2)`), and never touches the files of an
+  `sb` that is another program. Run as an alias such as `saltbox`, sb
+  refreshes the alias's files and leaves `sb`'s as they are.
 
 ### Removed
 

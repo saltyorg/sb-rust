@@ -802,7 +802,7 @@ fn a_failed_shell_fails_the_run_after_the_others() {
 }
 
 /// A symlink to sb in the bin directories gets its own file, calling the
-/// symlink.
+/// symlink; sb run as that symlink writes the symlink's file only.
 #[test]
 fn a_symlink_name_gets_its_own_file() {
     if !root_gate::requested() {
@@ -828,6 +828,289 @@ fn a_symlink_name_gets_its_own_file() {
     let own = std::fs::read_to_string(root.path().join("usr/local/share/zsh/site-functions/_sb"))
         .expect("sb's file");
     assert!(own.contains(&sb.display().to_string()), "{own}");
+    // Run as the alias, only the alias's file is written (spec, "Names"):
+    // the real file's own name is no name by itself.
+    let root = install_root(&["zsh"]);
+    let link = root.path().join("usr/local/bin/saltbox");
+    std::fs::create_dir_all(link.parent().expect("parent")).expect("dir");
+    std::os::unix::fs::symlink(&sb, &link).expect("link");
+    let output = completion_run_as(&link, root.path(), &["completion", "zsh"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let dir = root.path().join("usr/local/share/zsh/site-functions");
+    assert!(dir.join("_saltbox").exists(), "{output:?}");
+    assert!(!dir.join("_sb").exists(), "{output:?}");
+}
+
+/// `program` (sb, a copy or a symlink to it) with its install root at
+/// `root`, as [`completion_run`] runs the test build: argv[0] is
+/// `program`'s path.
+fn completion_run_as(program: &Path, root: &Path, args: &[&str]) -> std::process::Output {
+    let mut cmd = std::process::Command::new("sh");
+    common::apply_sb_env(&mut cmd);
+    cmd.env("SB_TEST_COMPLETION_ROOT", root)
+        .args(["-c", "umask 077; exec \"$0\" \"$@\""])
+        .arg(program)
+        .args(args)
+        .output()
+        .expect("run sb")
+}
+
+/// The shells' directories under an install root, and an invented
+/// stand-in for sb-go at its `usr/local/bin/sb` with a file of its own
+/// in each, carrying sb-go's marker (so sb's cleanup recognises them and
+/// must keep them for a live program). Returns the stand-in's files and
+/// their bytes.
+fn sb_go_stand_in(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let bin = root.join("usr/local/bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    sb_cli_core::testing::write_program(
+        &bin.join("sb"),
+        "#!/bin/sh\n[ \"$1\" = __complete ] && echo standin-candidate\n",
+    );
+    let files = [
+        (
+            "usr/local/share/bash-completion/completions/sb.bash",
+            "# sb-go completion bash sb\ncomplete -F __start_sb sb\n",
+        ),
+        (
+            "usr/local/share/zsh/site-functions/_sb",
+            "#compdef sb\n# sb-go completion zsh sb\n_sb() { :; }\n",
+        ),
+        (
+            "etc/fish/completions/sb.fish",
+            "# sb-go completion fish sb\ncomplete -c sb -a '(sb __complete)'\n",
+        ),
+    ];
+    files
+        .iter()
+        .map(|(path, text)| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::fs::write(&path, text).expect("stand-in's file");
+            (path, text.as_bytes().to_vec())
+        })
+        .collect()
+}
+
+/// Each of the stand-in's files as it was, byte for byte.
+fn unchanged(files: &[(PathBuf, Vec<u8>)]) {
+    for (path, bytes) in files {
+        let now = std::fs::read(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        assert_eq!(&now, bytes, "{} changed", path.display());
+    }
+}
+
+/// sb under another name beside sb-go (spec, "Names"; the maintainer,
+/// 2026-11-28): a copy `usr/local/bin/sb2`, and a symlink
+/// `usr/local/bin/sb3` to a build whose file is named `sb`, each install
+/// their own name's files only, calling their own path; the stand-in's
+/// `sb` files stay byte for byte.
+#[test]
+fn another_name_installs_only_its_own_files() {
+    if !root_gate::requested() {
+        return;
+    }
+    let _spawns = SPAWNS.lock();
+    let root = install_root(&["bash", "zsh", "fish"]);
+    let standin = sb_go_stand_in(root.path());
+    let bin = root.path().join("usr/local/bin");
+    let sb2 = bin.join("sb2");
+    sb_cli_core::testing::copy_program(&test_build(), &sb2);
+    let real = root.path().join("opt/x/sb");
+    std::fs::create_dir_all(real.parent().expect("parent")).expect("dir");
+    sb_cli_core::testing::copy_program(&test_build(), &real);
+    let sb3 = bin.join("sb3");
+    std::os::unix::fs::symlink(&real, &sb3).expect("link");
+    for (name, program) in [("sb2", &sb2), ("sb3", &sb3)] {
+        let output = completion_run_as(program, root.path(), &["completion", "install"]);
+        assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
+        let stdout = text(&output.stdout);
+        unchanged(&standin);
+        for file in [
+            format!("usr/local/share/bash-completion/completions/{name}.bash"),
+            format!("usr/local/share/zsh/site-functions/_{name}"),
+            format!("etc/fish/completions/{name}.fish"),
+        ] {
+            let path = root.path().join(&file);
+            let body = std::fs::read_to_string(&path).expect("its file");
+            assert!(
+                body.contains(&program.display().to_string()),
+                "{file}: {body}"
+            );
+            assert!(
+                stdout.contains(&format!("{}\n", path.display())),
+                "{stdout}"
+            );
+        }
+        assert!(!stdout.contains("_sb\n"), "{name}: {stdout}");
+        assert!(!stdout.contains("/sb.bash\n"), "{name}: {stdout}");
+        // The bash file registers its own name only.
+        let bash = std::fs::read_to_string(root.path().join(format!(
+            "usr/local/share/bash-completion/completions/{name}.bash"
+        )))
+        .expect("bash");
+        assert!(
+            bash.contains(&format!("-F _clap_complete_{name} {name}\n")),
+            "{bash}"
+        );
+        assert!(!bash.contains(" sb\n"), "{bash}");
+    }
+}
+
+/// `completion generate <shell>` and `SB_COMPLETE=<shell>` from a copy
+/// named `sb2` register `sb2`, with clap's functions named after it, and
+/// call it: generate's on `PATH`, `SB_COMPLETE`'s by the path it ran as
+/// (clap's default completer). Before, both registered `sb` (spec,
+/// difference 10).
+#[test]
+fn a_stub_follows_the_name_sb_runs_as() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let sb2 = dir.path().join("sb2");
+    sb_cli_core::testing::copy_program(&nobody::sb_build(), &sb2);
+    let run = |shell: &str, generate: bool| {
+        let mut cmd = std::process::Command::new(&sb2);
+        common::apply_sb_env(&mut cmd);
+        if generate {
+            cmd.args(["completion", "generate", shell]);
+        } else {
+            cmd.env("SB_COMPLETE", shell);
+        }
+        let output = cmd.output().expect("run sb2");
+        assert!(output.status.success(), "{shell}: {output:?}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    let path = sb2.display().to_string();
+    for generate in [true, false] {
+        let completer = if generate { "sb2" } else { path.as_str() };
+        let bash = run("bash", generate);
+        assert!(bash.starts_with("\n_clap_complete_sb2() {"), "{bash}");
+        assert!(
+            bash.contains("-F _clap_complete_sb2 sb2\n") && !bash.contains(" sb\n"),
+            "{bash}"
+        );
+        assert!(bash.contains(&format!("\"{completer}\" -- ")), "{bash}");
+        let zsh = run("zsh", generate);
+        assert!(zsh.starts_with("#compdef sb2\n"), "{zsh}");
+        assert!(
+            zsh.contains("function _clap_dynamic_completer_sb2() {"),
+            "{zsh}"
+        );
+        assert!(zsh.contains(&format!("        {completer} -- ")), "{zsh}");
+        assert!(zsh.contains("== \"_sb2\" ]]"), "{zsh}");
+        assert!(
+            zsh.contains("compdef _clap_dynamic_completer_sb2 sb2\n"),
+            "{zsh}"
+        );
+        let fish = run("fish", generate);
+        assert!(
+            fish.starts_with("complete --keep-order --exclusive --command sb2 "),
+            "{fish}"
+        );
+        assert!(
+            fish.contains(&format!("SB_COMPLETE=fish {completer} -- ")),
+            "{fish}"
+        );
+    }
+}
+
+/// The root relaunch of a run through a symlink `sb3` (whose target's
+/// file is named `sb`) hands the name over to the root run: sudo is
+/// given `--invoked-as=sb3` before sb's arguments; a run as `sb` passes
+/// its arguments as they are (spec, "Names", across the root relaunch).
+#[test]
+fn the_relaunch_carries_a_symlinks_name() {
+    if !root_gate::requested() {
+        return;
+    }
+    let parent = tempfile::tempdir().expect("temp dir");
+    std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o777)).expect("chmod");
+    let log_dir = parent.path().join("logs");
+    // The stand-in sudo prints what it was given, a line each.
+    let sudo = "#!/bin/sh\nprintf '%s\\n' \"$@\"\n";
+    let given = |output: &std::process::Output| -> Vec<String> {
+        assert!(output.status.success(), "{output:?}");
+        text(&output.stdout)
+            .lines()
+            .map(ToString::to_string)
+            .collect()
+    };
+    let sudo_dir = tempfile::tempdir().expect("temp dir");
+    let (_, output, copy) = nobody::run_as_nobody(
+        &nobody::sb_build(),
+        Some("sb3"),
+        &["completion", "install"],
+        &log_dir,
+        sudo_dir.path(),
+        sudo,
+        &[],
+    );
+    let args = given(&output);
+    let exe = std::fs::canonicalize(&copy)
+        .expect("copy")
+        .display()
+        .to_string();
+    let at = args
+        .iter()
+        .position(|arg| *arg == exe)
+        .unwrap_or_else(|| panic!("{args:?}"));
+    assert_eq!(
+        args[at + 1..],
+        ["--invoked-as=sb3", "completion", "install"],
+        "{args:?}"
+    );
+    let sudo_dir = tempfile::tempdir().expect("temp dir");
+    let (_, output, _) = nobody::sb_as_nobody(
+        &["completion", "install"],
+        &log_dir,
+        sudo_dir.path(),
+        sudo,
+        &[],
+    );
+    let args = given(&output);
+    assert!(
+        !args.iter().any(|arg| arg.starts_with("--invoked-as")),
+        "{args:?}"
+    );
+    assert_eq!(
+        args[args.len() - 2..],
+        ["completion", "install"],
+        "{args:?}"
+    );
+}
+
+/// The hidden `--invoked-as` is accepted before the command and decides
+/// the name: a root run handed `--invoked-as=sb3` installs `sb3`'s files,
+/// as the relaunch makes it, and is never offered or shown.
+#[test]
+fn the_carried_name_names_the_root_runs_files() {
+    if !root_gate::requested() {
+        return;
+    }
+    let _spawns = SPAWNS.lock();
+    let root = install_root(&["zsh"]);
+    let standin = sb_go_stand_in(root.path());
+    let real = root.path().join("opt/x/sb");
+    std::fs::create_dir_all(real.parent().expect("parent")).expect("dir");
+    sb_cli_core::testing::copy_program(&test_build(), &real);
+    let sb3 = root.path().join("usr/local/bin/sb3");
+    std::os::unix::fs::symlink(&real, &sb3).expect("link");
+    // As the relaunch runs it: the real file, the name handed over.
+    let output = completion_run_as(
+        &real,
+        root.path(),
+        &["--invoked-as=sb3", "completion", "zsh"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    unchanged(&standin);
+    let zsh = std::fs::read_to_string(root.path().join("usr/local/share/zsh/site-functions/_sb3"))
+        .expect("sb3's file");
+    assert!(zsh.contains(&sb3.display().to_string()), "{zsh}");
+    let help = common::sb().arg("--help").output().expect("help");
+    assert!(!text(&help.stdout).contains("invoked-as"), "{help:?}");
+    let cache = saltbox(TAGS, None);
+    let logs = tempfile::tempdir().expect("temp dir");
+    let offered = candidates(&request(cache.path(), logs.path(), &["--inv"]));
+    assert_eq!(offered, Vec::<String>::new());
 }
 
 /// A fact value in [`facts_root`]'s store: never a candidate.

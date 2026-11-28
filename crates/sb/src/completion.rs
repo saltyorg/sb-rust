@@ -9,8 +9,12 @@ use sb_completion::install::{self, Paths};
 
 use crate::CompletionCommand;
 
+/// `invoked` is the name sb was invoked as (completion's `invoked_name`):
+/// the stub `generate` prints and the names `install` writes follow it
+/// (completion spec, "Names").
 pub(crate) fn completion(
     command: Option<CompletionCommand>,
+    invoked: &str,
     shutdown: &Shutdown,
 ) -> anyhow::Result<()> {
     // sb-go's three spellings, one path (cmd/completion.go): every
@@ -25,19 +29,25 @@ pub(crate) fn completion(
             shell: Some(shell),
             allow_unavailable,
         }) => (vec![shell], !allow_unavailable),
-        Some(CompletionCommand::Generate { shell }) => return generate(shell),
+        Some(CompletionCommand::Generate { shell }) => return generate(shell, invoked),
     };
-    install(&shells, explicit, shutdown)
+    install(&shells, explicit, invoked, shutdown)
 }
 
-/// The shells' files for every name sb runs under, a line for each
-/// result on stdout; the failures, and with `explicit` an unavailable
-/// shell, as one error after them (exit 1).
-fn install(shells: &[Shell], explicit: bool, shutdown: &Shutdown) -> anyhow::Result<()> {
+/// The shells' files for the names `invoked` and sb's executable give
+/// (`install::names`), a line for each result on stdout; the failures,
+/// and with `explicit` an unavailable shell, as one error after them
+/// (exit 1).
+fn install(
+    shells: &[Shell],
+    explicit: bool,
+    invoked: &str,
+    shutdown: &Shutdown,
+) -> anyhow::Result<()> {
     let paths = Paths::for_sb();
     let executable = std::env::current_exe()
         .map_err(|err| anyhow::anyhow!("get completion executable: {err}"))?;
-    let names = install::names(&paths, &executable).map_err(anyhow::Error::msg)?;
+    let names = install::names(&paths, invoked, &executable).map_err(anyhow::Error::msg)?;
     let _children = sb_exec::on_forced_exit(shutdown);
     let token = shutdown.token();
     // sb-go's `os.Executable` directory: where a live executable of a
@@ -67,11 +77,11 @@ fn install(shells: &[Shell], explicit: bool, shutdown: &Shutdown) -> anyhow::Res
     }
 }
 
-/// clap's stub for `sb`, looked up on `PATH` at Tab time (completion
-/// spec, "`sb completion generate`").
-fn generate(shell: Shell) -> anyhow::Result<()> {
+/// clap's stub for `invoked`, the name sb was invoked as, looked up on
+/// `PATH` at Tab time (completion spec, "`sb completion generate`").
+fn generate(shell: Shell, invoked: &str) -> anyhow::Result<()> {
     let mut out = sb_cli_core::tail::Tracked::stdout(std::io::stdout().lock());
-    out.write_all(&shell.registration("sb", "sb"))
+    out.write_all(&shell.registration(invoked, invoked))
         .map_err(exit::output_error)?;
     out.flush().map_err(exit::output_error)?;
     Ok(())

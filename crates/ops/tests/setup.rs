@@ -125,6 +125,7 @@ impl World {
             run_id: "run1",
             completions: Refresh {
                 paths: &completion_paths,
+                name: "sb",
                 executable: &executable,
             },
         };

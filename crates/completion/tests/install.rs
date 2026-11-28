@@ -88,7 +88,7 @@ impl Root {
     }
 
     fn names(&self) -> Vec<install::Name> {
-        install::names(&self.paths(), &self.executable()).expect("names")
+        install::names(&self.paths(), "sb", &self.executable()).expect("names")
     }
 
     fn install(&self, shells: &[Shell]) -> Report {
@@ -391,8 +391,9 @@ fn probes_run_clean() {
     );
 }
 
-/// Names: the executable's own, and each symlink to it in the bin
-/// directories (a dangling one and one to another file left out); each
+/// Names: the invoked name (`sb`, the executable's own, outside the bin
+/// directories here), and each symlink to it in the bin directories (a
+/// dangling one and one to another file left out); each
 /// file calls its own name's path; bash's file holds every name.
 #[test]
 fn every_name_gets_a_file_calling_its_own_path() {
@@ -411,6 +412,14 @@ fn every_name_gets_a_file_calling_its_own_path() {
         .map(|name| name.name().to_owned())
         .collect();
     assert_eq!(names, ["saltbox", "sb", "sbx"]);
+    // Run as the alias, the real file's own name isn't named (spec,
+    // "Names"): only the symlinks are.
+    let as_alias: Vec<String> = install::names(&root.paths(), "saltbox", &root.executable())
+        .expect("names")
+        .iter()
+        .map(|name| name.name().to_owned())
+        .collect();
+    assert_eq!(as_alias, ["saltbox", "sbx"]);
     let report = root.install(&[Shell::Zsh, Shell::Bash]);
     assert_eq!(report.lines.len(), 6, "{:?}", lines(&report));
     let zsh = root.read("usr/local/share/zsh/site-functions/_saltbox");
@@ -438,15 +447,15 @@ fn an_invalid_name_is_an_error() {
     std::fs::create_dir_all(root.at("usr/local/bin")).expect("dir");
     std::os::unix::fs::symlink(root.executable(), root.at("usr/local/bin/sb copy")).expect("link");
     assert_eq!(
-        install::names(&root.paths(), &root.executable()),
+        install::names(&root.paths(), "sb", &root.executable()),
         Err("invalid executable name \"sb copy\"".to_owned())
     );
-    assert!(install::names(&root.paths(), &root.at("missing")).is_err());
+    assert!(install::names(&root.paths(), "sb", &root.at("missing")).is_err());
     // A path the stubs can't carry as it is (a space).
     root.write("opt/my sb/sb", "#!/bin/sh\n", 0o755);
     let spaced = root.at("opt/my sb/sb");
     assert_eq!(
-        install::names(&root.paths(), &spaced),
+        install::names(&root.paths(), "sb", &spaced),
         Err(format!(
             "invalid executable path {:?}",
             spaced.display().to_string()
@@ -819,4 +828,56 @@ fn a_directory_the_cleanup_cant_list_fails() {
             listing.to_owned()
         ]
     );
+}
+
+/// Run as an alias of a real `usr/local/bin/sb`, sb's own `sb` files are
+/// left as they are, with no line (spec, "Names": run as `saltbox`, sb
+/// leaves `sb`'s files as they are): they are this installation's, not a
+/// retired name's, so neither "Removed" nor "Preserved ... outside this
+/// installation" applies.
+#[test]
+fn an_alias_run_leaves_sbs_own_files_without_a_line() {
+    let _spawns = SPAWNS.lock();
+    let root = Root::new();
+    root.all_shells();
+    root.write("usr/local/bin/sb", "#!/bin/sh\n", 0o755);
+    std::os::unix::fs::symlink(
+        root.at("usr/local/bin/sb"),
+        root.at("usr/local/bin/saltbox"),
+    )
+    .expect("link");
+    let exe = root.at("usr/local/bin/sb");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let run = |invoked: &str| {
+        let names = install::names(&root.paths(), invoked, &exe).expect("names");
+        runtime.block_on(install::install(
+            &root.paths(),
+            &Shell::ALL,
+            &names,
+            &root.at("usr/local/bin"),
+            &CancellationToken::new(),
+        ))
+    };
+    let first = run("sb");
+    assert_eq!(first.failures, Vec::<String>::new());
+    let own = [
+        format!("{BASH_DIR}/sb.bash"),
+        format!("{ZSH_DIR}/_sb"),
+        format!("{FISH_DIR}/sb.fish"),
+    ];
+    let before: Vec<String> = own.iter().map(|path| root.read(path)).collect();
+    let report = run("saltbox");
+    assert_eq!(report.failures, Vec::<String>::new());
+    assert_eq!(
+        lines(&report)
+            .iter()
+            .filter(|line| !line.starts_with("Installed "))
+            .collect::<Vec<_>>(),
+        Vec::<&String>::new()
+    );
+    let after: Vec<String> = own.iter().map(|path| root.read(path)).collect();
+    assert_eq!(after, before);
 }

@@ -3,7 +3,6 @@
 //! shell's registration file for every name sb runs under, in the shell's
 //! system loading directory, with sb-go's paths, probes and result lines.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -26,7 +25,7 @@ const ZSH_PROBE: &str = r#"printf '%s\n' "${fpath[@]}""#;
 const FISH_PROBE: &str = r#"printf '%s\n%s\n' "$version" "$__fish_sysconf_dir""#;
 
 /// A name sb runs under (sb-go's `commandName`, manager.go).
-static NAME: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static NAME: LazyLock<Regex> = LazyLock::new(|| {
     // A literal pattern: it compiles (regex's own example:
     // <https://docs.rs/regex/1.13.1/regex/#avoid-re-compiling-regexes-especially-in-a-loop>).
     Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").expect("a valid pattern")
@@ -163,34 +162,32 @@ impl Name {
     }
 }
 
-/// The names sb runs under (sb-go's `binaryNamesForExecutable`): its
-/// executable's own name, and each symlink to it in the bin directories
-/// and its own directory; sorted, each once, the first path found kept.
+/// The names sb's files are installed for (spec, "Names"; the
+/// maintainer, 2026-11-28): `invoked`, the name sb was invoked as
+/// ([`crate::invoked_name`]), and each symlink to sb's executable in the
+/// bin directories, sorted, each once. A name is installed only where its
+/// first entry in the bin directories, in their order, is the executable
+/// or a symlink to it, and its file calls that entry; `invoked` with no
+/// entry there calls the executable itself (a run by a path outside
+/// them). So another program's name (sb-go's `/usr/local/bin/sb` beside
+/// a symlink `sb3` to a build whose file is named `sb`) is never named,
+/// and neither is the real file's own name by itself. sb-go's
+/// `binaryNamesForExecutable` names the real file's name and the
+/// symlinks in those directories and its own (spec, difference 11).
 ///
 /// # Errors
 ///
 /// When the executable can't be resolved, a directory that exists can't
-/// be read, or a name isn't sb-go's pattern (`^[A-Za-z0-9][A-Za-z0-9._-]*$`).
-pub fn names(paths: &Paths, executable: &Path) -> Result<Vec<Name>, String> {
+/// be read, a name isn't sb-go's pattern (`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+/// or a path the stubs can't carry, or no name is left.
+pub fn names(paths: &Paths, invoked: &str, executable: &Path) -> Result<Vec<Name>, String> {
     let real = std::fs::canonicalize(executable)
         .map_err(|err| format!("resolve completion executable: {err}"))?;
-    let mut found = BTreeMap::new();
-    if let Some(name) = real.file_name() {
-        found.insert(name.to_string_lossy().into_owned(), real.clone());
-    }
-    let mut dirs = paths.bin_dirs().to_vec();
-    dirs.extend(executable.parent().map(Path::to_path_buf));
-    dirs.extend(real.parent().map(Path::to_path_buf));
-    let mut seen = Vec::new();
-    for dir in dirs {
-        let Ok(canonical) = std::fs::canonicalize(&dir) else {
-            continue;
-        };
-        if seen.contains(&canonical) {
-            continue;
-        }
-        seen.push(canonical.clone());
-        let entries = std::fs::read_dir(&canonical).map_err(|err| {
+    let resolves = |path: &Path| std::fs::canonicalize(path).is_ok_and(|target| target == real);
+    let dirs = bin_dirs_once(paths);
+    let mut candidates = std::collections::BTreeSet::from([invoked.to_owned()]);
+    for (_, canonical) in &dirs {
+        let entries = std::fs::read_dir(canonical).map_err(|err| {
             format!(
                 "read completion executable directory {}: {err}",
                 canonical.display()
@@ -198,22 +195,66 @@ pub fn names(paths: &Paths, executable: &Path) -> Result<Vec<Name>, String> {
         })?;
         for entry in entries.flatten() {
             let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
-            if is_link && std::fs::canonicalize(entry.path()).is_ok_and(|target| target == real) {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                found.entry(name.clone()).or_insert_with(|| dir.join(&name));
+            if is_link && resolves(&entry.path()) {
+                candidates.insert(entry.file_name().to_string_lossy().into_owned());
             }
         }
     }
-    for (name, path) in &found {
-        if !NAME.is_match(name) {
+    let mut found = Vec::new();
+    for name in candidates {
+        let path = match first_entry(&dirs, &name)? {
+            Some(path) if resolves(&path) => path,
+            // Another program holds the name (or a dangling link does).
+            Some(_) => continue,
+            // Free there, so the invoked name (each symlink was found in
+            // one of them): it calls the executable itself.
+            None => real.clone(),
+        };
+        if !NAME.is_match(&name) {
             return Err(format!("invalid executable name {name:?}"));
         }
-        carried(path)?;
+        carried(&path)?;
+        found.push(Name { name, path });
     }
-    Ok(found
-        .into_iter()
-        .map(|(name, path)| Name { name, path })
-        .collect())
+    if found.is_empty() {
+        return Err(format!(
+            "no completion name for this sb: {invoked} in /usr/local/bin, /usr/bin or /bin is another program"
+        ));
+    }
+    Ok(found)
+}
+
+/// The bin directories, each once, as given and where it leads (`/bin`
+/// is `/usr/bin` on merged-/usr systems); a missing one is skipped.
+fn bin_dirs_once(paths: &Paths) -> Vec<(PathBuf, PathBuf)> {
+    let mut dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for dir in paths.bin_dirs() {
+        if let Ok(canonical) = std::fs::canonicalize(&dir)
+            && !dirs.iter().any(|(_, seen)| *seen == canonical)
+        {
+            dirs.push((dir, canonical));
+        }
+    }
+    dirs
+}
+
+/// `name`'s first entry in `dirs` ([`bin_dirs_once`]; each joined as
+/// given), in their order: an entry of any kind, a dangling symlink or a file that
+/// isn't executable included, holds the name. Stricter on purpose than
+/// bash's and zsh's `PATH` lookup, which skip such an entry: a name sb
+/// can't show is its own is left alone. Why not the `which` crate's
+/// `which_in`: it has the shells' rule, and it isn't in the tree for
+/// three fixed directories.
+fn first_entry(dirs: &[(PathBuf, PathBuf)], name: &str) -> Result<Option<PathBuf>, String> {
+    for (dir, _) in dirs {
+        let path = dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(Some(path)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("inspect {}: {err}", path.display())),
+        }
+    }
+    Ok(None)
 }
 
 /// Check that clap's stubs carry `path` as it is: UTF-8, with nothing a
@@ -472,7 +513,9 @@ fn remove(path: &Path) -> Result<bool, String> {
 /// sb-go's cleanup (`cleanupObsolete`): in `dir` and the shell's legacy
 /// directory, each regular file of a name not in `names` is removed when
 /// it is sb's or sb-go's ([`identifies`]), unless an executable of that
-/// name is still installed, which keeps it. Others' files are never
+/// name is still installed, which keeps it; a name that is sb's own in
+/// the bin directories, not installed by this run, is left without a
+/// line. Others' files are never
 /// touched. Its failures are one failure, and one line.
 fn retire(
     paths: &Paths,
@@ -492,6 +535,23 @@ fn retire(
         return;
     }
     let mut errors = Vec::new();
+    // sb's executable (every name's path leads to it), and a name whose
+    // first entry in the bin directories is sb: such a name's file is this
+    // installation's, left as it is with no line (a run as `saltbox`
+    // leaves `sb`'s; spec, "Names").
+    let ours = names
+        .first()
+        .and_then(|name| std::fs::canonicalize(&name.path).ok());
+    let bin_dirs = bin_dirs_once(paths);
+    let is_ours = |name: &str| {
+        ours.as_ref().is_some_and(|ours| {
+            first_entry(&bin_dirs, name).is_ok_and(|entry| {
+                entry.is_some_and(|entry| {
+                    std::fs::canonicalize(entry).is_ok_and(|target| target == *ours)
+                })
+            })
+        })
+    };
     let dirs = std::iter::once((dir.to_path_buf(), false))
         .chain(paths.legacy_dir(shell).map(|legacy| (legacy, true)));
     for (dir, legacy) in dirs {
@@ -516,7 +576,8 @@ fn retire(
             let Some(name) = alias_from_file(shell, &file, legacy) else {
                 continue;
             };
-            if !NAME.is_match(name) || names.iter().any(|known| known.name == name) {
+            if !NAME.is_match(name) || names.iter().any(|known| known.name == name) || is_ours(name)
+            {
                 continue;
             }
             let path = dir.join(&file);
@@ -1102,6 +1163,136 @@ mod tests {
             marker(Shell::Zsh, "saltbox"),
             "# sb completion zsh saltbox\n"
         );
+    }
+
+    /// A root for [`names`]: `files` are executables (`#!/bin/sh`),
+    /// `links` symlinks `(link, target)`, all under the root.
+    fn names_root(files: &[&str], links: &[(&str, &str)]) -> tempfile::TempDir {
+        let root = tempfile::tempdir().expect("temp dir");
+        for file in files {
+            let path = root.path().join(file);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::fs::write(&path, "#!/bin/sh\n").expect("write");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        for (link, target) in links {
+            let path = root.path().join(link);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::os::unix::fs::symlink(root.path().join(target), &path).expect("link");
+        }
+        root
+    }
+
+    /// [`names`] for the executable `exe` under `root`, invoked as
+    /// `invoked`: each name and its path relative to the root.
+    fn named(root: &Path, invoked: &str, exe: &str) -> Result<Vec<(String, String)>, String> {
+        let names = names(&Paths::under(root), invoked, &root.join(exe))?;
+        Ok(names
+            .into_iter()
+            .map(|name| {
+                let path = name.path.strip_prefix(root).unwrap_or(&name.path);
+                (name.name, path.display().to_string())
+            })
+            .collect())
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(name, path)| ((*name).to_owned(), (*path).to_owned()))
+            .collect()
+    }
+
+    /// A build whose file is named `sb`, run through a symlink `sb3`:
+    /// only `sb3`, calling the symlink; the real file's name is no name
+    /// by itself (spec, "Names"; the maintainer, 2026-11-28).
+    #[test]
+    fn a_symlink_run_is_named_by_itself_only() {
+        let root = names_root(&["opt/x/sb"], &[("usr/local/bin/sb3", "opt/x/sb")]);
+        assert_eq!(
+            named(root.path(), "sb3", "opt/x/sb"),
+            Ok(pairs(&[("sb3", "usr/local/bin/sb3")]))
+        );
+    }
+
+    /// A separate executable `usr/local/bin/sb` (sb-go's) is never named,
+    /// whatever sb was invoked as: run as `sb3`, `sb3` only; run as the
+    /// build itself (`sb`), only the symlink to it.
+    #[test]
+    fn another_programs_name_is_never_named() {
+        let root = names_root(
+            &["opt/x/sb", "usr/local/bin/sb"],
+            &[("usr/local/bin/sb3", "opt/x/sb")],
+        );
+        for invoked in ["sb3", "sb"] {
+            assert_eq!(
+                named(root.path(), invoked, "opt/x/sb"),
+                Ok(pairs(&[("sb3", "usr/local/bin/sb3")])),
+                "{invoked}"
+            );
+        }
+        // The first entry in the bin directories' order decides: a
+        // symlink to sb in /usr/bin behind sb-go's /usr/local/bin/sb is
+        // shadowed, so `sb` is still sb-go's.
+        let root = names_root(
+            &["opt/x/sb", "usr/local/bin/sb"],
+            &[("usr/bin/sb", "opt/x/sb"), ("usr/bin/sb3", "opt/x/sb")],
+        );
+        assert_eq!(
+            named(root.path(), "sb", "opt/x/sb"),
+            Ok(pairs(&[("sb3", "usr/bin/sb3")]))
+        );
+    }
+
+    /// Saltbox's alias: a `saltbox` symlink to the invoked sb is named
+    /// with it; run as `saltbox`, the real `sb` isn't named.
+    #[test]
+    fn an_alias_symlink_is_named_with_the_invoked_name() {
+        let root = names_root(
+            &["usr/local/bin/sb"],
+            &[("usr/local/bin/saltbox", "usr/local/bin/sb")],
+        );
+        assert_eq!(
+            named(root.path(), "sb", "usr/local/bin/sb"),
+            Ok(pairs(&[
+                ("saltbox", "usr/local/bin/saltbox"),
+                ("sb", "usr/local/bin/sb"),
+            ]))
+        );
+        assert_eq!(
+            named(root.path(), "saltbox", "usr/local/bin/sb"),
+            Ok(pairs(&[("saltbox", "usr/local/bin/saltbox")]))
+        );
+    }
+
+    /// A run outside the bin directories (`./target/release/sb`) names
+    /// itself, calling its own path, only where no entry there holds its
+    /// name; a symlink in sb's own directory isn't searched; with no name
+    /// left, the error says why.
+    #[test]
+    fn a_run_outside_the_bin_directories_names_itself_where_free() {
+        let root = names_root(&["opt/x/sb"], &[("opt/x/saltbox", "opt/x/sb")]);
+        let real = std::fs::canonicalize(root.path().join("opt/x/sb")).expect("real");
+        let real = real.strip_prefix(root.path()).unwrap_or(&real);
+        assert_eq!(
+            named(root.path(), "sb", "opt/x/sb"),
+            Ok(pairs(&[("sb", &real.display().to_string())]))
+        );
+        let root = names_root(&["opt/x/sb", "usr/local/bin/sb"], &[]);
+        assert_eq!(
+            named(root.path(), "sb", "opt/x/sb"),
+            Err(
+                "no completion name for this sb: sb in /usr/local/bin, /usr/bin or /bin is another program"
+                    .to_owned()
+            )
+        );
+        // A dangling entry holds the name too.
+        let root = names_root(&["opt/x/sb"], &[("bin/sb", "missing")]);
+        assert!(named(root.path(), "sb", "opt/x/sb").is_err());
+        // An entry that can't be looked at is an error, not a free name.
+        let long = "s".repeat(300);
+        let err = named(root.path(), &long, "opt/x/sb").expect_err("too long");
+        assert!(err.starts_with("inspect "), "{err}");
+        assert!(err.ends_with("File name too long (os error 36)"), "{err}");
     }
 
     fn name(name: &str, path: &str) -> Name {

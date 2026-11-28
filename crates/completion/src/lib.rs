@@ -14,7 +14,7 @@ pub mod tags;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use clap_complete::env::{Bash, CompleteEnv, EnvCompleter, Fish, Shells, Zsh};
@@ -35,11 +35,36 @@ const SHELLS: Shells<'static> = Shells(&[&Shell::Bash, &Shell::Zsh, &Shell::Fish
 /// (<https://docs.rs/clap_complete/4.6.11/clap_complete/env/struct.CompleteEnv.html>;
 /// `unstable-dynamic`, ADR-001). `command` is sb's tree, with the tag
 /// completer on install's tags.
+///
+/// A registration request (`SB_COMPLETE=<shell> sb2`, no words) registers
+/// the name sb was invoked as, argv[0]'s ([`invoked_name`]): the tree's
+/// `bin_name`, which `CompleteEnv` registers when no `bin` is given
+/// (<https://docs.rs/clap_complete/4.6.11/clap_complete/env/struct.CompleteEnv.html#method.bin>,
+/// "Default: `Command::get_bin_name`"), and sb's adapter names the
+/// stub's functions after it (spec, "`sb completion generate`"); its
+/// completer stays clap's default, argv[0]. Set in the factory, which
+/// clap calls only for a request, so a plain run pays nothing for it.
 pub fn complete(command: fn() -> clap::Command) {
-    CompleteEnv::with_factory(command)
-        .var(VAR)
-        .shells(SHELLS)
-        .complete();
+    CompleteEnv::with_factory(move || {
+        command().bin_name(invoked_name(std::env::args_os().next().as_deref()))
+    })
+    .var(VAR)
+    .shells(SHELLS)
+    .complete();
+}
+
+/// The name sb was invoked as (spec, "Names"): the file name of the
+/// first of `given` that is sb-go's pattern for a name
+/// (`^[A-Za-z0-9][A-Za-z0-9._-]*$`), else `sb`. sb gives the root
+/// relaunch's `--invoked-as`, then argv[0] (`sb3` for `sb3` and for
+/// `/usr/local/bin/sb3`).
+pub fn invoked_name<'a>(given: impl IntoIterator<Item = &'a OsStr>) -> String {
+    given
+        .into_iter()
+        .filter_map(|path| Path::new(path).file_name()?.to_str())
+        .find(|name| install::NAME.is_match(name))
+        .unwrap_or("sb")
+        .to_owned()
 }
 
 /// What replaces clap's zsh stub's last line, `compdef <function> <name>`
@@ -81,23 +106,27 @@ fi
 
 /// Refresh the shells' files, for ops' `update` and `setup` (spec,
 /// "Refresh for `update` and `setup`"): [`refresh_with`] `executable`,
-/// sb's own as `std::env::current_exe` gave it, under `paths`
+/// sb's own as `std::env::current_exe` gave it, for `name`, the name sb
+/// was invoked as ([`invoked_name`], carried across the root relaunch),
+/// under `paths`
 /// ([`install::Paths::for_sb`]; a test's root). An executable that can't
 /// be had is the warning under `step`, as any other refresh failure.
 pub async fn refresh(
     step: &mut Step,
     paths: &install::Paths,
+    name: &str,
     executable: &std::io::Result<PathBuf>,
 ) {
     match executable {
-        Ok(executable) => refresh_with(step, paths, executable).await,
+        Ok(executable) => refresh_with(step, paths, name, executable).await,
         Err(err) => step.warn(format!(
             "Shell completion refresh failed: get completion executable: {err}"
         )),
     }
 }
 
-/// sb-go's `regenerateInstalledCompletions`: under `step`, a step
+/// sb-go's `regenerateInstalledCompletions`, for the names
+/// [`install::names`] gives `name` and `executable`: under `step`, a step
 /// "Refreshing shell completions" with a sub-step per shell, in sb-go's
 /// order, each the install for that shell with its result lines as the
 /// sub-step's output (sb-go's labels: "Refreshing Bash completion", "Bash
@@ -106,8 +135,8 @@ pub async fn refresh(
 /// fails and `step` gets sb-go's warning, "Shell completion refresh
 /// failed: ...", but `step` itself goes on: a refresh never fails its
 /// caller (sb-go's `runner.Warning`).
-pub async fn refresh_with(step: &mut Step, paths: &install::Paths, executable: &Path) {
-    let names = match install::names(paths, executable) {
+pub async fn refresh_with(step: &mut Step, paths: &install::Paths, name: &str, executable: &Path) {
+    let names = match install::names(paths, name, executable) {
         Ok(names) => names,
         Err(err) => {
             step.warn(format!("Shell completion refresh failed: {err}"));
@@ -235,24 +264,23 @@ impl Shell {
         stub
     }
 
-    /// clap's `stub` for `name` (clap's identifier for the script) and
-    /// `bin` (the command it registers) with sb's changes, each matched
-    /// against `clap_complete` 4.6.11's exact text (pinned exactly:
-    /// ADR-001), so a stub that no longer matches is left as clap wrote it
-    /// and the tests fail: zsh's last line guarded ([`zsh_guard`]); bash's
-    /// and fish's quiet when the completer fails ([`quiet_bash`],
-    /// [`quiet_fish`]; spec, decision 12). sb passes the same for both
-    /// (`registration`, and `CompleteEnv` for sb's tree, which sets no
-    /// `bin_name`), but each goes where clap puts it.
-    fn patch(self, stub: String, name: &str, bin: &str) -> String {
+    /// clap's `stub` for `bin` (the command it registers, and clap's
+    /// identifier for the script: `write_registration`) with sb's
+    /// changes, each matched against `clap_complete` 4.6.11's exact text
+    /// (pinned exactly: ADR-001), so a stub that no longer matches is
+    /// left as clap wrote it and the tests fail: zsh's last line guarded
+    /// ([`zsh_guard`]); bash's and fish's quiet when the completer fails
+    /// ([`quiet_bash`], [`quiet_fish`]; spec, decision 12).
+    fn patch(self, stub: String, bin: &str) -> String {
         match self {
             Self::Bash => bash_columns(quiet_bash(stub)),
             Self::Fish => quiet_fish(stub),
             Self::Zsh => {
                 let stub = zsh_status(stub);
-                // clap's function is named from `name`, its `compdef`
-                // registers `bin`, and compinit autoloads `_<bin>`.
-                let function = format!("_clap_dynamic_completer_{}", name.replace('-', "_"));
+                // clap's function is named from its `name`, here `bin`
+                // (`write_registration`), its `compdef` registers `bin`,
+                // and compinit autoloads `_<bin>`.
+                let function = format!("_clap_dynamic_completer_{}", bin.replace('-', "_"));
                 let compdef = format!("compdef {function} {bin}\n");
                 // The stub ends with that line.
                 match stub.strip_suffix(&compdef) {
@@ -395,17 +423,23 @@ impl EnvCompleter for Shell {
     fn write_registration(
         &self,
         var: &str,
-        name: &str,
+        _name: &str,
         bin: &str,
         completer: &str,
         buf: &mut dyn std::io::Write,
     ) -> std::io::Result<()> {
+        // The functions are named after `bin`, not clap's `name`:
+        // `CompleteEnv` passes sb's tree's name, `sb`, which a run can't
+        // rename (clap's `Command::name` takes a `&'static str` without
+        // its `string` feature), so a stub printed by `sb2` would define
+        // `sb`'s functions and two names' stubs in one shell would
+        // overwrite each other's (spec, "`sb completion generate`").
         let mut stub = Vec::new();
         self.engine()
-            .write_registration(var, name, bin, completer, &mut stub)?;
+            .write_registration(var, bin, bin, completer, &mut stub)?;
         // clap writes the stub from `&str`s: UTF-8 throughout.
         let stub = String::from_utf8_lossy(&stub).into_owned();
-        buf.write_all(self.patch(stub, name, bin).as_bytes())
+        buf.write_all(self.patch(stub, bin).as_bytes())
     }
 
     fn write_complete(
@@ -627,18 +661,62 @@ fi
         assert_eq!(quiet_fish(unclosed.to_owned()), unclosed);
     }
 
-    /// The zsh guard follows clap's placement when `name` and `bin`
-    /// differ: the function from `name`, the `compdef` and the autoloaded
-    /// file from `bin`.
+    /// The stub's functions are named after `bin`, the command it
+    /// registers, whatever `name` is: `CompleteEnv` passes sb's tree's
+    /// name, `sb`, as `name` (spec, "`sb completion generate`"), and two
+    /// names' stubs in one shell must not share a function.
     #[test]
-    fn the_zsh_guard_takes_name_and_bin_where_clap_puts_them() {
-        let mut stub = Vec::new();
-        EnvCompleter::write_registration(&Shell::Zsh, VAR, "sb-x", "sbx", "/bin/sbx", &mut stub)
-            .expect("memory");
-        let stub = String::from_utf8(stub).expect("UTF-8");
-        let guard = zsh_guard("_sbx", "_clap_dynamic_completer_sb_x", "sbx");
-        assert!(stub.ends_with(&guard), "{stub}");
-        assert!(!stub.contains("\ncompdef "), "{stub}");
+    fn the_stubs_functions_are_named_after_bin() {
+        let stub = |shell| {
+            let mut stub = Vec::new();
+            EnvCompleter::write_registration(&shell, VAR, "sb", "sb-x", "/bin/sb-x", &mut stub)
+                .expect("memory");
+            String::from_utf8(stub).expect("UTF-8")
+        };
+        let zsh = stub(Shell::Zsh);
+        let guard = zsh_guard("_sb-x", "_clap_dynamic_completer_sb_x", "sb-x");
+        assert!(zsh.ends_with(&guard), "{zsh}");
+        assert!(zsh.starts_with("#compdef sb-x\n"), "{zsh}");
+        assert!(!zsh.contains("\ncompdef "), "{zsh}");
+        assert!(!zsh.contains("completer_sb("), "{zsh}");
+        let bash = stub(Shell::Bash);
+        assert!(bash.contains("\n_clap_complete_sb_x() {"), "{bash}");
+        assert!(bash.contains("-F _clap_complete_sb_x sb-x\n"), "{bash}");
+        assert!(!bash.contains("_clap_complete_sb "), "{bash}");
+        let fish = stub(Shell::Fish);
+        assert!(fish.contains("--command sb-x "), "{fish}");
+        assert!(fish.contains("/bin/sb-x -- "), "{fish}");
+    }
+
+    /// The name sb was invoked as: the first given whose file name is
+    /// sb-go's pattern, else `sb` (spec, "Names").
+    #[test]
+    fn the_invoked_name_is_the_first_valid_file_name() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let os = OsStr::new;
+        assert_eq!(invoked_name([os("sb2")]), "sb2");
+        assert_eq!(invoked_name([os("/usr/local/bin/sb3")]), "sb3");
+        assert_eq!(invoked_name([os("./target/release/sb")]), "sb");
+        assert_eq!(
+            invoked_name([os("saltbox"), os("/usr/local/bin/sb")]),
+            "saltbox"
+        );
+        for refused in [
+            os("sb copy"),
+            os(".sb"),
+            os("-sb"),
+            os(""),
+            os("/"),
+            OsStr::from_bytes(b"s\xffb"),
+        ] {
+            assert_eq!(invoked_name([refused]), "sb", "{refused:?}");
+            assert_eq!(
+                invoked_name([refused, os("/opt/sb.2")]),
+                "sb.2",
+                "{refused:?}"
+            );
+        }
+        assert_eq!(invoked_name(None::<&OsStr>), "sb");
     }
 
     #[test]

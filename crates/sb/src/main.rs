@@ -34,6 +34,12 @@ struct Cli {
     color: colour::Color,
     #[command(subcommand)]
     command: Command,
+    /// The name sb was invoked as, from the run that handed over to sudo:
+    /// cli-core's relaunch passes it when argv[0]'s file name isn't the
+    /// executable's (a symlink's), and only then (completion spec,
+    /// "Names"). Hidden: never typed, never offered.
+    #[arg(long = sb_cli_core::root::INVOKED_AS, hide = true, value_name = "NAME")]
+    invoked_as: Option<std::ffi::OsString>,
     /// Whether sb-go's `-v/--verbose` was given where sb has no verbose
     /// mode (`verbose`; the maintainer, 2026-11-18).
     #[arg(skip)]
@@ -1043,7 +1049,7 @@ fn start() -> RunEnd {
         .and_then(|()| {
             // Held until the command is done (cli-core spec, "Run lock").
             let _lock = take_run_lock(&cli.command, &shutdown)?;
-            run(&cli.command, &shutdown, log.as_ref())
+            run(&cli.command, &invoked_name(&cli), &shutdown, log.as_ref())
         });
     let error = result.as_ref().err().map(|e| e.as_ref() as _);
     // One frozen view of how the run ended, so the log and the screen agree
@@ -1278,6 +1284,18 @@ fn hand_over(
         .flatten()
 }
 
+/// The name sb was invoked as (completion's `invoked_name`): the
+/// relaunch's `--invoked-as`, else argv[0]'s file name, else `sb`.
+fn invoked_name(cli: &Cli) -> String {
+    let argv0 = std::env::args_os().next();
+    sb_completion::invoked_name(
+        cli.invoked_as
+            .as_deref()
+            .into_iter()
+            .chain(argv0.as_deref()),
+    )
+}
+
 /// sb's command from clap's matches.
 fn cli_from(matches: &clap::ArgMatches) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(matches)?;
@@ -1488,7 +1506,12 @@ fn notice(message: impl std::fmt::Display) {
     let _ = writeln!(stderr(), "{style}!{style:#} {message}");
 }
 
-fn run(command: &Command, shutdown: &Shutdown, log: Option<&RunLog>) -> anyhow::Result<()> {
+fn run(
+    command: &Command,
+    invoked: &str,
+    shutdown: &Shutdown,
+    log: Option<&RunLog>,
+) -> anyhow::Result<()> {
     match *command {
         Command::ValidateConfig { json } => validate_config(json, shutdown, log)?,
         Command::Branch { ref name, discard } => branch::branch(
@@ -1517,8 +1540,8 @@ fn run(command: &Command, shutdown: &Shutdown, log: Option<&RunLog>) -> anyhow::
         Command::Fact(FactGroup::Fact { ref command }) => run_fact(command.as_ref(), shutdown)?,
         Command::Motd(ref args) => motd::motd(args, shutdown, log)?,
         Command::Gha => gha::gha(shutdown, log)?,
-        Command::Setup(ref args) => setup::setup(args, shutdown, log)?,
-        Command::Update(ref args) => update::update(args, shutdown, log)?,
+        Command::Setup(ref args) => setup::setup(args, invoked, shutdown, log)?,
+        Command::Update(ref args) => update::update(args, invoked, shutdown, log)?,
         Command::UpdateVenv => python_env::update_venv(shutdown, log)?,
         Command::ReinstallVenv => python_env::reinstall_venv(shutdown, log)?,
         Command::ReinstallPython => python_env::reinstall_python(shutdown, log)?,
@@ -1583,7 +1606,7 @@ fn run(command: &Command, shutdown: &Shutdown, log: Option<&RunLog>) -> anyhow::
             out.flush().map_err(exit::output_error)?;
         }
         Command::Completion(CompletionGroup::Completion { command }) => {
-            completion::completion(command, shutdown)?;
+            completion::completion(command, invoked, shutdown)?;
         }
     }
     Ok(())

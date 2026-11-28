@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The inside of shells.sh: runs as root in a throwaway ubuntu:<release>
-# container, with the sb under test at /usr/local/bin/sb and results
-# written to /out. $1 is the release. Its last line is
+# container, with the sb under test at /check/sb, installed as
+# /usr/local/bin/sb, and results written to /out. $1 is the release. Its last line is
 # `RESULT: <release>: passed` or the first failure.
 #
 # Real shells from apt (bash with bash-completion, zsh, fish) and a user,
@@ -18,7 +18,8 @@ fail() { echo "RESULT: $rel: FAIL: $*"; exit 1; }
 note() { echo "NOTE: $*" | tee -a /out/notes.txt; }
 
 apt-get update -qq >/dev/null
-apt-get install -y -qq bash-completion zsh fish tmux >/out/packages.log 2>&1
+apt-get install -y -qq bash-completion zsh fish tmux sudo >/out/packages.log 2>&1
+install -m 0755 /check/sb /usr/local/bin/sb
 {
   echo "bash $(bash -c 'echo $BASH_VERSION')"
   dpkg-query -W -f='${Package} ${Version}\n' bash-completion zsh fish tmux
@@ -451,6 +452,156 @@ for kind in missing noexec failing; do
   done
 done
 ln -sf sb /usr/local/bin/saltbox
+
+# sb under another name beside sb-go (completion spec, "Names" and
+# verification item 7): sb as a copy /usr/local/bin/sb2 and as a symlink
+# /usr/local/bin/sb3 to a build whose file is named sb, next to an
+# invented stand-in for sb-go at /usr/local/bin/sb (never a downloaded
+# sb-go) with completion files of its own. The stand-in answers cobra's
+# `__complete` with a candidate of its own and logs any other run.
+another_name() {
+  local file name shell
+  rm -f /usr/local/bin/saltbox
+  for file in sb saltbox; do
+    rm -f "${bash_dir:?}/$file.bash" "${zsh_dir:?}/_$file" "${fish_dir:?}/$file.fish"
+  done
+  cat >/usr/local/bin/sb <<'EOF'
+#!/bin/sh
+# An invented stand-in for sb-go: cobra's `__complete` protocol, one
+# candidate of its own, then cobra's directive line (4: no file names).
+if [ "$1" = __complete ]; then
+  printf 'version-from-standin\n:4\n'
+else
+  printf '%s\n' "$*" >>/tmp/standin-misuse
+fi
+EOF
+  chmod 0755 /usr/local/bin/sb
+  : >/tmp/standin-misuse
+  chmod 0666 /tmp/standin-misuse
+  # Its files carry sb-go's marker, so sb's cleanup recognises them and
+  # has to keep them for a live sb; each completes the current word only.
+  cat >"$bash_dir/sb.bash" <<'EOF'
+# sb-go completion bash sb
+_standin_sb() {
+    local IFS=$'\n'
+    COMPREPLY=($(sb __complete "${COMP_WORDS[COMP_CWORD]}" | grep -v '^:'))
+}
+complete -F _standin_sb sb
+EOF
+  cat >"$zsh_dir/_sb" <<'EOF'
+#compdef sb
+# sb-go completion zsh sb
+local -a reply
+reply=("${(@f)$(sb __complete "${words[CURRENT]}")}")
+compadd -- ${reply:#:*}
+EOF
+  cat >"$fish_dir/sb.fish" <<'EOF'
+# sb-go completion fish sb
+complete -c sb -f -a '(sb __complete (commandline -ct) | string match -v -- ":*")'
+EOF
+  chmod 0644 "$bash_dir/sb.bash" "$zsh_dir/_sb" "$fish_dir/sb.fish"
+  sha256sum "$bash_dir/sb.bash" "$zsh_dir/_sb" "$fish_dir/sb.fish" >/out/standin.sha256
+  mkdir -p /opt/sbr
+  install -m 0755 /check/sb /usr/local/bin/sb2
+  install -m 0755 /check/sb /opt/sbr/sb
+  ln -s /opt/sbr/sb /usr/local/bin/sb3
+  echo 'sbuser ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/sbuser
+  chmod 0440 /etc/sudoers.d/sbuser
+  rm -f "${home:?}"/.zcompdump*
+
+  # kept LABEL: the stand-in's files as they were, byte for byte.
+  kept() {
+    if sha256sum --quiet -c /out/standin.sha256 >"/out/standin-$1.txt" 2>&1; then
+      echo "PASS: names-$1: the stand-in's files are unchanged"
+    else
+      echo "FAIL: names-$1: the stand-in's files changed: $(tr '\n' '|' <"/out/standin-$1.txt")"
+      failures=$((failures + 1))
+    fi
+  }
+  # own LABEL NAME PATH: NAME's three files, each calling PATH.
+  own() {
+    local f ok=yes
+    for f in "$bash_dir/$2.bash" "$zsh_dir/_$2" "$fish_dir/$2.fish"; do
+      grep -q "$3" "$f" 2>/out/own-grep.txt || ok=no
+    done
+    if [ "$ok" = yes ]; then
+      echo "PASS: names-$1: $2's files call $3"
+    else
+      echo "FAIL: names-$1: $2's files are missing or don't call $3"
+      failures=$((failures + 1))
+    fi
+  }
+  # As root, then as the user through the root relaunch (sudo), each
+  # name's files removed first so the run has to write them again.
+  for name in sb2 sb3; do
+    if "$name" completion install >"/out/names-$name-root.txt" 2>&1; then
+      echo "PASS: names-$name-root: completion install"
+    else
+      echo "FAIL: names-$name-root: completion install: $(tr '\n' '|' <"/out/names-$name-root.txt")"
+      failures=$((failures + 1))
+    fi
+    kept "$name-root"
+    own "$name-root" "$name" "/usr/local/bin/$name"
+    rm -f "${bash_dir:?}/${name:?}.bash" "${zsh_dir:?}/_${name:?}" "${fish_dir:?}/${name:?}.fish"
+    if su - sbuser -c "$name completion install" >"/out/names-$name-user.txt" 2>&1; then
+      echo "PASS: names-$name-user: completion install through sudo"
+    else
+      echo "FAIL: names-$name-user: completion install through sudo: $(tr '\n' '|' <"/out/names-$name-user.txt")"
+      failures=$((failures + 1))
+    fi
+    kept "$name-user"
+    own "$name-user" "$name" "/usr/local/bin/$name"
+  done
+  # Under a sudoers rule naming sb's file without SETENV or arguments,
+  # the relaunch with the name handed over still runs (sudoers allows
+  # any arguments there; a preserved variable would be refused).
+  useradd -m -s /bin/bash sbnarrow
+  echo 'sbnarrow ALL=(root) NOPASSWD: /opt/sbr/sb' >/etc/sudoers.d/sbnarrow
+  chmod 0440 /etc/sudoers.d/sbnarrow
+  rm -f "${bash_dir:?}/sb3.bash" "${zsh_dir:?}/_sb3" "${fish_dir:?}/sb3.fish"
+  if su - sbnarrow -c "sb3 completion install" >/out/names-sb3-narrow.txt 2>&1; then
+    echo "PASS: names-sb3-narrow: completion install through a rule naming /opt/sbr/sb"
+  else
+    echo "FAIL: names-sb3-narrow: completion install through a rule naming /opt/sbr/sb: $(tr '\n' '|' </out/names-sb3-narrow.txt)"
+    failures=$((failures + 1))
+  fi
+  kept sb3-narrow
+  own sb3-narrow sb3 /usr/local/bin/sb3
+  for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
+    drive "$shell" "names-$(basename "$shell")" "sb2 vers" "sb2 version" \
+      "sb3 vers" "sb3 version" "sb vers" "sb version-from-standin"
+  done
+
+  # clap's documented way, a stub printed by SB_COMPLETE and sourced in
+  # the user's rc file: sb2 completes, sb stays the stand-in's. sb2's and
+  # sb3's installed files are removed first, so only the stub can
+  # complete sb2.
+  for name in sb2 sb3; do
+    rm -f "${bash_dir:?}/${name:?}.bash" "${zsh_dir:?}/_${name:?}" "${fish_dir:?}/${name:?}.fish"
+  done
+  cp "$home/.bashrc" "$home/.bashrc.names"
+  cp "$home/.zshrc" "$home/.zshrc.names"
+  cp "$home/.config/fish/config.fish" "$home/config.fish.names"
+  echo 'source <(SB_COMPLETE=bash sb2)' >>"$home/.bashrc"
+  echo 'source <(SB_COMPLETE=zsh sb2)' >>"$home/.zshrc"
+  echo 'SB_COMPLETE=fish sb2 | source' >>"$home/.config/fish/config.fish"
+  rm -f "${home:?}"/.zcompdump*
+  for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
+    drive "$shell" "names-sourced-$(basename "$shell")" "sb2 vers" "sb2 version" \
+      "sb vers" "sb version-from-standin"
+  done
+  cp "$home/.bashrc.names" "$home/.bashrc"
+  cp "$home/.zshrc.names" "$home/.zshrc"
+  cp "$home/config.fish.names" "$home/.config/fish/config.fish"
+  kept sourced
+  if [ -s /tmp/standin-misuse ]; then
+    echo "FAIL: names-misuse: the stand-in ran without __complete: $(tr '\n' '|' </tmp/standin-misuse)"
+    failures=$((failures + 1))
+  else
+    echo "PASS: names-misuse: the stand-in only ran with __complete"
+  fi
+}
+another_name
 
 [ "$failures" -eq 0 ] || fail "$failures case(s) failed"
 echo "RESULT: $rel: passed"

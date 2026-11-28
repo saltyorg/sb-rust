@@ -21,7 +21,8 @@ use sb_term_ui::{Options, Runner};
 
 use crate::self_update::{SB_REPO, executable};
 
-/// `sb update`.
+/// `sb update`, its completion refresh for `invoked`, the name sb was
+/// invoked as (completion's `invoked_name`).
 ///
 /// # Errors
 ///
@@ -29,7 +30,12 @@ use crate::self_update::{SB_REPO, executable};
 /// unanswered question, a failed step), the release client, the HTTP
 /// client or sb's own path (before anything runs), or the runtime not
 /// built.
-pub fn update(args: &UpdateArgs, shutdown: &Shutdown, log: Option<&RunLog>) -> anyhow::Result<()> {
+pub fn update(
+    args: &UpdateArgs,
+    invoked: &str,
+    shutdown: &Shutdown,
+    log: Option<&RunLog>,
+) -> anyhow::Result<()> {
     let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
     let appdata = config::appdata_path(&config::inventory_path(&root));
     let build = BuildInfo::current(env!("CARGO_PKG_VERSION"));
@@ -83,6 +89,7 @@ pub fn update(args: &UpdateArgs, shutdown: &Shutdown, log: Option<&RunLog>) -> a
             stdout_terminal: std::io::stdout().is_terminal(),
             completions: Refresh {
                 paths: &completion_paths,
+                name: invoked,
                 executable: &executable,
             },
         };

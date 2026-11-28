@@ -80,6 +80,18 @@ impl World {
             .expect("run sb update")
     }
 
+    /// [`World::update`] run as `program` (a copy of the test build, or a
+    /// symlink to one), its completion refresh under `completion_root`.
+    fn update_as(&self, program: &Path, completion_root: &Path, args: &[&str]) -> Output {
+        let sb = program.display().to_string();
+        let mut command = vec!["-w", sb.as_str(), "update", "--color=never"];
+        command.extend_from_slice(args);
+        self.namespaced(Path::new("/usr/bin/setsid"), &command, &[])
+            .env("SB_TEST_COMPLETION_ROOT", completion_root)
+            .output()
+            .expect("run sb update")
+    }
+
     /// `program <args>` in the namespace, with sb's test environment, the
     /// world's, and `git` (`key`, `value`) settings besides.
     fn namespaced(&self, program: &Path, args: &[&str], git: &[(&str, &str)]) -> Command {
@@ -1328,4 +1340,49 @@ fn skip_git_leaves_both_checkouts_byte_for_byte() {
             "{repo}: {log}"
         );
     }
+}
+
+/// update's completion refresh follows the name sb runs as (completion
+/// spec, "Names"; the maintainer, 2026-11-28): through a symlink `sb3` to
+/// a build whose file is named `sb`, beside an invented stand-in for
+/// sb-go at `usr/local/bin/sb` with its own zsh file, the refresh writes
+/// `sb3`'s file only and the stand-in's stays byte for byte.
+#[test]
+fn the_refresh_writes_only_the_invoked_names_files() {
+    if !root_gate::requested() {
+        return;
+    }
+    let world = World::new("master", "master");
+    let completion = tempfile::tempdir().expect("tempdir");
+    let at = |path: &str| completion.path().join(path);
+    let zsh_dir = at("usr/local/share/zsh/site-functions");
+    std::fs::create_dir_all(&zsh_dir).expect("zsh dir");
+    for dir in ["usr/bin", "usr/local/bin", "opt/x"] {
+        std::fs::create_dir_all(at(dir)).expect("dir");
+    }
+    sb_cli_core::testing::write_program(
+        &at("usr/bin/zsh"),
+        format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", zsh_dir.display()),
+    );
+    sb_cli_core::testing::write_program(
+        &at("usr/local/bin/sb"),
+        "#!/bin/sh\n[ \"$1\" = __complete ] && echo standin-candidate\n",
+    );
+    let standin = "#compdef sb\n# sb-go completion zsh sb\n_sb() { :; }\n";
+    std::fs::write(zsh_dir.join("_sb"), standin).expect("stand-in's file");
+    sb_cli_core::testing::copy_program(Path::new(&test_build()), &at("opt/x/sb"));
+    std::os::unix::fs::symlink(at("opt/x/sb"), at("usr/local/bin/sb3")).expect("link");
+    let out = world.update_as(&at("usr/local/bin/sb3"), completion.path(), &["--skip-git"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Shell completions checked"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(zsh_dir.join("_sb")).expect("stand-in's file"),
+        standin
+    );
+    let own = std::fs::read_to_string(zsh_dir.join("_sb3")).expect("sb3's file");
+    assert!(
+        own.contains(&at("usr/local/bin/sb3").display().to_string()),
+        "{own}"
+    );
 }
