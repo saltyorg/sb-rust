@@ -302,6 +302,9 @@ const WAIT_FOR: (Duration, Duration) = (Duration::from_secs(60), Duration::from_
 /// end (`Journal::follow`): what was written since as its first batch,
 /// then each batch as it comes (`tools::next_batch`, waiting on the wake
 /// descriptor), each printed by `tools::write_records`, until stopped.
+/// Each inotify queue overflow a batch's drains read is said on stderr
+/// (`sb-journal: inotify queue overflowed`), for follow.sh's overflow
+/// scenario.
 fn follow(args: FollowArgs) -> Result<ExitCode> {
     let FollowArgs {
         matching,
@@ -327,10 +330,18 @@ fn follow(args: FollowArgs) -> Result<ExitCode> {
     let (mut follower, mut last) = journal.follow(query, &page.end, &limits)?;
     tools::write_records(&last.records, &last.errors, &release, &mut out, &mut err)?;
     let wake = follower.wake_fd()?;
+    let mut overflows = follower.overflows();
     loop {
         if let Some(batch) = tools::next_batch(&mut follower, wake.as_fd(), &last, &limits, None)? {
             tools::write_records(&batch.records, &batch.errors, &release, &mut out, &mut err)?;
             last = batch;
+        }
+        if follower.overflows() > overflows {
+            overflows = follower.overflows();
+            writeln!(
+                err,
+                "sb-journal: inotify queue overflowed ({overflows} so far)"
+            )?;
         }
     }
 }

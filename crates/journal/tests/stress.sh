@@ -72,8 +72,9 @@ systemd-machine-id-setup >/dev/null 2>&1
 for jd in /usr/lib/systemd/systemd-journald /lib/systemd/systemd-journald; do
   [ -x "$jd" ] && break
 done
-"$jd" >/dev/null 2>&1 &
-sleep 2
+# shellcheck source=lib.sh
+. /lib.sh
+start_jd "$jd" sb-probe
 journalctl --flush >/dev/null 2>&1 || bad "journalctl --flush"
 mid=$(cat /etc/machine-id)
 mkdir -p /st && cd /st || exit 2
@@ -213,7 +214,8 @@ for arg in "${releases[@]}"; do
   containers+=("$c")
   docker rm -f "$c" >/dev/null 2>&1 || true
   # Capped: the writers run flat out.
-  docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" "ubuntu:$image" sleep 7200 >/dev/null
+  docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" \
+    -v "$PWD/crates/journal/tests/lib.sh:/lib.sh:ro" "ubuntu:$image" sleep 7200 >/dev/null
   docker exec -i "$c" bash -s -- "$rel" "$lines" "$image" < <(inner) || status=1
 done
 exit $status

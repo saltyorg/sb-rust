@@ -93,7 +93,7 @@ invented; no test reads the host's data.
 - [x] 4.7: negative waits become recorded order; the redundant sleeps go.
 - [ ] 4.8: test orphans close their output, and a leak fails the
       release-build run.
-- [ ] 4.9: the journal matrix scripts wait for state and stop the right
+- [x] 4.9: the journal matrix scripts wait for state and stop the right
       process.
 - [x] 3.10b: hangup's doubled hangup and update's early Ctrl-C decide
       their race, through seams in sb's test build (the maintainer,

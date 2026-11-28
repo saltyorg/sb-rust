@@ -94,15 +94,8 @@ done
 fail=0
 bad() { fail=1; echo "  FAIL  $1"; }
 
-start_jd() {
-  "$jd" >/dev/null 2>&1 &
-  jdpid=$!
-  for _ in $(seq 1 50); do
-    [ -S /run/systemd/journal/stdout ] && echo probe | systemd-cat -t sbf-probe 2>/dev/null && return 0
-    sleep 0.1
-  done
-  bad "journald did not start"
-}
+# shellcheck source=lib.sh
+. /lib.sh
 stop_jd() { # signal
   kill "-$1" "$jdpid" 2>/dev/null; wait "$jdpid" 2>/dev/null
 }
@@ -126,22 +119,35 @@ in_journal() {
 }
 
 # Start both followers on identifier $1, wait for both to print a marker.
+# Their pids, jf and pf, are the followers' own: from $!, or in stamp
+# mode, where each is the first command of a pipeline, written by a shell
+# that then becomes it (exec), to fe.pid and fa.pid.
 followers() {
   tag=$1
-  rm -f fe.all fa.all fa.err
+  rm -f fe.all fa.all fa.err fe.pid fa.pid
   if [ "${2:-}" = stamp ]; then
     # bash's EPOCHREALTIME: no fork per line. Only for paced writes, as
     # `read` takes a pipe a byte at a time.
     # shellcheck disable=SC2016 # expanded by the bash it is given to
     stamp='while IFS= read -r l; do printf "%s %s\n" "$EPOCHREALTIME" "$l"; done'
-    { journalctl -f -n 0 -o json --all -q "SYSLOG_IDENTIFIER=$tag" 2>/dev/null | bash -c "$stamp" > fe.all; } &
-    { /sbj follow --release "$rel" --match "SYSLOG_IDENTIFIER=$tag" 2>fa.err | bash -c "$stamp" > fa.all; } &
+    # shellcheck disable=SC2016 # expanded by the sh it is given to
+    { sh -c 'echo $$ > fe.pid; exec journalctl -f -n 0 -o json --all -q "SYSLOG_IDENTIFIER=$1" 2>/dev/null' sh "$tag" |
+      bash -c "$stamp" > fe.all; } &
+    # shellcheck disable=SC2016 # expanded by the sh it is given to
+    { sh -c 'echo $$ > fa.pid; exec /sbj follow --release "$1" --match "SYSLOG_IDENTIFIER=$2" 2>fa.err' sh "$rel" "$tag" |
+      bash -c "$stamp" > fa.all; } &
+    for _ in $(seq 1 50); do
+      [ -s fe.pid ] && [ -s fa.pid ] && break
+      sleep 0.1
+    done
+    jf=$(cat fe.pid 2>/dev/null) pf=$(cat fa.pid 2>/dev/null)
+    if [ -z "$jf" ] || [ -z "$pf" ]; then bad "$tag: the followers' pids weren't written"; fi
   else
     journalctl -f -n 0 -o json --all -q "SYSLOG_IDENTIFIER=$tag" > fe.all 2>/dev/null &
+    jf=$!
     /sbj follow --release "$rel" --match "SYSLOG_IDENTIFIER=$tag" > fa.all 2>fa.err &
+    pf=$!
   fi
-  sleep 0.2
-  jf=$(pgrep -n -x journalctl); pf=$(pgrep -n -x sbj)
   for _ in $(seq 1 100); do
     echo "ready" | systemd-cat -t "$tag"
     grep -q '"MESSAGE":"ready"' fe.all 2>/dev/null && grep -q '"MESSAGE":"ready"' fa.all 2>/dev/null && return 0
@@ -173,7 +179,7 @@ flushed() {
 volatile() {
   stop_jd TERM
   rm -rf /var/log/journal /run/log/journal /run/systemd/journal/flushed
-  start_jd
+  start_jd "$jd" sbf-probe
   [ -f "/run/log/journal/$mid/system.journal" ] || bad "$1: journald didn't start volatile"
   [ -e /var/log/journal ] && bad "$1: /var/log/journal is there before the page"
 }
@@ -229,7 +235,7 @@ mkdir -p /w && cd /w || exit 2
 
 # flush: volatile first (no /var/log/journal), then persistent.
 rm -rf /var/log/journal /run/log/journal
-start_jd
+start_jd "$jd" sbf-probe
 : > written; followers sbf-flush
 write 1 50
 # The last before the flush one burst (one stamp, follow-M1), shown
@@ -253,7 +259,7 @@ if [ "$mode" = all ]; then
 stop_jd TERM
 rm -rf /var/log/journal /run/log/journal /run/systemd/journal/flushed
 mkdir -p /var/log/journal
-start_jd
+start_jd "$jd" sbf-probe
 [ -f "/var/log/journal/$mid/system.journal" ] && bad "flush-var: journald not volatile"
 : > written; followers sbf-flushvar
 write 1 100
@@ -307,17 +313,18 @@ finish 200 vacuum
 : > written; followers sbf-restart
 write 1 100
 stop_jd KILL
-start_jd
+start_jd "$jd" sbf-probe
 write 101 200
 stop_jd TERM
-start_jd
+start_jd "$jd" sbf-probe
 write 201 300 burst
 finish 300 restart
 
 # overflow: both followers stopped while entries are written and more
 # events than the inotify queue holds are raised in the journal
 # directory (files created and deleted: distinct names don't coalesce),
-# then resumed. Both see IN_Q_OVERFLOW.
+# then resumed. Both see IN_Q_OVERFLOW: sb-journal's follower says so on
+# stderr (the example's line), and a run where it didn't fails.
 : > written; followers sbf-overflow
 kill -STOP "$jf" "$pf"
 write 1 100 burst
@@ -329,6 +336,7 @@ write 101 200 burst
 kill -CONT "$jf" "$pf"
 write 201 300
 finish 300 overflow
+grep -q 'sb-journal: inotify queue overflowed' fa.err || bad "overflow: sb-journal's follower read no IN_Q_OVERFLOW"
 
 # split: root and uid 1000 writing at the same time. Persistent journald
 # puts uid 1000's entries in user-1000.journal, so two files are written
@@ -483,6 +491,9 @@ exit $fail
 EOS
 }
 
+# The tests' shared pieces, mounted into each container (the cd above
+# made the repository the working directory).
+lib=$PWD/crates/journal/tests/lib.sh
 status=0
 for arg in "${releases[@]}"; do
   image=${arg%%=*}
@@ -495,13 +506,13 @@ for arg in "${releases[@]}"; do
   c=${SBJ_PREFIX:-sbj}-follow-${image/./}
   containers+=("$c")
   docker rm -f "$c" >/dev/null 2>&1 || true
-  docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" "ubuntu:$image" sleep 3600 >/dev/null
+  docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" -v "$lib:/lib.sh:ro" "ubuntu:$image" sleep 3600 >/dev/null
   docker exec -i "$c" bash -s -- "$rel" "$image" < <(inner) || status=1
   # The flush scenarios again with /run/log on tmpfs, as on a host.
   c=$c-tmpfs
   containers+=("$c")
   docker rm -f "$c" >/dev/null 2>&1 || true
-  docker run -d --name "$c" --memory 4g --cpus 2 --tmpfs /run/log -v "$bin:/sbj:ro" "ubuntu:$image" sleep 3600 >/dev/null
+  docker run -d --name "$c" --memory 4g --cpus 2 --tmpfs /run/log -v "$bin:/sbj:ro" -v "$lib:/lib.sh:ro" "ubuntu:$image" sleep 3600 >/dev/null
   docker exec -i "$c" bash -s -- "$rel" "$image" tmpfs < <(inner) || status=1
 done
 exit $status

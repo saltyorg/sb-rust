@@ -114,8 +114,9 @@ boot_checks "$rel" "$remote"
 # Live: the release's own journald, run standalone.
 mkdir -p /var/log/journal
 jd=$(first_of /usr/lib/systemd/systemd-journald /lib/systemd/systemd-journald)
-"$jd" >/dev/null 2>&1 &
-sleep 2
+# shellcheck source=lib.sh
+. /lib.sh
+start_jd "$jd" sb-probe
 journalctl --flush >/dev/null 2>&1 || bad "journalctl --flush"
 # The flush must at least have created the persistent journal. Run
 # standalone, journald may keep writing to /run; both readers read both
@@ -128,15 +129,18 @@ for i in $(seq 1 300); do
     0) printf '\033[32mgreen %s\033[0m\n' "$i" ;;
     1) printf 'long %s %s\n' "$i" "$(head -c 3000 /dev/zero | tr '\0' x)" ;;
     *) printf 'plain %s\n' "$i" ;;
-  esac | systemd-cat -t sb-live -p $((i % 8))
+  esac | systemd-cat -t sb-live -p $((i % 8)) || bad "systemd-cat: live line $i"
 done
 # Both readers must see the same journal: wait until journald has taken
 # in every line (under load it lags the writers), then a moment more for
-# its own entries.
+# its own entries; a journal that never shows them all fails here.
+live=0
 for _ in $(seq 1 120); do
-  [ "$(journalctl -q -t sb-live -o cat | grep -cE '^(plain|long|.\[32mgreen) [0-9]+')" -ge 300 ] && break
+  live=$(journalctl -q -t sb-live -o cat | grep -cE '^(plain|long|.\[32mgreen) [0-9]+')
+  [ "$live" -ge 300 ] && break
   sleep 0.5
 done
+[ "$live" -ge 300 ] || bad "live: journald showed $live of the 300 lines within 60 s"
 sleep 1
 journalctl -o json --all -q -n 500 > e.json || bad "journalctl live"
 sbj_tail "$rel" -n 500 > a.json || bad "sbj live"
@@ -188,7 +192,8 @@ for arg in "${releases[@]}"; do
   containers+=("$c")
   docker rm -f "$c" >/dev/null 2>&1 || true
   docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" \
-    -v "$PWD/crates/journal/tests/checks.sh:/checks.sh:ro" "ubuntu:$image" sleep 3600 >/dev/null
+    -v "$PWD/crates/journal/tests/checks.sh:/checks.sh:ro" -v "$PWD/crates/journal/tests/lib.sh:/lib.sh:ro" \
+    "ubuntu:$image" sleep 3600 >/dev/null
   docker exec -i "$c" bash -s -- "$rel" "$image" "$want" \
     "$PREADS_TAIL_MAX" "$PREADS_BACK_MAX" "$PREADS_FORWARD_MAX" < <(inner) || status=1
 done

@@ -78,6 +78,8 @@ apt-get update -qq >/dev/null
 apt-get install -y -qq systemd systemd-journal-remote >/dev/null 2>&1
 # shellcheck source=checks.sh
 . /checks.sh
+# shellcheck source=lib.sh
+. /lib.sh
 remote=$(first_of /usr/lib/systemd/systemd-journal-remote /lib/systemd/systemd-journal-remote)
 jd=$(first_of /usr/lib/systemd/systemd-journald /lib/systemd/systemd-journald)
 coredump_uid
@@ -89,9 +91,8 @@ coredump_uid
 start_journald() {
   mkdir -p /run/systemd/journal
   touch /run/systemd/journal/flushed
-  "$jd" >/dev/null 2>&1 &
-  jpid=$!
-  sleep 2
+  start_jd "$jd" sb-probe
+  jpid=$jdpid
   # Kept as a smoke test only: with the flag set it returns at once.
   journalctl --flush >/dev/null 2>&1 || bad "journalctl --flush"
   [ -f "/var/log/journal/$mid/system.journal" ] || bad "flush: no persistent system.journal"
@@ -269,7 +270,8 @@ run() { # container image script args...
   shift 3
   containers+=("$c")
   docker rm -f "$c" >/dev/null 2>&1 || true
-  docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" -v "$checks:/checks.sh:ro" "${mounts[@]}" \
+  docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" -v "$checks:/checks.sh:ro" \
+    -v "${checks%/*}/lib.sh:/lib.sh:ro" "${mounts[@]}" \
     "ubuntu:$image" sleep 3600 >/dev/null
   docker exec -i "$c" bash -s -- "$@" < <("$script")
 }

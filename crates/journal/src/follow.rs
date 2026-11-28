@@ -1233,9 +1233,22 @@ pub struct Follower {
     /// watched directory with `Source::Files`): they don't rescan again
     /// until the directory itself changes.
     ignored: Vec<PathBuf>,
+    /// How many inotify queue overflows (`IN_Q_OVERFLOW`) the drains read:
+    /// the journal matrix's overflow scenario checks it happened
+    /// (crates/journal/tests/follow.sh, through the example's line).
+    #[cfg(feature = "testing")]
+    overflows: u64,
 }
 
 impl Follower {
+    /// How many inotify queue overflows its drains have read
+    /// (`testing`): the journal matrix's overflow scenario checks one came.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn overflows(&self) -> u64 {
+        self.overflows
+    }
+
     /// `Journal::follow`: the watches first, so nothing written once the
     /// files are open waits for a later event, then the files, positioned
     /// from `from` (`Follow::start`), and the first batch, read as a drain
@@ -1289,6 +1302,8 @@ impl Follower {
             inotify,
             dirs,
             ignored: Vec::new(),
+            #[cfg(feature = "testing")]
+            overflows: 0,
         };
         Ok((follower, batch))
     }
@@ -1336,15 +1351,21 @@ impl Follower {
         let mut reader = inotify::Reader::new(&self.inotify, &mut buf);
         loop {
             match reader.next() {
-                Ok(e) => match classify(&self.dirs, e.wd(), e.events(), e.file_name()) {
-                    Wake::Modified(p) => {
-                        if !changed.contains(&p) {
-                            changed.push(p);
-                        }
+                Ok(e) => {
+                    #[cfg(feature = "testing")]
+                    if e.events().contains(ReadFlags::QUEUE_OVERFLOW) {
+                        self.overflows += 1;
                     }
-                    Wake::Rescan => rescan = true,
-                    Wake::Ignore => {}
-                },
+                    match classify(&self.dirs, e.wd(), e.events(), e.file_name()) {
+                        Wake::Modified(p) => {
+                            if !changed.contains(&p) {
+                                changed.push(p);
+                            }
+                        }
+                        Wake::Rescan => rescan = true,
+                        Wake::Ignore => {}
+                    }
+                }
                 // Every queued event read (rustix's example stops here).
                 Err(rustix::io::Errno::WOULDBLOCK) => break,
                 Err(rustix::io::Errno::INTR) => {}
@@ -3091,6 +3112,41 @@ mod tests {
         grow(&c, &t);
         let batch = woken(&mut f);
         assert_eq!(messages(&batch.records), ["m3"]);
+    }
+
+    /// An inotify queue overflow (more events than the kernel queues while
+    /// nothing reads them) is counted (`Follower::overflows`): files made
+    /// and removed beside the followed one, unread, twice as many each
+    /// round until a drain reads the overflow, up to 2^18 pairs a round
+    /// (some 750,000 events), past the kernel's default 16,384 many times
+    /// over; the host's limit isn't read.
+    #[test]
+    fn an_inotify_queue_overflow_is_counted() {
+        let dir = tempfile::tempdir().expect("dir");
+        let a = dir.path().join("a.journal");
+        journal(&a, 1, &FOUR, 4);
+        let journal_ =
+            Journal::open(Source::Files(vec![a.clone()]), &release("26.04")).expect("opens");
+        let (mut f, _) = follow_now(&journal_, crate::Query::every());
+        let limits = crate::Limits::default();
+        let junk = dir.path().join("junk");
+        let mut pairs = 1024;
+        while f.overflows() == 0 && pairs <= 1 << 18 {
+            for _ in 0..pairs {
+                std::fs::write(&junk, b"").expect("junk");
+                std::fs::remove_file(&junk).expect("junk gone");
+            }
+            let _ = f.drain(&limits);
+            pairs *= 2;
+        }
+        assert!(
+            f.overflows() > 0,
+            "no overflow read after {pairs} pairs of events"
+        );
+        // A drain with nothing queued reads none.
+        let seen = f.overflows();
+        let _ = f.drain(&limits);
+        assert_eq!(f.overflows(), seen);
     }
 
     /// What a drain's events make it do (`Follower::wake`): a modified
