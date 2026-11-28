@@ -89,7 +89,7 @@ invented; no test reads the host's data.
 - [x] 4.4: host's and docker's fixed delays wait for state.
 - [x] 4.5: ops' Ctrl-C follows the event it is meant to follow; the
       helper fails out loud.
-- [ ] 4.6: thin PTY and motd margins.
+- [x] 4.6: thin PTY and motd margins.
 - [ ] 4.7: negative waits become recorded order; the redundant sleeps go.
 - [ ] 4.8: test orphans close their output, and a leak fails the
       release-build run.

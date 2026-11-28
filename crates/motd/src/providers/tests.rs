@@ -161,34 +161,14 @@ fn one_instance_shows_alone_and_several_with_their_names() {
     assert!(text.contains(&paint.error("Error: x")), "{text:?}");
 }
 
-/// Instances are asked at once, each as its own task: two held answers
-/// end together within one timeout; a disabled or unusable instance
-/// and a disabled section ask nothing.
-#[tokio::test]
-async fn instances_are_asked_at_once_and_only_when_usable() {
-    let fake = Fake::start().unwrap();
-    fake.script("/a", Reply::new(200, "a").held());
-    let shared = shared(&[]);
-    let mut off = instance("Off", fake.url());
-    off.enabled = false;
-    let unusable = instance("Unusable", fake.url());
-    let mut slow = instance("Slow", fake.url());
-    slow.timeout = Some(Duration::from_millis(300));
-    let all = section(vec![
-        slow.clone(),
-        off,
-        unusable,
-        Instance {
-            name: " ".into(),
-            ..slow
-        },
-    ]);
-    let start = Instant::now();
-    let answers = ask_each(
+/// `ask_each` over `section`: each usable instance asks the fake's `/a`,
+/// within its timeout (the at-once test's two runs).
+async fn ask_a(section: &AppSection, shared: &Arc<Shared>) -> Vec<(String, Answer)> {
+    ask_each(
         "test",
-        Some(&all),
+        Some(section),
         "Fallback",
-        &shared,
+        shared,
         |instance| instance.name != "Unusable",
         |shared, instance| async move {
             let url = format!("{}/a", instance.url);
@@ -207,11 +187,46 @@ async fn instances_are_asked_at_once_and_only_when_usable() {
             .map_err(|err| shared.error_text(&err))
         },
     )
-    .await;
+    .await
+}
+
+/// Instances are asked at once, each as its own task: two held answers
+/// end together within one timeout; a disabled or unusable instance
+/// and a disabled section ask nothing.
+#[tokio::test]
+async fn instances_are_asked_at_once_and_only_when_usable() {
+    let fake = Fake::start().unwrap();
+    fake.script("/a", Reply::new(200, "a").held());
+    let shared = shared(&[]);
+    let mut off = instance("Off", fake.url());
+    off.enabled = false;
+    let unusable = instance("Unusable", fake.url());
+    let mut slow = instance("Slow", fake.url());
+    slow.timeout = Some(Duration::from_secs(1));
+    let one = section(vec![slow.clone()]);
+    // The client built first, so neither timed run builds it.
+    shared.client().await.unwrap();
+    let all = section(vec![
+        slow.clone(),
+        off,
+        unusable,
+        Instance {
+            name: " ".into(),
+            ..slow
+        },
+    ]);
+    // The same path on the one instance, timed here and now: two at once
+    // take about as long, two in turn twice as long.
+    let start = Instant::now();
+    let _ = ask_a(&one, &shared).await;
+    let alone = start.elapsed();
+    let before = fake.seen().len();
+    let start = Instant::now();
+    let answers = ask_a(&all, &shared).await;
+    let both = start.elapsed();
     assert!(
-        start.elapsed() < Duration::from_millis(1500),
-        "{:?}",
-        start.elapsed()
+        both < alone + Duration::from_millis(500),
+        "{both:?}, one alone {alone:?}"
     );
     let names: Vec<&str> = answers.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["Slow", "Fallback"]);
@@ -222,7 +237,7 @@ async fn instances_are_asked_at_once_and_only_when_usable() {
             "{error}"
         );
     }
-    assert_eq!(fake.seen().len(), 2);
+    assert_eq!(fake.seen().len() - before, 2);
     let disabled = AppSection {
         enabled: false,
         ..all.clone()
@@ -333,6 +348,20 @@ async fn send_reads_200_and_names_the_rest() {
 /// past the section's deadline (criterion 10).
 #[tokio::test]
 async fn a_hung_instance_ends_at_its_timeout_or_the_deadline() {
+    // The quickest path, a refused port, timed here and now: the bounds
+    // below are that and the time under test, so a loaded host's costs
+    // are on both sides; a refused port ends at once.
+    let start = Instant::now();
+    let gone = section(vec![with_token("Plex", &refused(), "t")]);
+    let text = plex::plex(Some(&gone), &shared(&[]), &Paint::plain())
+        .await
+        .text;
+    let quick = start.elapsed();
+    assert!(
+        text.starts_with("Error: failed to connect to Plex: "),
+        "{text}"
+    );
+    assert!(quick < Duration::from_millis(500), "{quick:?}");
     let fake = Fake::start().unwrap();
     fake.script("/status/sessions", Reply::json(200, "{}").held());
     let hung = section(vec![with_token("Plex", fake.url(), "t")]);
@@ -345,9 +374,10 @@ async fn a_hung_instance_ends_at_its_timeout_or_the_deadline() {
         text.starts_with("Error: failed to connect to Plex: "),
         "{text}"
     );
+    // The 1 s default, not one and a half of it.
     assert!(
-        took >= Duration::from_millis(900) && took < Duration::from_secs(3),
-        "{took:?}"
+        took >= Duration::from_millis(900) && took < quick + DEFAULT_TIMEOUT * 3 / 2,
+        "{took:?}, the refused port {quick:?}"
     );
     // A long `timeout`, cut to a deadline 300 ms away.
     let mut slow = with_token("Plex", fake.url(), "t");
@@ -366,21 +396,10 @@ async fn a_hung_instance_ends_at_its_timeout_or_the_deadline() {
         text.starts_with("Error: failed to connect to Plex: "),
         "{text}"
     );
-    assert!(took < Duration::from_millis(900), "{took:?}");
-    // A refused port ends at once.
-    let start = Instant::now();
-    let gone = section(vec![with_token("Plex", &refused(), "t")]);
-    let text = plex::plex(Some(&gone), &shared(&[]), &Paint::plain())
-        .await
-        .text;
+    // The deadline's 300 ms, well short of the 1 s default and the 20 s.
     assert!(
-        text.starts_with("Error: failed to connect to Plex: "),
-        "{text}"
-    );
-    assert!(
-        start.elapsed() < Duration::from_millis(500),
-        "{:?}",
-        start.elapsed()
+        took < quick + Duration::from_millis(700),
+        "{took:?}, the refused port {quick:?}"
     );
 }
 
@@ -411,7 +430,9 @@ async fn a_started_build_runs_beside_the_other_tasks() {
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
     fn slow(proxy: &Proxy) -> Result<Http, String> {
         BUILDS.fetch_add(1, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(300));
+        // Long beside the bound below, so a build that held the runtime
+        // up can't pass on a loaded host.
+        std::thread::sleep(Duration::from_secs(2));
         build(proxy)
     }
     let shared = Shared::with_build(
@@ -434,7 +455,7 @@ async fn a_started_build_runs_beside_the_other_tasks() {
     assert!(begun.await.is_ok(), "start began no build");
     let (first, second) = tokio::join!(shared.client(), shared.client());
     let other = ticker.await.unwrap();
-    assert!(other < Duration::from_millis(200), "{other:?}");
+    assert!(other < Duration::from_secs(1), "{other:?}");
     let first: *const reqwest::Client = first.unwrap();
     let second: *const reqwest::Client = second.unwrap();
     assert_eq!(first, second);

@@ -517,12 +517,15 @@ fn the_exit_drain_ends_at_the_terminals_answer_and_nothing_reaches_the_shell() {
     assert!(pty.run_log().contains("answered=true"), "{}", pty.run_log());
 }
 
-/// A slow link, its answer 200 to 900 ms after the query: the drain
+/// A slow link, its answer 200 to 800 ms after the query: the drain
 /// waits for it, mouse codes before it and the answer are dropped, and
-/// nothing reaches the shell.
+/// nothing reaches the shell. The harness's delays run from when it saw
+/// the query, after the child wrote it, so the slowest leaves 200 ms of
+/// the 1 s cap for that lag (900 ms left too little on a loaded host);
+/// the child's own clock shows the drain waited for the answer.
 #[test]
 fn a_slow_links_answer_ends_the_drain_and_nothing_reaches_the_shell() {
-    for round_trip in [200, 500, 900] {
+    for round_trip in [200, 500, 800] {
         let mut pty = Pty::spawn("screen");
         pty.assert_up();
         pty.send(b"q");
@@ -536,6 +539,12 @@ fn a_slow_links_answer_ends_the_drain_and_nothing_reaches_the_shell() {
         assert!(
             pty.run_log().contains("answered=true"),
             "{round_trip} ms: {}",
+            pty.run_log()
+        );
+        let millis = pty.run_log_millis("exit drain");
+        assert!(
+            millis >= u128::from(round_trip),
+            "{round_trip} ms: the drain took {millis} ms:\n{}",
             pty.run_log()
         );
         let raw = String::from_utf8_lossy(&pty.raw).into_owned();
@@ -560,7 +569,6 @@ fn a_terminal_that_never_answers_drains_for_the_whole_second() {
         pty.send(MOUSE_MOVE);
     }
     assert!(pty.wrote(b"\x1b[?1049l"));
-    let left = asked.elapsed();
     assert!(pty.exit().success());
     pty.assert_restored();
     assert!(
@@ -568,7 +576,15 @@ fn a_terminal_that_never_answers_drains_for_the_whole_second() {
         "{}",
         pty.run_log()
     );
-    assert!(left >= Duration::from_millis(950), "{left:?}");
+    // The whole second, by the child's own clock (the harness's lags
+    // behind it), and not a longer cap.
+    let millis = pty.run_log_millis("exit drain");
+    assert!(
+        (1000..2000).contains(&millis),
+        "the drain took {millis} ms, asked {:?} ago by the harness's clock:\n{}",
+        asked.elapsed(),
+        pty.run_log()
+    );
     let raw = String::from_utf8_lossy(&pty.raw).into_owned();
     assert!(!raw.contains("<35;10;5M"), "{raw:?}");
     pty.assert_nothing_queued();
