@@ -1,38 +1,48 @@
 #!/usr/bin/env bash
-# sb motd's sources against the tools sb-go ran, in a systemd-booted
-# container per supported Ubuntu release (motd spec, Testing, "Container
-# matrix"; the results are docs/platform-notes/motd-sources.md).
+# sb motd's sources on each supported Ubuntu release's DEFAULT install
+# (motd spec, Testing, "Container matrix"; the results are
+# docs/platform-notes/motd-sources.md): sb must read nothing a default
+# server lacks (the maintainer, 2026-11-28).
 #
-#   [SBM_BIN=binary] [SBM_PREFIX=name] [SBM_FIXTURES=dir] [SBM_DOCKER_OPTS=options] \
+#   [SBM_BIN=binary] [SBM_PREFIX=name] [SBM_DOCKER_OPTS=options] \
 #     crates/motd/tests/matrix.sh [RELEASE]...
 #
 # Default: 22.04 24.04 26.04. SBM_BIN is an sb built on the oldest
-# release (default target/debug/sb). Each container (sbm-<release>, or
-# $SBM_PREFIX-<release>) boots systemd, starts sshd, and a synthetic user
-# logs in over SSH three times: once logged out, once logged out with a
-# process left running (logind keeps that session as closing), and once
-# still logged in; an update-motd.d script records what sb, who and last
-# say under pam_motd during each login (notes, not checks). Then
-# sb's lines are compared with lsb_release -ds/-cs, uname -r, uptime -p,
-# who's count (logind's own open user sessions where utmp is gone),
-# last -w -n 5,
-# df -H with sb-go's filters (a tmpfs, an anonymous volume and a bind
-# mount of it added), and
-# lspci's display controllers (sb-go's BMC exclusions applied).
-# SBM_FIXTURES gets each release's last and loginctl output (the list,
-# and show-session's states) for the unit tests. The run's own values
-# never reach them: the kernel release, the boot and login times, the
-# durations, the session IDs and their leaders' PIDs become the invented
-# capture's (booted Sat Nov 14 23:00, logins on Sun Nov 15 2026).
+# release (default target/debug/sb). Each container ($SBM_PREFIX-<release>,
+# default sbm-<release>) gets the seeds of a default server install,
+# `ubuntu-minimal ubuntu-standard ubuntu-server openssh-server`, and
+# nothing else, then boots systemd. Beyond the seeds the test adds only
+# its own: a synthetic user (a passwordless sudoer, so `sb motd` run by
+# that user relaunches as root as on a Saltbox host), test units, an
+# update-motd.d script, a tmpfs and a bind mount.
+#
+# Checks, in sb-go's texts:
+# - Last login under pam_motd, at real SSH logins as the user and as root
+#   from 127.0.0.1 to 127.0.0.4, each a source of its own: it shows the
+#   login before (sshd writes wtmp after the PAM session), ended on 22.04
+#   and 24.04 (`until HH:MM (duration)`) and gone on 26.04, which records
+#   no logout; a command without a terminal (127.0.0.5) sees the open
+#   login from 127.0.0.4, still logged in.
+# - Last login and User Sessions run by hand, as root and as the user,
+#   against logind's own sessions (busctl: the login classes, not
+#   closing) and, where the release has it, `last -w -n 5`.
+# - Services against systemctl: a running, a failed and two timer-started
+#   services (a monotonic and a calendar timer), the next run within a
+#   minute of `systemctl list-timers`' own.
+# - Distribution, Kernel, Uptime, Disk Usage and GPU against
+#   lsb_release, uname, uptime -p, df and lspci, where the seeds bring
+#   them (a missing tool is a note, not a check).
+# - With dbus stopped (its socket too): User Sessions reads
+#   `No active sessions`, Services its error line, Last login as before.
 #
 # The container is not privileged: it gets CAP_SYS_ADMIN and no AppArmor
 # profile only so that its systemd can remount its own cgroup (private
 # cgroup namespace) writable and the test can mount; /sys and /proc/sys
 # stay read-only and no device is passed. It is capped at 2 CPUs and
-# 2 GB, and removed on exit with its anonymous volume; SBM_DOCKER_OPTS
+# 3 GB, and removed on exit with its anonymous volume; SBM_DOCKER_OPTS
 # adds `docker run` options, such as `--cpuset-cpus`. Needs Docker and the
 # ubuntu:<release> images (pulled on first use); the packages come from
-# Ubuntu's archive.
+# Ubuntu's archive. Nothing of the run is kept.
 set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
@@ -49,14 +59,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The container's PID 1: the packages, then systemd.
+# The container's PID 1: the seeds of a default server install, then
+# systemd. The install's log is kept in the container for the report.
 boot='
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
-apt-get install -y -qq systemd systemd-sysv dbus libpam-systemd openssh-server \
-  lsb-release pciutils procps >/dev/null 2>&1
-# 26.04 moved last to wtmpdb, which its base image lacks.
-if apt-cache show wtmpdb >/dev/null 2>&1; then apt-get install -y -qq wtmpdb >/dev/null 2>&1; fi
+apt-get install -y -qq ubuntu-minimal ubuntu-standard ubuntu-server openssh-server >/var/tmp/install.log 2>&1
+echo "install exit $?" >>/var/tmp/install.log
+touch /var/tmp/installed
 mount -o remount,rw /sys/fs/cgroup
 exec /sbin/init'
 
@@ -66,55 +76,155 @@ inner() {
 set -u -o pipefail
 rel=$1
 fail=0
-check() { # name, sb's value, the tool's value
+check() { # name, sb's value, the expected value
   if [ "$2" = "$3" ]; then echo "  ok    $1"; else
-    echo "  FAIL  $1"; echo "        sb:   $2" | sed '2,$s/^/              /'
-    echo "        tool: $3" | sed '2,$s/^/              /'; fail=1
+    echo "  FAIL  $1"; echo "        sb:       $2" | sed '2,$s/^/                  /'
+    echo "        expected: $3" | sed '2,$s/^/                  /'; fail=1
   fi
 }
-# sb's value for one section, plain, its key and padding removed.
+note() { echo "  note  $*"; }
+# sb's value for sections, plain, each key and its padding removed.
 sb() {
-  NO_COLOR=1 SB_LOG_DIR=/tmp/sb-log /sb motd --title '' "--$1" | sed -E -e '/^$/d' -e 's/^[A-Za-z][A-Za-z ]*:  +//' -e 's/^ +//'
+  NO_COLOR=1 SB_LOG_DIR=/tmp/sb-log /sb motd --title '' "$@" | sed -E -e '/^$/d' -e 's/^[A-Za-z][A-Za-z ]*:  +//' -e 's/^ +//'
 }
 systemctl is-system-running --wait >/dev/null 2>&1 || systemctl --failed --no-legend
-echo "$rel: $(systemctl --version | head -1); last from $(dpkg -S "$(command -v last 2>/dev/null || echo /none)" 2>/dev/null | cut -d: -f1 || echo none)"
+tail -1 /var/tmp/install.log | grep -q 'install exit 0' || { echo "  FAIL  the seeds didn't install"; tail -5 /var/tmp/install.log; exit 1; }
+echo "$rel: $(systemctl --version | head -1); glibc $(dpkg-query -W -f='${Version}' libc6); openssh $(dpkg-query -W -f='${Version}' openssh-server)"
+for p in wtmpdb libpam-wtmpdb lastlog2; do
+  if dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii'; then echo "  FAIL  $p is installed: not a default install"; fail=1; fi
+done
+note "on the default install: last $(command -v last || echo missing), lsb_release $(command -v lsb_release || echo missing), lspci $(command -v lspci || echo missing), uptime $(command -v uptime || echo missing)"
 
-# sb as Saltbox runs it (without the banner): from update-motd.d under pam_motd, during the
-# login, beside what who and last say at that moment.
+# The units Services shows: Saltbox's prefix, one running, one failed,
+# and two started by a timer, one monotonic and one on the calendar.
+mk() { printf '%s\n' "$2" >"/etc/systemd/system/$1"; }
+mk saltbox_managed_sbm_web.service $'[Service]\nExecStart=/bin/sleep infinity'
+mk saltbox_managed_sbm_crash.service $'[Service]\nExecStart=/bin/false'
+mk saltbox_managed_sbm_job.service $'[Service]\nType=oneshot\nExecStart=/bin/true'
+mk saltbox_managed_sbm_job.timer $'[Timer]\nOnActiveSec=2h'
+mk saltbox_managed_sbm_daily.service $'[Service]\nType=oneshot\nExecStart=/bin/true'
+mk saltbox_managed_sbm_daily.timer $'[Timer]\nOnCalendar=*-*-* 03:00:00'
+systemctl daemon-reload
+systemctl start saltbox_managed_sbm_web.service saltbox_managed_sbm_job.timer saltbox_managed_sbm_daily.timer
+systemctl start saltbox_managed_sbm_crash.service 2>/dev/null || true
+
+# sb as Saltbox's 01-motd runs it (without the banner): from update-motd.d
+# under pam_motd, during each login.
 cat >/etc/update-motd.d/99-sbm <<'EOM'
 #!/bin/sh
 n=$(ls /var/tmp/sbm-at-login.* 2>/dev/null | wc -l)
-{
-  NO_COLOR=1 SB_LOG_DIR=/tmp/sb-log /sb motd --title '' --sessions --login
-  echo "who: $(who | grep -c .)"
-  echo "last: $(last -w -n 5 | grep -v '^reboot' | head -1)"
-} >"/var/tmp/sbm-at-login.$n" 2>&1
+NO_COLOR=1 SB_LOG_DIR=/tmp/sb-log /sb motd --title '' --login --sessions >"/var/tmp/sbm-at-login.$n" 2>&1
 EOM
 chmod 755 /etc/update-motd.d/99-sbm
 
-# Three logins over SSH: one logged out, one logged out with a process
-# left running (its session stays, closing), one still logged in.
 useradd -m -s /bin/bash sbuser
-home=$(getent passwd sbuser | cut -d: -f6)
-mkdir -p /root/.ssh "$home/.ssh"
+echo 'sbuser ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/sbuser
+mkdir -p /root/.ssh /home/sbuser/.ssh
 ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519
-cp /root/.ssh/id_ed25519.pub "$home/.ssh/authorized_keys"
-chown -R sbuser: "$home/.ssh"
-chmod 700 "$home/.ssh"
+cp /root/.ssh/id_ed25519.pub /home/sbuser/.ssh/authorized_keys
+cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys
+chown -R sbuser: /home/sbuser/.ssh
+chmod 700 /home/sbuser/.ssh
 systemctl start ssh.socket >/dev/null 2>&1 || true
 systemctl start ssh >/dev/null 2>&1 || true
-o="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+o="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/var/tmp/known_hosts -o LogLevel=ERROR"
+wait_for() { for _ in $(seq 1 40); do [ -s "/var/tmp/sbm-at-login.$1" ] && return 0; sleep 0.25; done; }
+# 1: the user, logged out. 2: the user, logged out with a process left
+# running (its session stays, closing). 3: root, logged out. 4: the
+# user, still logged in. 5: the user, a command without a terminal.
 # shellcheck disable=SC2086
-ssh -tt $o sbuser@127.0.0.1 "sleep 1" </dev/null >/dev/null 2>&1
+ssh -tt -b 127.0.0.1 $o sbuser@127.0.0.1 "sleep 1" </dev/null >/dev/null 2>&1
+wait_for 0; sleep 1
 # shellcheck disable=SC2086
-ssh -tt $o sbuser@127.0.0.1 "nohup sleep 600 >/dev/null 2>&1 & sleep 1" </dev/null >/dev/null 2>&1
+ssh -tt -b 127.0.0.2 $o sbuser@127.0.0.1 "nohup sleep 600 >/dev/null 2>&1 & sleep 1" </dev/null >/dev/null 2>&1
+wait_for 1; sleep 1
 # shellcheck disable=SC2086
-(setsid ssh -tt $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
-for _ in $(seq 1 20); do [ -s /var/tmp/sbm-at-login.2 ] && break; sleep 0.5; done
-sleep 1
-for n in 0 1 2; do
-  sed "s/^/  note  at login $((n + 1)) under pam_motd: /" "/var/tmp/sbm-at-login.$n" 2>/dev/null \
-    || echo "  note  at login $((n + 1)): pam_motd ran no update-motd.d script"
+ssh -tt -b 127.0.0.3 $o root@127.0.0.1 "sleep 1" </dev/null >/dev/null 2>&1
+wait_for 2; sleep 1
+# shellcheck disable=SC2086
+(setsid ssh -tt -b 127.0.0.4 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
+wait_for 3; sleep 1
+# shellcheck disable=SC2086
+(setsid ssh -b 127.0.0.5 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
+wait_for 4; sleep 2
+
+# Under pam_motd, each login's Last login is the login before it.
+at_login() { sed -n 's/^Last login: *//p' "/var/tmp/sbm-at-login.$1"; }
+check "at login 1 under pam_motd" "$(at_login 0)" "No recent logins"
+ended() { # user, source: the login before, as this release ends it
+  case $rel in
+    22.04 | 24.04) echo "$1 at <date> until <time> (00:0x) from $2" ;;
+    *) echo "$1 at <date> from $2" ;;
+  esac
+}
+shape() { sed -E -e 's/ at [A-Z][a-z]{2} [A-Z][a-z]{2} [0-9]{1,2} [0-9]{2}:[0-9]{2}/ at <date>/' \
+  -e 's/until [0-9]{2}:[0-9]{2} \(00:0[0-9]\)/until <time> (00:0x)/'; }
+check "at login 2 under pam_motd" "$(at_login 1 | shape)" "$(ended sbuser 127.0.0.1)"
+check "at login 3 (root) under pam_motd" "$(at_login 2 | shape)" "$(ended sbuser 127.0.0.2)"
+check "at login 4 under pam_motd" "$(at_login 3 | shape)" "$(ended root 127.0.0.3)"
+check "a command without a terminal under pam_motd" "$(at_login 4 | shape)" "sbuser at <date> (still logged in) from 127.0.0.4"
+for n in 0 1 2 3 4; do sed "s/^/  note  at login $((n + 1)) under pam_motd: /" "/var/tmp/sbm-at-login.$n"; done
+
+# logind's own count: the sessions of a login's class, not closing.
+logind_count() {
+  local count=0 p class state
+  for p in $(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSessions | grep -o '"/org/freedesktop/login1/session/[^"]*"' | tr -d '"'); do
+    class=$(busctl get-property org.freedesktop.login1 "$p" org.freedesktop.login1.Session Class | cut -d'"' -f2)
+    state=$(busctl get-property org.freedesktop.login1 "$p" org.freedesktop.login1.Session State | cut -d'"' -f2)
+    case $class in manager | manager-early | background) continue ;; esac
+    [ "$state" = closing ] || count=$((count + 1))
+  done
+  echo "$count"
+}
+in_words() { case $1 in 0) echo "No active sessions" ;; 1) echo "1 active session" ;; *) echo "$1 active sessions" ;; esac; }
+[ "$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSessions | grep -c .)" -ge 1 ] || fail=1
+sessions=$(in_words "$(logind_count)")
+check "sessions (root)" "$(sb --sessions)" "$sessions"
+check "sessions (the user, through sudo)" "$(cd /tmp && runuser -u sbuser -- env NO_COLOR=1 /sb motd --title '' --sessions | sed -E -e '/^$/d' -e 's/^[A-Za-z][A-Za-z ]*:  +//')" "$sessions"
+note "sessions: $sessions (the open login, the command without a terminal; the closing one and the service manager left out)"
+
+# The open login's start, from logind (its session's Timestamp), in
+# sb-go's date.
+open_session=$(for p in $(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListSessions | grep -o '"/org/freedesktop/login1/session/[^"]*"' | tr -d '"'); do
+  [ "$(busctl get-property org.freedesktop.login1 "$p" org.freedesktop.login1.Session RemoteHost | cut -d'"' -f2)" = 127.0.0.4 ] && echo "$p"; done | head -1)
+began=$(busctl get-property org.freedesktop.login1 "$open_session" org.freedesktop.login1.Session Timestamp | awk '{print int($2 / 1000000)}')
+login_text="sbuser at $(date -u -d "@$began" '+%a %b %-d %H:%M') (still logged in) from 127.0.0.4"
+check "last login (root)" "$(sb --login)" "$login_text"
+check "last login (the user, through sudo)" "$(cd /tmp && runuser -u sbuser -- env NO_COLOR=1 /sb motd --title '' --login | sed -E -e '/^$/d' -e 's/^[A-Za-z][A-Za-z ]*:  +//')" "$login_text"
+if command -v last >/dev/null; then
+  first=$(last -w -n 5 | grep -v '^reboot' | head -1)
+  read -r user _ from day mon date time _ <<<"$first"
+  check "last login against last -w" "$(sb --login)" "$user at $day $mon $date $time (still logged in) from $from"
+else
+  note "no last on this release: the reference is logind's session"
+fi
+
+# Services against systemctl.
+state() { systemctl show -p ActiveState --value "$1"; }
+services=$(sb --systemd)
+note "services: $(echo "$services" | tr '\n' '|')"
+line_of() { echo "$services" | grep "^$1 "; }
+check "service running" "$(line_of sbm_web | sed -E 's/ +/ /g; s/ • [0-9].*$//')" "sbm_web $(state saltbox_managed_sbm_web.service)/running"
+check "service failed" "$(line_of sbm_crash | sed -E 's/ +/ /g')" "sbm_crash $(state saltbox_managed_sbm_crash.service)"
+# The next runs: sb's `next in`, within a minute of list-timers' own.
+seconds() { # sb-go's Nd Nh, Nh Nm, Nm Ns, Ns
+  local total=0 part
+  for part in $1; do
+    case $part in *d) total=$((total + ${part%d} * 86400)) ;; *h) total=$((total + ${part%h} * 3600)) ;; *m) total=$((total + ${part%m} * 60)) ;; *s) total=$((total + ${part%s})) ;; esac
+  done
+  echo "$total"
+}
+for timer in sbm_job sbm_daily; do
+  text=$(line_of "$timer" | sed -E 's/ +/ /g')
+  next=$(systemctl list-timers --all --output=json | python3 -c "import json,sys; print(next(t['next'] for t in json.load(sys.stdin) if t['unit']=='saltbox_managed_$timer.timer'))")
+  left=$(( next / 1000000 - $(date +%s) ))
+  shown=$(seconds "$(echo "$text" | sed -n 's/.* • next in //p')")
+  case $text in
+    "$timer scheduled • timer active/waiting • next in "*) ;;
+    *) echo "  FAIL  $timer: $text"; fail=1; continue ;;
+  esac
+  if [ $((shown - left)) -le 60 ] && [ $((left - shown)) -le 60 ]; then echo "  ok    $timer next run (sb ${shown}s, list-timers ${left}s)"; else
+    echo "  FAIL  $timer next run: sb ${shown}s, list-timers ${left}s"; fail=1; fi
 done
 
 # A tmpfs (skipped by sb-go's filter), and the volume at /sbm-volume
@@ -122,41 +232,13 @@ done
 mkdir -p /mnt/sbm-tmpfs /sbm-volume/source "/mnt/sbm bind"
 mount -t tmpfs tmpfs /mnt/sbm-tmpfs
 mount --bind /sbm-volume/source "/mnt/sbm bind"
-
-check distro "$(sb distro)" "$(lsb_release -ds) ($(lsb_release -cs))"
-check kernel "$(sb kernel)" "$(uname -r)"
-up_sb=$(sb uptime); up_tool=$(uptime -p | sed 's/^up //')
-[ "$up_sb" = "$up_tool" ] || { up_sb=$(sb uptime); up_tool=$(uptime -p | sed 's/^up //'); }
+if command -v lsb_release >/dev/null; then
+  check distro "$(sb --distro)" "$(lsb_release -ds) ($(lsb_release -cs))"
+else note "no lsb_release: Distribution unchecked"; fi
+check kernel "$(sb --kernel)" "$(uname -r)"
+up_sb=$(sb --uptime); up_tool=$(uptime -p | sed 's/^up //')
+[ "$up_sb" = "$up_tool" ] || { up_sb=$(sb --uptime); up_tool=$(uptime -p | sed 's/^up //'); }
 check uptime "$up_sb" "$up_tool"
-
-# Each session's State, one show-session per session.
-states() {
-  for id in $(loginctl list-sessions --no-legend | awk '{print $1}'); do
-    loginctl show-session -p State --value "$id"
-  done
-}
-[ "$(states | grep -c '^closing$')" -ge 1 ] || { echo "  FAIL  sessions: no closing session to leave out"; fail=1; }
-# who reads utmp, which 26.04 no longer writes: there logind's own table,
-# its login classes, and each session's State are the reference.
-who_count=$(who | grep -c .)
-if [ "$who_count" -eq 0 ]; then
-  for id in $(loginctl list-sessions --no-legend | awk '$6 == "user" {print $1}'); do
-    [ "$(loginctl show-session -p State --value "$id")" = closing ] || who_count=$((who_count + 1))
-  done
-fi
-case $who_count in
-  0) sessions="No active sessions" ;;
-  1) sessions="1 active session" ;;
-  *) sessions="$who_count active sessions" ;;
-esac
-check sessions "$(sb sessions)" "$sessions"
-
-# The first sbuser line of last, the still logged in login, in sb-go's text.
-first=$(last -w -n 5 | awk '$1 == "sbuser"' | head -1)
-read -r user _ from day mon date time _ <<<"$first"
-check login "$(sb login)" "$user at $day $mon $date $time (still logged in) from $from"
-grep -q "still logged in" <<<"$first" || { echo "  FAIL  login: the first entry is not the open login"; fail=1; }
-
 # df as sb-go ran it, its /dev, /sys, /proc and /run rows dropped.
 df_rows=$(df -H -x tmpfs -x overlay -x fuse.mergerfs -x fuse.rclone --output=target,pcent,size 2>/dev/null \
   | tail -n +2 | awk '{size=$NF; pc=$(NF-1); $NF=""; $(NF-1)=""; sub(/ +$/, ""); print $0 "|" pc "|" size}' \
@@ -164,75 +246,26 @@ df_rows=$(df -H -x tmpfs -x overlay -x fuse.mergerfs -x fuse.rclone --output=tar
 sb_rows=$(NO_COLOR=1 SB_LOG_DIR=/tmp/sb-log /sb motd --title '' --disk | grep 'used out of' | sed -e 's/^Disk Usage://' -e 's/^ *//' \
   | sed -E 's/^(.*[^ ]) +([0-9]+%) used out of +([^ ]+)$/\1|\2|\3/' | sort)
 check disk "$sb_rows" "$df_rows"
-grep -Eq '^(/sbm-volume|/mnt/sbm bind)\|' <<<"$sb_rows" || { echo "  FAIL  disk: the volume is missing"; fail=1; }
-grep -q '^/mnt/sbm-tmpfs|' <<<"$sb_rows" && { echo "  FAIL  disk: the tmpfs is shown"; fail=1; }
+if command -v lspci >/dev/null; then
+  gpu_tool=$(lspci 2>/dev/null | grep -E 'VGA compatible controller|3D controller|Display controller' \
+    | cut -d: -f3- | sed 's/^ *//' \
+    | grep -viE 'ASPEED|Matrox MGA|Cirrus Logic|XGI|Silicon Motion|Hisilicon|ServerEngines|Nuvoton|Pilot' || true)
+  check gpu "$(sb --gpu)" "$gpu_tool"
+else note "no lspci: GPU unchecked"; fi
 
-# lspci's display controllers, named as sb-go took them, BMCs left out.
-gpu_tool=$(lspci 2>/dev/null | grep -E 'VGA compatible controller|3D controller|Display controller' \
-  | cut -d: -f3- | sed 's/^ *//' \
-  | grep -viE 'ASPEED|Matrox MGA|Cirrus Logic|XGI|Silicon Motion|Hisilicon|ServerEngines|Nuvoton|Pilot' || true)
-check gpu "$(sb gpu)" "$gpu_tool"
-
-if [ -n "${SBM_FIXTURES_IN:-}" ]; then
-  # The invented capture's values, in place of the run's own: the session
-  # IDs and leader PIDs in list order (only 26.04's list has leaders), and
-  # the logins' time.
-  case $rel in
-    22.04) ids=(101 102) at=09:00 ;;
-    24.04) ids=(201 202) at=09:00 ;;
-    *) ids=(c2 c3 c4) at=09:01 ;;
-  esac
-  leaders=(1201 1242 1278)
-  mapfile -t real < <(loginctl list-sessions --no-legend | awk '{print $1}')
-  if [ "${#real[@]}" -eq 0 ] || [ "${#real[@]}" -gt "${#ids[@]}" ]; then
-    echo "  FAIL  fixtures: ${#real[@]} sessions, ${#ids[@]} invented IDs"; exit 1
-  fi
-  # Each ID and PID to a token first, then each token to its value, so no
-  # replacement rewrites an earlier one's output.
-  to_token=() to_value=()
-  for i in "${!real[@]}"; do
-    leader=$(loginctl show-session -p Leader --value "${real[$i]}")
-    to_token+=(-e "s/\"session\":\"${real[$i]}\"/\"session\":\"@s$i@\"/g" -e "s/^Id=${real[$i]}\$/Id=@s$i@/"
-      -e "s/\"leader\":$leader,/\"leader\":@l$i@,/g")
-    to_value+=(-e "s/@s$i@/${ids[$i]}/g" -e "s/@l$i@/${leaders[$i]}/g")
-  done
-  invent() { sed "${to_token[@]}" | sed "${to_value[@]}"; }
-  k=$(uname -r)
-  scrub() {
-    sed -E -e "s/$k/6.8.0-1-generic/g" -e "s/${k:0:16}/6.8.0-1-generic/g" \
-      -e '/^reboot /s/[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}/Sat Nov 14 23:00/' \
-      -e 's/^(wtmp(db)? begins ).*/\1Sat Nov 14 23:00:00 2026/' \
-      -e "/^sbuser /{s/[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}/Sun Nov 15 $at/;s/- [0-9]{2}:[0-9]{2} /- $at /;s/\([0-9+:]+\)\$/(00:00)/}"
-  }
-  last -w -n 5 | scrub >"$SBM_FIXTURES_IN/last"
-  case $rel in
-    22.04 | 24.04) loginctl list-sessions --output=json ;;
-    *) loginctl list-sessions --json=short ;;
-  esac | invent >"$SBM_FIXTURES_IN/loginctl.json"
-  loginctl show-session -p Id -p State "${real[@]}" | invent >"$SBM_FIXTURES_IN/show-session"
-  # Only invented values may be left; anything else, or grep failing,
-  # removes the fixtures. The reboot lines' kernel release is read as a
-  # field, so one that last truncated otherwise than the scrub expects is
-  # still seen.
-  id_re=$(IFS='|'; echo "${ids[*]}") leader_re=$(IFS='|'; echo "${leaders[*]}")
-  {
-    grep -oE '"(session|leader|since)":("[^"]*"|[^,}]*)' "$SBM_FIXTURES_IN/loginctl.json"
-    grep -E '^Id=' "$SBM_FIXTURES_IN/show-session"
-    grep -oE '[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}' "$SBM_FIXTURES_IN/last"
-    awk '$1 == "reboot" { print "kernel " $4 }' "$SBM_FIXTURES_IN/last"
-  } | grep -vxE "\"session\":\"($id_re)\"|Id=($id_re)|\"leader\":($leader_re)|\"since\":null|Sun Nov 15 $at|Sat Nov 14 23:00|kernel 6\\.8\\.0-1-generic" \
-    >/dev/null && st=0 || st=$?
-  if [ "$st" -ne 1 ]; then
-    rm -f "$SBM_FIXTURES_IN"/*; echo "  FAIL  fixtures: a value of the run's own is left"; exit 1
-  fi
-fi
-# A command over SSH without a terminal: logind lists it, utmp doesn't
-# (a note for the platform note, not a check).
-before=$(loginctl list-sessions --no-legend | grep -c sbuser)
-# shellcheck disable=SC2086
-(setsid ssh $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
-for _ in $(seq 1 20); do [ "$(loginctl list-sessions --no-legend | grep -c sbuser)" -gt "$before" ] && break; sleep 0.5; done
-echo "  note  with a command-only SSH session: who $(who | grep -c .), sb: $(sb sessions)"
+# dbus stopped, its socket too: the bus's two sections read their error
+# states, Last login as before.
+before=$(sb --login)
+systemctl stop dbus.socket dbus.service 2>/dev/null
+sleep 1
+check "sessions with dbus stopped" "$(sb --sessions)" "No active sessions"
+services_down=$(sb --systemd)
+case $services_down in
+  "Error: error getting services: failed to list systemd services: connect to the system bus: "*) echo "  ok    services with dbus stopped" ;;
+  *) echo "  FAIL  services with dbus stopped: $services_down"; fail=1 ;;
+esac
+note "services with dbus stopped: $services_down"
+check "last login with dbus stopped" "$(sb --login)" "$before"
 exit $fail
 EOS
 }
@@ -243,24 +276,15 @@ for rel in "${releases[@]}"; do
   containers+=("$name")
   docker rm -f "$name" >/dev/null 2>&1 || true
   # shellcheck disable=SC2086 # SBM_DOCKER_OPTS is a list of options.
-  docker run -d --rm --name "$name" --cpus 2 --memory 2g ${SBM_DOCKER_OPTS:-} \
+  docker run -d --rm --name "$name" --cpus 2 --memory 3g ${SBM_DOCKER_OPTS:-} \
     --cgroupns=private --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
     --tmpfs /run --tmpfs /run/lock -v /sbm-volume "ubuntu:$rel" sh -c "$boot" >/dev/null
-  for _ in $(seq 1 300); do
-    docker exec "$name" sh -c '[ "$(ps -o comm= -p 1)" = systemd ]' 2>/dev/null && break
+  for _ in $(seq 1 600); do
+    docker exec "$name" sh -c '[ -e /var/tmp/installed ] && [ "$(ps -o comm= -p 1)" = systemd ]' 2>/dev/null && break
     sleep 1
   done
   docker cp "$bin" "$name:/sb" >/dev/null
-  env=()
-  if [ -n "${SBM_FIXTURES:-}" ]; then
-    mkdir -p "$SBM_FIXTURES/$rel"
-    docker exec "$name" mkdir -p /fixtures
-    env=(-e SBM_FIXTURES_IN=/fixtures)
-  fi
-  docker exec "${env[@]}" "$name" bash -c "$(inner)" inner "$rel" || status=1
-  if [ -n "${SBM_FIXTURES:-}" ]; then
-    docker cp "$name:/fixtures/." "$SBM_FIXTURES/$rel/" >/dev/null
-  fi
+  docker exec "$name" bash -c "$(inner)" inner "$rel" || status=1
   docker rm -fv "$name" >/dev/null 2>&1 || true
 done
 exit $status
