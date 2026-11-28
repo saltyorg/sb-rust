@@ -3,6 +3,7 @@
 //! source protocol.
 
 use std::str::FromStr as _;
+use std::time::Duration;
 
 use sb_host::journal::Cursor;
 use tokio::sync::mpsc;
@@ -75,6 +76,30 @@ pub fn line(n: u64, message: &str) -> Line {
         message: message.as_bytes().to_vec(),
         cut: 0,
         position: position(n),
+    }
+}
+
+/// The variable naming, in whole milliseconds, how long a test build of
+/// sb's exit drain waits, in place of its 150 ms and its 1 s answer wait
+/// (the term module's `DRAIN` and `ANSWER_WAIT`): the double-click tests
+/// (sb's edit.rs and fact.rs) send mouse reports as the screen leaves,
+/// and a stretched drain leaves their harness time to, on a loaded host
+/// too.
+pub const EXIT_DRAIN_VAR: &str = "SB_TEST_EXIT_DRAIN_MS";
+
+/// [`EXIT_DRAIN_VAR`]'s wait, when it is set.
+///
+/// # Panics
+///
+/// When it is set to anything but whole milliseconds: a test's mistake.
+pub fn exit_drain() -> Option<Duration> {
+    let value = std::env::var_os(EXIT_DRAIN_VAR)?;
+    match value.to_str().map(str::parse) {
+        Some(Ok(ms)) => Some(Duration::from_millis(ms)),
+        _ => panic!(
+            "{EXIT_DRAIN_VAR}={}: not whole milliseconds",
+            value.display()
+        ),
     }
 }
 

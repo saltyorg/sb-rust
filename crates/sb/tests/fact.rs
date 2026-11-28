@@ -18,6 +18,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, SlavePty, native_pty_system};
+use sb_tui::testing::EXIT_DRAIN_VAR;
 
 /// A known secret in the fixture: never in the run log.
 const SECRET: &str = "not-a-real-password";
@@ -124,6 +125,16 @@ impl Pty {
 
     /// [`Pty::spawn_with`] with `args` after `sb fact`.
     fn spawn_args(world: &World, redirect: Option<&str>, args: &[&str]) -> Self {
+        Self::spawn_env(world, redirect, args, &[])
+    }
+
+    /// [`Pty::spawn_args`] with `env` added to sb's environment.
+    fn spawn_env(
+        world: &World,
+        redirect: Option<&str>,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Self {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -159,6 +170,9 @@ impl Pty {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("NO_COLOR", "1");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
         let child = pair.slave.spawn_command(cmd).expect("spawn");
         let mut reader = pair.master.try_clone_reader().expect("reader");
         let writer = pair.master.take_writer().expect("writer");
@@ -570,57 +584,76 @@ fn left_click(column: u16, row: u16) -> Vec<u8> {
 /// The smoke test (tui spec, editors, Testing Strategy, "PTY smoke"):
 /// open, search, a click, an edit, the save and `q` against fixtures; the
 /// file holds the intended bytes, and mouse reports sent while the screen
-/// leaves never reach the shell.
+/// leaves never reach the shell. The test build's exit drain is stretched
+/// to 2 s (sb-tui's `testing::EXIT_DRAIN_VAR`), so the reports are sent
+/// while sb still leaves, on a loaded host too; the drain's order and
+/// its 150 ms are sb-tui's own tests.
 #[test]
 fn the_smoke_test_searches_edits_saves_and_quits() {
     if !root_gate::requested() {
         return;
     }
-    // A run where the harness was too slow to send the reports while sb
-    // was still leaving proves nothing either way; it runs again.
-    for _ in 0..3 {
-        let world = World::new();
-        let mut pty = Pty::spawn(&world);
-        assert!(pty.showing("Homepage"), "{}", pty.contents());
-        // Search for the title, take the keys back, then click its row
-        // (the list's first row is the screen's fourth: the search box
-        // takes three) and click again to edit it.
-        pty.send(b"/titl\r");
-        assert!(pty.showing("Search  titl"), "{}", pty.contents());
-        let click = left_click(10, 5);
-        pty.send(&click);
-        pty.send(&click);
-        assert!(pty.showing("Edit title"), "{}", pty.contents());
-        pty.send(b"\x7f\x7f\x7f\x7fAway\r");
-        assert!(pty.showing("Away  changed"), "{}", pty.contents());
-        pty.send(b"sy");
-        assert!(pty.showing("homepage: saved"), "{}", pty.contents());
-        pty.send(b"\rq");
-        assert!(
-            pty.wait_screen(|s| s.mouse_protocol_mode() == vt100::MouseProtocolMode::None),
-            "{}",
-            pty.contents()
-        );
-        for after in [0, 10, 20] {
-            std::thread::sleep(Duration::from_millis(after));
-            pty.send(b"\x1b[<35;10;5M");
-        }
-        pty.take_now();
-        let late = !pty.parser.screen().alternate_screen();
-        assert_eq!(pty.exit().exit_code(), 0, "{}", pty.contents());
-        pty.assert_restored();
-        assert_eq!(
-            std::fs::read_to_string(world.facts().join("homepage.ini")).expect("file"),
-            "[homepage]\ntitle = Away\nmotd = first line\n\tsecond line\n"
-        );
-        if late {
-            continue;
-        }
-        // Back in cooked mode the terminal would echo them.
-        assert!(!pty.contents().contains("<35;10;5M"), "{}", pty.contents());
-        return;
+    let world = World::new();
+    let mut pty = Pty::spawn_env(&world, None, &[], &[(EXIT_DRAIN_VAR, "2000")]);
+    assert!(pty.showing("Homepage"), "{}", pty.contents());
+    // Search for the title, take the keys back, then click its row
+    // (the list's first row is the screen's fourth: the search box
+    // takes three) and click again to edit it.
+    pty.send(b"/titl\r");
+    assert!(pty.showing("Search  titl"), "{}", pty.contents());
+    let click = left_click(10, 5);
+    pty.send(&click);
+    pty.send(&click);
+    assert!(pty.showing("Edit title"), "{}", pty.contents());
+    pty.send(b"\x7f\x7f\x7f\x7fAway\r");
+    assert!(pty.showing("Away  changed"), "{}", pty.contents());
+    pty.send(b"sy");
+    assert!(pty.showing("homepage: saved"), "{}", pty.contents());
+    pty.send(b"\rq");
+    assert!(
+        pty.wait_screen(|s| s.mouse_protocol_mode() == vt100::MouseProtocolMode::None),
+        "{}",
+        pty.contents()
+    );
+    for after in [0, 10, 20] {
+        std::thread::sleep(Duration::from_millis(after));
+        pty.send(b"\x1b[<35;10;5M");
     }
-    panic!("the harness never sent the reports while sb left");
+    pty.take_now();
+    assert!(
+        pty.parser.screen().alternate_screen(),
+        "sb left within the stretched drain, before the reports were sent\n{}",
+        pty.contents()
+    );
+    assert_eq!(pty.exit().exit_code(), 0, "{}", pty.contents());
+    pty.assert_restored();
+    assert_eq!(
+        std::fs::read_to_string(world.facts().join("homepage.ini")).expect("file"),
+        "[homepage]\ntitle = Away\nmotd = first line\n\tsecond line\n"
+    );
+    // Back in cooked mode the terminal would echo them.
+    assert!(!pty.contents().contains("<35;10;5M"), "{}", pty.contents());
+    // The stretched drain was the one run: it took its 2 s.
+    let log = world.log();
+    assert!(
+        exit_drain_millis(&log).is_some_and(|ms| ms >= 2000),
+        "the exit drain wasn't the stretched one\n{log}"
+    );
+}
+
+/// The run log's exit drain record's `millis=`: how long the screen's exit
+/// drain took (sb-tui's `exit drain` records, either path).
+fn exit_drain_millis(log: &str) -> Option<u64> {
+    log.lines()
+        .filter(|line| line.contains(": exit drain"))
+        .find_map(|line| {
+            line.split("millis=")
+                .nth(1)?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
 }
 
 /// A paste through the terminal (bracketed paste) into the edit box: its

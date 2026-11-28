@@ -22,6 +22,7 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, SlavePty, native_p
 use rustix::process::{Pid, Signal, kill_process};
 use sb_cli_core::testing::ChildOutput;
 use sb_config::testing::{Fake, saltbox_root};
+use sb_tui::testing::EXIT_DRAIN_VAR;
 
 /// The fake editor: `$0` and each argument on its own line to
 /// `$FAKE_ARGV`, its run counted in `$FAKE_ARGV.runs`; on run `n`,
@@ -1437,12 +1438,15 @@ fn the_picker_refuses_with_only_one_stream_on_a_terminal() {
 /// Bare `sb edit` on a PTY, the fake as `VISUAL` recording its terminal,
 /// up to the picker.
 fn picker(world: &World) -> Pty {
+    picker_with(world, &[])
+}
+
+/// [`picker`] with `extra` in sb's environment.
+fn picker_with(world: &World, extra: &[(&str, &std::ffi::OsStr)]) -> Pty {
     let fake = world.fake();
-    let mut pty = Pty::spawn(
-        world,
-        &[],
-        &[("VISUAL", fake.as_ref()), ("FAKE_STDIN", "1".as_ref())],
-    );
+    let mut env = vec![("VISUAL", fake.as_ref()), ("FAKE_STDIN", "1".as_ref())];
+    env.extend_from_slice(extra);
+    let mut pty = Pty::spawn(world, &[], &env);
     assert!(
         pty.showing("Select a Saltbox configuration file to edit:"),
         "{}",
@@ -1512,45 +1516,63 @@ fn left_click(column: u16, row: u16) -> Vec<u8> {
 /// A double click on a row opens its file. Mouse reports the terminal
 /// sends once the picker has turned mouse capture off, while it leaves,
 /// never reach the editor: the picker reads them off before it starts.
+/// The test build's exit drain is stretched to 2 s (sb-tui's
+/// `testing::EXIT_DRAIN_VAR`), so the reports are sent while the picker
+/// still leaves, on a loaded host too; the drain's order and its
+/// 150 ms are sb-tui's own tests.
 #[test]
 fn a_double_click_opens_the_file_and_no_mouse_bytes_reach_the_editor() {
     if !root_gate::requested() {
         return;
     }
-    // A run where the harness was too slow to send the reports while the
-    // picker was still leaving proves nothing either way; it runs again
-    // (as sb-tui's own drain test).
-    for _ in 0..3 {
-        let world = World::new();
-        let mut pty = picker(&world);
-        // The list's first row is the screen's third; Hetzner VLAN
-        // Settings is the fifth file, on the seventh row.
-        let click = left_click(5, 7);
-        pty.send(&click);
-        pty.send(&click);
-        assert!(
-            pty.wait_screen(|s| s.mouse_protocol_mode() == vt100::MouseProtocolMode::None),
-            "{}",
-            pty.contents()
-        );
-        for after in [0, 10, 20] {
-            std::thread::sleep(Duration::from_millis(after));
-            pty.send(b"\x1b[<35;10;5M");
-        }
-        pty.take_now();
-        if !pty.parser.screen().alternate_screen() {
-            // Already left: the reports may have come after the drain.
-            let _ = pty.exit();
-            continue;
-        }
-        assert_editor_got_a_clean_terminal(&world, &mut pty);
-        let path = world.root().join("hetzner_vlan.yml").display().to_string();
-        assert_eq!(world.argv(), [world.fake(), path]);
-        assert!(!pty.contents().contains("<35;10;5M"), "{}", pty.contents());
-        pty.assert_restored();
-        return;
+    let world = World::new();
+    let mut pty = picker_with(&world, &[(EXIT_DRAIN_VAR, "2000".as_ref())]);
+    // The list's first row is the screen's third; Hetzner VLAN Settings is
+    // the fifth file, on the seventh row.
+    let click = left_click(5, 7);
+    pty.send(&click);
+    pty.send(&click);
+    assert!(
+        pty.wait_screen(|s| s.mouse_protocol_mode() == vt100::MouseProtocolMode::None),
+        "{}",
+        pty.contents()
+    );
+    for after in [0, 10, 20] {
+        std::thread::sleep(Duration::from_millis(after));
+        pty.send(b"\x1b[<35;10;5M");
     }
-    panic!("the harness never sent the reports while the picker left");
+    pty.take_now();
+    assert!(
+        pty.parser.screen().alternate_screen(),
+        "the picker left within the stretched drain, before the reports were sent\n{}",
+        pty.contents()
+    );
+    assert_editor_got_a_clean_terminal(&world, &mut pty);
+    let path = world.root().join("hetzner_vlan.yml").display().to_string();
+    assert_eq!(world.argv(), [world.fake(), path]);
+    assert!(!pty.contents().contains("<35;10;5M"), "{}", pty.contents());
+    pty.assert_restored();
+    // The stretched drain was the one run: it took its 2 s.
+    let log = world.log();
+    assert!(
+        exit_drain_millis(&log).is_some_and(|ms| ms >= 2000),
+        "the exit drain wasn't the stretched one\n{log}"
+    );
+}
+
+/// The run log's exit drain record's `millis=`: how long the screen's exit
+/// drain took (sb-tui's `exit drain` records, either path).
+fn exit_drain_millis(log: &str) -> Option<u64> {
+    log.lines()
+        .filter(|line| line.contains(": exit drain"))
+        .find_map(|line| {
+            line.split("millis=")
+                .nth(1)?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
 }
 
 /// SIGTERM to sb in the picker: no editor, the terminal restored, and sb

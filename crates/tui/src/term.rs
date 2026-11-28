@@ -103,6 +103,18 @@ const DRAIN: Duration = Duration::from_millis(150);
 /// mobile links.
 const ANSWER_WAIT: Duration = Duration::from_secs(1);
 
+/// The exit drain's two waits, [`DRAIN`] and [`ANSWER_WAIT`]: as they are,
+/// or in a test build (`testing`) the one a test of the sb binary names
+/// (`testing::EXIT_DRAIN_VAR`), so its harness has time to send mouse
+/// reports while the screen still leaves, on a loaded host too.
+fn drain_waits() -> (Duration, Duration) {
+    #[cfg(feature = "testing")]
+    if let Some(stretched) = crate::testing::exit_drain() {
+        return (stretched, stretched);
+    }
+    (DRAIN, ANSWER_WAIT)
+}
+
 /// The primary device attributes query (DA1, `ESC [ c`), which every
 /// VT100-compatible terminal answers with `ESC [ ? ... c`
 /// (<https://vt100.net/docs/vt510-rm/DA1.html>). Written after mouse
@@ -466,6 +478,7 @@ impl Tui {
     /// reads the terminal no more. Dropped before it finishes, the screen
     /// is still restored by the drop.
     pub async fn leave(mut self) -> io::Result<()> {
+        let (drain, answer_wait) = drain_waits();
         let mouse = self.mouse_off();
         let started = std::time::Instant::now();
         let recent = self
@@ -475,7 +488,7 @@ impl Tui {
             .is_some_and(|at| at.elapsed() < MOUSE_RECENT);
         if recent {
             let _ =
-                tokio::time::timeout(DRAIN, async { while self.events.recv().await.is_some() {} })
+                tokio::time::timeout(drain, async { while self.events.recv().await.is_some() {} })
                     .await;
             self.task.abort();
             let _ = (&mut self.task).await;
@@ -487,7 +500,8 @@ impl Tui {
             self.task.abort();
             let _ = (&mut self.task).await;
             let asked = self.query();
-            let answered = sb_cli_core::spawn::blocking(|| drain_until_answered(ANSWER_WAIT)).await;
+            let answered =
+                sb_cli_core::spawn::blocking(move || drain_until_answered(answer_wait)).await;
             tracing::info!(
                 asked = asked.is_ok(),
                 answered = matches!(answered, Ok(Ok(true))),

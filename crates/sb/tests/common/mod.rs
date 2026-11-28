@@ -243,14 +243,18 @@ pub fn apply_sb_env(cmd: &mut std::process::Command) {
     .expect("ceilings");
     cmd.env("GIT_CEILING_DIRECTORIES", ceilings);
     // Nor the developer's overrides of sb's own test seams: the fake
-    // GitHub's and bench's network seams, the machine setup checks, clap's
-    // completion request, and the sudo user `sb gha` reads; tests that
-    // want one set it. (The restore service and motd's Traefik go to the
-    // refused URL, below.)
+    // GitHub's and bench's network seams, the machine setup checks, the
+    // signals' repeat window, the branch question's hold, the screens'
+    // exit drain, clap's completion request, and the sudo user `sb gha`
+    // reads; tests that want one set it. (The restore service and motd's
+    // Traefik go to the refused URL, below.)
     for name in [
         "SB_RELEASE_TEST_BASES",
         "SB_BENCH_TEST_NETWORK",
         "SB_TEST_MACHINE",
+        "SB_TEST_REPEAT_WINDOW_MS",
+        "SB_TEST_QUESTION_HOLD",
+        "SB_TEST_EXIT_DRAIN_MS",
         "SB_COMPLETE",
         "SUDO_USER",
     ] {
