@@ -112,9 +112,15 @@ spec's note on it.
   zbus_systemd's), with the small crates they bring. All are MIT or
   MIT/Apache-2.0, and cargo-deny's checks apply.
 - **Size:** a standalone production-profile probe measured zbus at about
-  +947 KB, 72% of the binary ratchet's 1.31 MB headroom at the time.
-  sb's own figure is measured when the client lands, against the
-  ratchet's tolerance as for any change.
+  +947 KB, 72% of the binary ratchet's 1.31 MB headroom at the time. In
+  sb, with the wtmp reader and the journal's end beside it, the x86_64
+  production binary went from 20,770,016 to 22,592,544 bytes (+1,822,528,
+  8.8%): zbus about 937 KiB of code, std about 307 KiB, sb-host about
+  133 KiB, tokio about 71 KiB (its `net` half) and serde about 69 KiB more
+  (cargo-bloat's `--crates`, text sizes). That is 509,919 bytes past the
+  ratchet's tolerance (ADR-025: 21,031,072 bytes plus 5%), so the ratchet
+  takes the new size by the maintainer's decision, or the change waits;
+  the ceiling (45,711,520) holds.
 - **dbus-daemon is needed,** as loginctl and systemctl needed it: with it
   stopped, User Sessions reads `No active sessions` and Services shows
   its error line, as they did when those children failed.

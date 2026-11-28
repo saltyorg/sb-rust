@@ -299,7 +299,11 @@ mount points.
 2026-11-28). These rules are the reference for sb-go too.
 - **The file** is `/var/log/wtmp` (`SB_MOTD_WTMP` in the tests), mode
   0664 `root:utmp` on every release, so any user may read it. sshd writes
-  it on all three releases (the platform note).
+  it on all three releases (the platform note). It is opened with
+  `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY` and read only when it is a
+  regular file with one link (`/var/log` is `root:syslog 0775`, so a
+  link or a FIFO there must not redirect or hold the read); otherwise it
+  reads as missing.
 - **The records** are glibc's `struct utmp`, in the machine's byte order,
   as each release's headers and compilers lay it out (glibc 2.35, 2.39
   and 2.43, `bits/utmp.h`; `__WORDSIZE_TIME64_COMPAT32` is 1 on x86_64
@@ -343,8 +347,45 @@ mount points.
      `CLOCK_BOOTTIME`, `last`'s `get_boot_time` in `lib/monotonic.c`;
      `/proc/stat`'s `btime` is the same second), when the user isn't known (`getpwnam`), when
      `/proc/<ut_pid>/loginuid` reads another uid or no number, or, without
-     that file, when `/dev/<ut_line>` is missing or owned by another uid.
-  5. No login, and a missing, unreadable or empty file, read `No recent
+     that process or file, when `/dev/<ut_line>` is missing or owned by
+     another uid. A `ut_line` that isn't a relative path of plain parts
+     (`/x`, `..`) is gone without a look (`last` would stat what it names).
+     The `/dev/<ut_line>` owner can still read a login as open when
+     another terminal of the same user holds that pty number, as `last`
+     does.
+  5. **A gone login's end comes from the journal** (the maintainer,
+     2026-11-28): sb motd runs as root and can read it. For a login that
+     (4) reads gone, with no logout in wtmp, logind's own entries give
+     the end, by structured fields alone, never a message's text:
+     - of the entries with `MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66`
+       (logind's "New session") and `LEADER=<ut_pid>` whose time is
+       within 60 s of the wtmp login, either way, the nearest to it; its
+       `SESSION_ID` and `_BOOT_ID`;
+     - the oldest entry with `MESSAGE_ID=3354939424b4456d9802ca8333ed424a`
+       ("Removed session") and that `SESSION_ID` and `_BOOT_ID`, at or
+       after the first one's time: the end, which reads as a logout at
+       that time, `until HH:MM (duration)`.
+
+     sshd's wtmp `ut_pid` is logind's session leader on 22.04, 24.04 and
+     26.04: the process that writes sshd's `pam_unix` session entries
+     (the platform note). logind writes these entries for every class
+     but `background` (a terminal login is `user`). Each lookup reads the newest 32 matching
+     entries; the two run on the blocking pool within 5 s. No match, a
+     journal that can't be opened, read errors that leave no match, or
+     the limit: the login stays gone, its text without `until`. The motd
+     never fails on the journal. The journal is the host's
+     (`SB_JOURNAL_DIR`'s in the tests, as `sb logs`), read as the host's
+     release reads it. In journalctl's terms, for sb-go: `journalctl -o
+     json -n 32 MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 LEADER=<pid>`,
+     then `journalctl -o json -n 32
+     MESSAGE_ID=3354939424b4456d9802ca8333ed424a SESSION_ID=<id>
+     _BOOT_ID=<boot>`, the times from `__REALTIME_TIMESTAMP`.
+     Why logind's entries and not sshd's `session closed`: sshd writes
+     none when its session process is killed, logind removes the session
+     once its last process ends; and sshd's entry has no catalogue ID,
+     so finding it among the same process's other entries would need its
+     text.
+  6. No login, and a missing, unreadable or empty file, read `No recent
      logins`. sb-go's `-n 5` window, in which five newer boots hid a
      login, is gone: the newest login shows however many boots came
      after it.
@@ -353,10 +394,11 @@ mount points.
 
   | Case | Text |
   |---|---|
-  | logged out | `sbuser at Sat Nov 28 02:05 until 02:06 (00:01) from 192.0.2.9` |
-  | still logged in | `sbuser at Sat Nov 28 02:05 (still logged in) from 192.0.2.9` |
-  | gone, no logout recorded | `sbuser at Sat Nov 28 02:05 from 192.0.2.9` |
-  | ended by a shutdown or a crash | `sbuser at Sat Nov 28 02:05 until down (00:01) from 192.0.2.9`, `... until crash (1+02:03) from ...` |
+  | logged out | `sbuser at Sat Nov 14 23:10 until 23:11 (00:01) from 192.0.2.9` |
+  | still logged in | `sbuser at Sat Nov 14 23:10 (still logged in) from 192.0.2.9` |
+  | gone, no logout recorded, the journal's end (5) | `sbuser at Sat Nov 14 23:10 until 23:11 (00:01) from 192.0.2.9` |
+  | gone, no end anywhere | `sbuser at Sat Nov 14 23:10 from 192.0.2.9` |
+  | ended by a shutdown or a crash | `sbuser at Sat Nov 14 23:10 until down (00:01) from 192.0.2.9`, `... until crash (1+02:03) from ...` |
   | no host (a console) | `... from local` |
   | none | `No recent logins` |
 
@@ -374,9 +416,10 @@ mount points.
   logout, and OpenSSH writes the logout record only when it succeeded
   (`syslogin_perform_logout`,
   https://github.com/openssh/openssh-portable/blob/V_10_2_P1/loginrec.c).
-  No boot or shutdown is recorded either. So the last login never reads
-  `until …`: it is `(still logged in)` while its process lives, and
-  `user at Day Mon D HH:MM from IP` once it is gone.
+  No boot or shutdown is recorded either. So the last login is `(still
+  logged in)` while its process lives; once it is gone, its end comes
+  from the journal (5), `until HH:MM (duration)`, and without one there
+  it reads `user at Day Mon D HH:MM from IP`.
 
 **Disk Usage, df's rules.** The mounts come from `/proc/self/mountinfo`.
 - The filesystem types tmpfs, overlay, fuse.mergerfs and fuse.rclone are
@@ -583,8 +626,9 @@ never reach stdout, stderr or the run log.
    `last`: a login that is gone without a logout record reads `user at
    … from IP`, where sb-go read util-linux's `gone - no logout` as
    `until no ()`; a source without a `.` or `:` (a host name) shows as
-   written, where sb-go took it for the date and showed `local`; and on
-   26.04, where wtmp has no logouts, no login reads `until …`.*
+   written, where sb-go took it for the date and showed `local`; and a
+   gone login without a wtmp logout (every ended 26.04 login) takes its
+   end from logind's journal entries ("Last login, from wtmp", 5).*
 9. **Distribution, Kernel, Uptime, Load Averages, Processes and Disk
    Usage run no children** (decision 16). They show the same text, which
    the container matrix checks against the tools on each release.
@@ -1027,8 +1071,7 @@ Nothing touches a real host's state, and every fixture is synthetic.
   - *Amended 2026-11-28 (the maintainer's decision): every release is a
     default install, the `ubuntu-minimal`, `ubuntu-standard`,
     `ubuntu-server` and `openssh-server` seeds and nothing else (no
-    wtmpdb: an earlier run installed it, which hid that a default 26.04
-    has no `last`). The tools for the comparisons that need one
+    wtmpdb, which no seed installs). The tools for the comparisons that need one
     (`lsb_release`, `lspci`) are those the seeds bring. User Sessions and
     Last login are checked against real SSH logins, as root and as a
     normal user, under pam_motd and run by hand, and once more with
@@ -1409,17 +1452,18 @@ Nothing touches a real host's state, and every fixture is synthetic.
   made, so Last login shows it ("still logged in"); on 22.04 and 24.04
   sshd writes wtmp after pam_motd, so the previous login shows (the
   M40 matrix). sb-go behaves the same; sb doesn't change it.
-  *Amended 2026-11-28: that 26.04 run had wtmpdb installed, which a
-  default 26.04 lacks. On default installs sshd writes the login to wtmp
+  *Amended 2026-11-28: superseded, those runs had wtmpdb installed, which
+  a default 26.04 lacks. On default installs sshd writes the login to wtmp
   after pam_motd on all three releases, so Last login shows the previous
   login everywhere (the platform note).*
 - **26.04 records no logout** (2026-11-28). systemd 259 ships no
   `/run/utmp`, so glibc's `logout()` fails at each SSH logout and OpenSSH
   writes no logout record to wtmp; no boot or shutdown is recorded
-  either. Last login there never shows `until HH:MM (duration)`, and
-  whether the login is still open comes from `last`'s process check
-  alone ("Last login, from wtmp"). Only the journal holds when a 26.04
-  login ended (logind's "Removed session"), which sb doesn't read for it.
+  either. Whether the login is still open comes from `last`'s process
+  check, and its end from logind's journal entries ("Last login, from
+  wtmp", 5): as far back as the journal keeps them, and at the session's
+  removal, which is later than the logout when the user left a process
+  running (a closing session has no end yet).
 - **wtmp is rotated** (logrotate's monthly `wtmp` entry): right after a
   rotation it is empty, and Last login reads `No recent logins` until
   the next login, as `last` does. sb doesn't read `wtmp.1`.

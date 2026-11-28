@@ -72,11 +72,67 @@ QEMU user-mode.
   A timer's `NextElapseUSecRealtime` and `NextElapseUSecMonotonic` are
   microseconds, 0 when unset, and its `Triggers` names the service it
   starts, as `list-timers`' `activates` does.
+- **logind's journal entries:** each SSH login's "New session"
+  (`MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66`) and "Removed session"
+  (`MESSAGE_ID=3354939424b4456d9802ca8333ed424a`) entries carry
+  `SESSION_ID`, `LEADER` and `_BOOT_ID` on all three releases, and
+  `LEADER` is the PID sshd writes into the login's wtmp record, compared
+  for each login: the process that also writes sshd's `pam_unix` session
+  entries (`_PID`). sshd's
+  own entries (`SYSLOG_IDENTIFIER` `sshd` on 22.04 and 24.04,
+  `sshd-session` on 26.04) carry that PID as `_PID`, its `session
+  closed` entry in the session's scope, after one still in
+  `ssh.service`. After a logout and after a dropped client (the client
+  killed), both sshd's `session closed` and logind's removal were
+  written, the removal up to a second later. After the session process
+  was killed (`kill -9` of that PID), neither was written while the
+  session's own processes ran: logind removes the session when its last
+  process ends, sshd never.
 - **dbus stopped** (`dbus.socket` and `dbus.service`): the socket file
   stays and refuses the connection; `busctl` and `loginctl` both fail
   with `Failed to connect to bus: Connection refused` (259: `Failed to
   connect to system scope bus via local transport: Connection
   refused`).
+
+## wtmpdb on 26.04 (2026-11-28)
+
+Verified 2026-11-28, for the decision to read neither wtmpdb nor have it
+installed (the maintainer, 2026-11-28; the capability map's note says
+when to look again).
+
+**Software:** a 26.04 default install (the seeds above) plus `wtmpdb`
+and `libpam-wtmpdb` 0.75.0-5ubuntu1 (universe; they bring
+`libwtmpdb0`), OpenSSH 10.2p1 (`V_10_2_P1`).
+
+**Method:** a systemd-booted container of that install, with real SSH
+terminal logins as root and as a user, SFTP sessions, `ssh host cmd`
+commands, a terminal and an SFTP session opened together, a dropped
+client, a server-killed `sshd-session`, a poweroff and a second boot,
+and a rotation of the database on a copy; what wtmp, wtmpdb and the
+journal held after each, and OpenSSH's source at `V_10_2_P1`.
+
+- **wtmp holds terminal sessions only.** sshd records a login when its
+  monitor allocates the session's pseudo-terminal (`mm_answer_pty` in
+  `monitor.c`), and the logout in `session_pty_cleanup2` (`session.c`),
+  which returns at once for a session without a terminal. SFTP, scp and
+  `ssh host cmd` never reach wtmp.
+- **Ubuntu's openssh records nothing into wtmpdb** (Launchpad bug
+  2130851; its openssh task Won't Fix, 2025-12-02), so `pam_wtmpdb`
+  alone writes it, and sshd sets `PAM_TTY` to `ssh` for every connection
+  (`auth-pam.c`, `PAM_TTY_KLUDGE`). Every SSH connection becomes a row
+  with the terminal `ssh`: a terminal can't be told from a transfer.
+  Debian builds openssh `--with-wtmpdb` (upstream commit 96b64056c8, "Add
+  wtmpdb support as Y2038 safe wtmp replacement"), which records from
+  the same terminal-only path with the real terminal, and its PAM
+  configuration leaves sshd out.
+- **`pam_wtmpdb` runs in `common-session`,** before an `/etc/pam.d/sshd`
+  motd line (pam_motd's, or a `pam_exec` one), so the login being made
+  is already recorded when the motd runs.
+- **Other defects:** the install imports the existing wtmp, whose 26.04
+  logins have no logouts, so they stay open; the yearly rotation starts
+  an empty database whose row IDs restart, and a logout, written by row
+  ID, can land on another login's row; a server-killed `sshd-session`
+  never gets its logout.
 
 ## Earlier runs (2026-11-14 and 2026-11-15)
 

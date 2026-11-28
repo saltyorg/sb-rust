@@ -513,6 +513,21 @@ for `who`); no bus, a refused connection, an error or the limit is
 `SessionsError`, with zbus's cause. Both the system bus and these reads
 are open to every user.
 
+### A session's end from the journal (*added 2026-11-28*)
+
+`sessions::session_end(journal, leader, login)` is when logind removed
+the session whose leader is `leader`, begun at `login` (motd's Last
+login, for a wtmp login without a logout): the newest "New session"
+entry (`MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66`) with
+`LEADER=<leader>` within 60 s of `login`, then the oldest "Removed
+session" entry (`MESSAGE_ID=3354939424b4456d9802ca8333ed424a`) with its
+`SESSION_ID` and `_BOOT_ID`, not before it (systemd's
+`src/login/logind-session.c`, `session_start` and `session_finalize`, at
+v249 and v259; logind writes both at `LOG_DEBUG` for a `background`
+session, absent at its default level, and the removal only for a session
+that started). Fields only, through sb-journal's queries; each lookup
+reads the newest 32 entries. `None` when either entry is missing.
+
 ### Differences from sb-go (the complete list)
 
 Pinned tests are named in Success criteria.

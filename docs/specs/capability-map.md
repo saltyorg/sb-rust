@@ -537,6 +537,17 @@ To discuss with the maintainer once every module is done, not before:
     without CPU jitter
     ([docs/platform-notes/aws-lc-entropy.md](../platform-notes/aws-lc-entropy.md)).
 
+- **Left for later: wtmpdb for Last login** (the maintainer,
+  2026-11-28). sb motd reads wtmp for the login and the journal for a
+  26.04 login's end (motd spec, "Last login, from wtmp"); wtmpdb isn't
+  read and isn't installed (docs/platform-notes/motd-sources.md,
+  "wtmpdb on 26.04"). Look again:
+  - if Ubuntu builds openssh with wtmpdb support (an update for 26.04,
+    or 28.04): wtmpdb would then hold terminal logins only, with their
+    logouts and real terminals, and could replace the journal's end
+    time;
+  - if wtmpdb enters main, or a default install brings it.
+
 ## Open items carried into module specs
 
 - **`install`'s Ansible pass-through** (maintainer, 2026-11-13; for the
