@@ -807,6 +807,8 @@ fn logind_journal(dir: &Path, new: i64, removed: Option<i64>) -> Source {
                 b"SESSION_ID=c3".to_vec(),
                 b"LEADER=1201".to_vec(),
                 boot_field(7),
+                b"_SYSTEMD_UNIT=systemd-logind.service".to_vec(),
+                b"_UID=0".to_vec(),
             ]
         })
         .collect();
