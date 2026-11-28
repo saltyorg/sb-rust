@@ -319,6 +319,11 @@ The maintainer's decisions of 2026-11-18.
       repository's `version tags` ruleset restricts, is the decision to
       publish;
     - then, for a stable release only, announces it on Discord.
+  - Before each release tag, `scripts/ci-rehearsal.sh --containers`
+    rehearses release.yml's `containers` job locally (its runner, a
+    Docker sidecar, a faked tag push), as `check.sh full` does when a
+    container suite or the job changed (the maintainer, 2026-11-27): a
+    suite that fails only on a runner fails there, not on the tag.
   - The release runs only for a commit on `main` whose ci.yml run
     passed, and for a tag that is semver without leading zeros. A release
     reaches every host on its channel as root, since `sb update`

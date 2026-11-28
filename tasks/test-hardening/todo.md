@@ -92,13 +92,15 @@ invented; no test reads the host's data.
 - [x] 4.6: thin PTY and motd margins.
 - [x] 4.7: negative waits become recorded order; the redundant sleeps go.
 - [ ] 4.8: test orphans close their output, and a leak fails the
-      release-build run.
+      release-build run (the orphans are done; the leak timeout in
+      .config/nextest.toml waits for the maintainer's floor-guard
+      approval).
 - [x] 4.9: the journal matrix scripts wait for state and stop the right
       process.
 - [x] 3.10b: hangup's doubled hangup and update's early Ctrl-C decide
       their race, through seams in sb's test build (the maintainer,
       2026-11-27).
-- [ ] 4.10: the `containers` job rehearsal, opt-in, before each release
+- [x] 4.10: the `containers` job rehearsal, opt-in, before each release
       tag and at `full` on its triggers (the maintainer, 2026-11-27).
 - [x] 4.11: the four hand-run suites hand their outputs back (the
       maintainer, 2026-11-27).

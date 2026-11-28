@@ -183,6 +183,12 @@ RUNTIME_RELEASES=(22.04 24.04 26.04)
 #   recorded in the test-hardening plan).
 # - hangup_changed: the same, for a file under crates/ or scripts/ (sb, or
 #   the gate that runs hangup's systemd test, at full).
+# - containers_changed: a container suite changed (a crate's test script,
+#   crates/*/tests/*.sh, or under install/tests/), or release.yml's
+#   `containers` job that runs them (its block of lines), so the job's
+#   rehearsal runs at full (scripts/ci-rehearsal.sh --containers). Not
+#   for a clean tree: it isn't part of every full, it runs before each
+#   release tag (the maintainer, 2026-11-27).
 mapfile -d '' -t changed_files < <(
   # --no-renames: a file moved into docs/ is listed under its old path
   # too, so a moved test fixture or script isn't taken for a document.
@@ -195,6 +201,12 @@ release_changed=0
 github_changed=0
 rehearsal_changed=0
 hangup_changed=0
+containers_changed=0
+# release.yml's `containers` job in TEXT (the workflow file): its lines,
+# from its key to the next job's, two spaces in.
+containers_job() {
+  awk '/^  [A-Za-z0-9_-]+:[[:space:]]*$/ { in_job = ($1 == "containers:") } in_job' <<<"$1"
+}
 if ((${#changed_files[@]} == 0)); then
   scripts_changed=1
   release_changed=1
@@ -212,6 +224,11 @@ else
     case $f in scripts/* | .github/*) release_changed=1 ;; esac
     case $f in .github/*) github_changed=1 ;; esac
     case $f in crates/* | scripts/*) hangup_changed=1 ;; esac
+    case $f in crates/*/tests/*.sh | install/tests/*) containers_changed=1 ;; esac
+    if [[ $f == .github/workflows/release.yml ]] &&
+      [[ $(containers_job "$(git show "$base:$f" 2>/dev/null)") != "$(containers_job "$(cat "$f" 2>/dev/null)")" ]]; then
+      containers_changed=1
+    fi
     case $f in
     .github/* | scripts/* | crates/*/tests/* | .config/* | rust-toolchain.toml | CONSTRAINTS.md) rehearsal_changed=1 ;;
     Cargo.lock | Cargo.toml) rehearsal_changed=1 ;;
@@ -1697,6 +1714,25 @@ full() {
     # 2: it could not run (no Docker, an image it could not make).
     if ((status == 2)); then exit 2; fi
     ((status == 0))
+  fi
+  # release.yml's containers job, rehearsed (scripts/ci-rehearsal.sh
+  # --containers: its runner, a Docker sidecar, a tag push): what a
+  # release's container suites show only there (a binary built on a newer
+  # release than the oldest container's, root-owned outputs a runner's
+  # user can't remove) fails here, not on the tag. Only when a suite or
+  # the job changed (containers_changed); about 75 to 90 minutes.
+  step "CI rehearsal: release.yml's containers job (scripts/ci-rehearsal.sh --containers)"
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    skip "in GitHub Actions, where release.yml runs itself"
+  elif [[ $arch != x86_64 ]]; then
+    skip "the rehearsal runs on an x86_64 host, and this host is $arch"
+  elif ((containers_changed == 0)); then
+    skip "no container suite (crates/*/tests/*.sh, install/tests/) or release.yml's containers job changed since $base"
+  else
+    local containers=0
+    scripts/ci-rehearsal.sh --containers || containers=$?
+    if ((containers == 2)); then exit 2; fi
+    ((containers == 0))
   fi
 }
 

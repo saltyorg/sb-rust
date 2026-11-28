@@ -20,8 +20,15 @@ the workflow and runs the job's steps as GitHub's runner does
   working tree's changes (`--patch`, `--untracked`) committed on top, as
   the push of that tree would be checked out;
 - `${{ }}` expressions, with the contexts a push to main has and no
-  token (`github.token` is empty), and `if:` conditions, a step after a
-  failure running only on `always()` or `failure()`.
+  token (`github.token` is empty), or with `--tag`, a push of that
+  version tag (release.yml's trigger); `if:` conditions, a step after a
+  failure running only on `always()` or `failure()`; and a step's
+  outputs (its `id`, what it wrote to `GITHUB_OUTPUT`) as
+  `steps.<id>.outputs`;
+- the Docker daemon a rehearsal gives the job (`DOCKER_HOST`,
+  `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` in job.py's environment),
+  passed to every step, as a runner's own daemon
+  is there for them.
 
 Not done: post steps (cache saves and checkout's cleanup), `services`,
 containers, Docker actions, `include` and `exclude` in a matrix; a
@@ -38,7 +45,7 @@ its own, not provisioned from GitHub's toolsets
     job.py runners WORKFLOW JOB       each runner label of JOB's matrix,
                                       with its Ubuntu release and arch
     job.py run WORKFLOW JOB LABEL --src DIR --rev SHA [--before SHA] [--patch FILE]
-                                      [--untracked TAR]
+                                      [--untracked TAR] [--tag VERSION]
 """
 
 from __future__ import annotations
@@ -261,7 +268,7 @@ class Evaluator:
 
     def lookup(self, path: str) -> Any:
         """A context's value; a key it lacks is null, as on GitHub, but a
-        context the rehearsal doesn't have (`steps`, `needs`, `secrets`,
+        context the rehearsal doesn't have (`needs`, `secrets`,
         `vars`, ...) fails rather than read as empty."""
         value: Any = self.contexts
         if path.split(".")[0].casefold() not in self.contexts:
@@ -465,6 +472,7 @@ class Job:
         patch: Path | None = None,
         untracked: Path | None = None,
         before: str | None = None,
+        tag: str | None = None,
     ) -> None:
         self.data = data
         self.name = name
@@ -483,6 +491,16 @@ class Job:
         self.before = before or rev
         self.patch = patch
         self.untracked = untracked
+        # The ref pushed: main, or the version tag a release pushes.
+        self.ref, self.ref_name, self.ref_type = (
+            (f"refs/tags/{tag}", tag, "tag")
+            if tag
+            else ("refs/heads/main", "main", "branch")
+        )
+        # Each step's outputs by its id (`steps.<id>.outputs`), and what
+        # the step under way wrote to GITHUB_OUTPUT.
+        self.steps: dict[str, dict[str, Any]] = {}
+        self.outputs: dict[str, str] = {}
         self.work = HOME / "work"
         self.workspace = self.work / REPOSITORY.split("/")[1] / REPOSITORY.split("/")[1]
         self.temp = self.work / "_temp"
@@ -492,16 +510,19 @@ class Job:
         self.exported: dict[str, str] = {}
         self.summary: list[tuple[str, str, float]] = []
         self.skipped_posts: list[str] = []
-        for index, step in enumerate(self.job.get("steps") or [], 1):
-            if "id" in step:
-                raise JobError(
-                    f"step {index}: the rehearsal keeps no step outputs (`id`, `steps.*`)"
-                )
 
     # The runner's variables (https://docs.github.com/actions/reference/workflows-and-actions/variables).
     def runner_env(self) -> dict[str, str]:
         arch = "X64" if self.arch == "amd64" else "ARM64"
+        # The rehearsal's Docker daemon and its TLS client, when it gives
+        # the job one.
+        daemon = {
+            name: os.environ[name]
+            for name in ("DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")
+            if name in os.environ
+        }
         return {
+            **daemon,
             "HOME": str(HOME),
             "USER": USER,
             "LOGNAME": USER,
@@ -518,9 +539,9 @@ class Job:
             "GITHUB_GRAPHQL_URL": "https://api.github.com/graphql",
             "GITHUB_HEAD_REF": "",
             "GITHUB_JOB": self.name,
-            "GITHUB_REF": "refs/heads/main",
-            "GITHUB_REF_NAME": "main",
-            "GITHUB_REF_TYPE": "branch",
+            "GITHUB_REF": self.ref,
+            "GITHUB_REF_NAME": self.ref_name,
+            "GITHUB_REF_TYPE": self.ref_type,
             "GITHUB_REPOSITORY": REPOSITORY,
             "GITHUB_REPOSITORY_OWNER": REPOSITORY.split("/")[0],
             "GITHUB_RUN_ATTEMPT": "1",
@@ -553,8 +574,9 @@ class Job:
             "base_ref": "",
             "head_ref": "",
             "event_name": "push",
-            "ref": "refs/heads/main",
-            "ref_name": "main",
+            "ref": self.ref,
+            "ref_name": self.ref_name,
+            "ref_type": self.ref_type,
             "sha": self.rev,
             "event": self.event(),
             "repository": REPOSITORY,
@@ -580,6 +602,7 @@ class Job:
             "matrix": self.matrix,
             "env": env,
             "job": {"status": self.status},
+            "steps": self.steps,
         }
         for key, value in (extra or {}).items():
             if key == "github":
@@ -598,7 +621,7 @@ class Job:
         diffing `before` with `after` would miss them; ci.yml's steps read
         HEAD."""
         return {
-            "ref": "refs/heads/main",
+            "ref": self.ref,
             "before": self.before,
             "after": self.rev,
             "repository": {"full_name": REPOSITORY, "default_branch": "main"},
@@ -668,6 +691,7 @@ class Job:
             as_runner(argv), env=env, cwd=cwd, stdin=subprocess.DEVNULL, check=False
         ).returncode
         self.take_commands(files)
+        self.outputs.update(read_env_file(files["GITHUB_OUTPUT"].read_text()))
         return status
 
     def script(
@@ -707,7 +731,17 @@ class Job:
         commit, the working tree's changes as ci-rehearsal.sh saved them
         (its tracked changes' patch and its untracked files' tar) committed
         on top, `origin/main` at the result, as after the push."""
-        git = ["git", "-c", "safe.directory=*"]
+        # No automatic maintenance: git runs it in the background after a
+        # commit, and its lock files come and go under the chown below.
+        git = [
+            "git",
+            "-c",
+            "safe.directory=*",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
+        ]
         ws = str(self.workspace)
 
         def run(*args: str) -> None:
@@ -753,14 +787,20 @@ class Job:
     ) -> int:
         repo, sub, ref = uses_parts(str(step["uses"]))
         if repo == "actions/checkout":
-            # What the clone does: every branch and tag, no credentials.
+            # What the clone does: every branch and tag, no credentials. A
+            # shallow checkout (the default depth 1) gets the whole clone
+            # too, which a job that reads no history can't tell apart.
             given = {str(k): text_of(v) for k, v in (step.get("with") or {}).items()}
-            if given.get("fetch-depth", "1") != "0" or set(given) - {
+            if given.get("fetch-depth", "1") not in ("0", "1") or set(given) - {
                 "fetch-depth",
                 "persist-credentials",
             }:
                 raise JobError(
-                    f"checkout with {given}: the rehearsal clones with fetch-depth 0 only"
+                    f"checkout with {given}: the rehearsal clones the whole repository only"
+                )
+            if given.get("fetch-depth", "1") == "1":
+                log(
+                    "checkout: depth 1 asked; the rehearsal's clone has the whole history"
                 )
             return self.checkout()
         root = self.fetch(repo, ref)
@@ -880,6 +920,8 @@ class Job:
             )
             ctx = self.contexts(step_env)
             began = time.monotonic()
+            # What this step writes to GITHUB_OUTPUT (each command it runs).
+            self.outputs = {}
             cwd = self.workspace / interpolate(
                 step.get("working-directory")
                 or defaults.get("working-directory")
@@ -896,6 +938,15 @@ class Job:
                     cwd,
                 )
             took = time.monotonic() - began
+            if "id" in step:
+                outcome = "success" if status == 0 else "failure"
+                self.steps[str(step["id"])] = {
+                    "outputs": self.outputs,
+                    "outcome": outcome,
+                    "conclusion": "success"
+                    if step.get("continue-on-error")
+                    else outcome,
+                }
             if status != 0 and not step.get("continue-on-error"):
                 self.status = "failure"
             self.summary.append(
@@ -935,6 +986,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--patch", type=Path)
     p.add_argument("--untracked", type=Path)
     p.add_argument("--before", help="the push's earlier commit (default: --rev)")
+    p.add_argument("--tag", help="a push of this version tag, not of main")
     args = parser.parse_args(argv)
     try:
         data = load(args.workflow)
@@ -953,6 +1005,7 @@ def main(argv: list[str]) -> int:
             args.patch,
             args.untracked,
             args.before,
+            args.tag,
         ).run()
     except JobError as err:
         print(f"rehearsal: {err}", file=sys.stderr)

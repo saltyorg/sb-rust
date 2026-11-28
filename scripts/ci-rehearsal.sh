@@ -4,6 +4,28 @@
 # runner shows fails here and not on a push (the maintainer, 2026-11-25).
 #
 #   scripts/ci-rehearsal.sh [--rebuild] [--arch amd64|arm64] [--base REV] [RUNNER...]
+#   scripts/ci-rehearsal.sh --containers [--tag VERSION] [--rebuild]
+#
+# --containers rehearses release.yml's `containers` job instead (the
+# by-hand container suites a release runs: the completion shells, the
+# journal matrix, the install-script containers), opt-in, before each
+# release tag (release spec, "Release channels", CI) and at check.sh full
+# when a suite or the job changed; about 75 to 90 minutes. Its runner is
+# the job's (ubuntu-24.04), its Docker a docker:29-dind sidecar, run
+# privileged (root in it is the host's) on a network of its own, its API
+# for TLS clients only, the runner holding the client certificate,
+# sharing the runner's /home/runner
+# (the checkout under /home/runner/work, and the cargo and rustup homes
+# cross mounts into its build container) at the same path, so every bind
+# mount the job makes names the same files in the daemon; the runner gets
+# the sidecar's docker CLI and plugins, and DOCKER_HOST naming it. The
+# push is a tag push (--tag, 1.0.0-rc.1 by default): `github.ref_name` is
+# the tag, as SB_VERSION is built from it. What it can't reproduce, on top
+# of the list below: the GitHub token, so the job's "A stable release
+# exists" probe finds none and the install-script containers are skipped,
+# as before a first stable release (install/tests/containers.sh runs by
+# hand); a runner's own daemon (the sidecar's storage and network are its
+# own, its images pulled cold each run).
 #
 # RUNNER: a runner label of the job's matrix (ubuntu-24.04, ...); by
 # default its amd64 runners, which check.sh full runs too. arm64 is an
@@ -104,8 +126,69 @@ names=()
 declare -A runner_sum=()
 cleanup() {
   local n
-  for n in "${names[@]}"; do docker rm -f "$n" >/dev/null 2>&1 || true; done
+  # With their volumes: the containers' anonymous ones (the sidecar's
+  # /var/lib/docker).
+  for n in "${names[@]}"; do docker rm -fv "$n" >/dev/null 2>&1 || true; done
+  for n in "${volumes[@]}"; do docker volume rm "$n" >/dev/null 2>&1 || true; done
+  for n in "${networks[@]}"; do docker network rm "$n" >/dev/null 2>&1 || true; done
   if [[ -n ${tree:-} ]]; then rm -rf -- "$tree"; fi
+}
+volumes=()
+networks=()
+# The runner container's options for the containers job's daemon (set
+# by containers_daemon, in the main shell, so its cleanup sees what it
+# made); none for ci.yml's job.
+daemon_args=()
+
+# The containers job's Docker (--containers): DIND, the docker:29-dind
+# image the sidecar runs; its CLI and plugins are copied out of it once a
+# run, for the runner.
+DIND=docker:29-dind
+# containers_daemon LABEL: starts LABEL's sidecar daemon and its network
+# and shared /home/runner volume, and sets `daemon_args` to the runner
+# container's options for them. Waits until the daemon answers.
+containers_daemon() {
+  local label=$1 base="sb-rehearsal-$$-$1" n
+  local net="$base-net" vol="$base-home" dind="$base-dind" certs="$base-certs"
+  docker network create "$net" >/dev/null || die "could not make the network $net"
+  networks+=("$net")
+  # The volume starts as the runner image's /home/runner (Docker copies an
+  # image's content into an empty named volume it mounts), so the runner
+  # keeps its home, its rustup and its 0750 mode.
+  docker volume create "$vol" >/dev/null || die "could not make the volume $vol"
+  volumes+=("$vol")
+  names+=("$base-seed")
+  docker run --rm -v "$vol:/home/runner" "${caps[@]}" --name "$base-seed" "${image_of[$label]}" true ||
+    die "could not seed $vol from ${image_of[$label]}"
+  docker volume create "$certs" >/dev/null || die "could not make the volume $certs"
+  volumes+=("$certs")
+  names+=("$dind")
+  # Privileged, as dind needs: root in it is root on the host. Its API
+  # takes TLS clients only (https://hub.docker.com/_/docker, "TLS": the
+  # image makes a CA, a server and a client certificate under
+  # DOCKER_TLS_CERTDIR), so another process that reaches the bridge it
+  # sits on, the host's or a container's, can't drive it; the runner gets
+  # the client's certificate and key, read-only.
+  docker run -d --privileged --name "$dind" --hostname docker --network "$net" --network-alias docker \
+    -e DOCKER_TLS_CERTDIR=/certs -v "$certs:/certs/client" "${caps[@]}" -v "$vol:/home/runner" "$DIND" >/dev/null ||
+    die "could not start $dind"
+  for n in $(seq 1 120); do
+    docker exec "$dind" docker info >/dev/null 2>&1 && break
+    if ((n == 120)) || [[ $(docker inspect -f '{{.State.Running}}' "$dind" 2>/dev/null) != true ]]; then
+      docker logs --tail 30 "$dind" >&2 || true
+      die "$dind's daemon never answered"
+    fi
+    sleep 1
+  done
+  mkdir -p "$out/dind-cli"
+  if ! docker cp "$dind:/usr/local/bin/docker" "$out/dind-cli/docker" >/dev/null ||
+    ! docker cp "$dind:/usr/local/libexec/docker/cli-plugins" "$out/dind-cli/" >/dev/null; then
+    die "could not copy $DIND's docker CLI"
+  fi
+  daemon_args=(--network "$net" -e DOCKER_HOST=tcp://docker:2376 -e DOCKER_TLS_VERIFY=1
+    -e DOCKER_CERT_PATH=/certs/client -v "$certs:/certs/client:ro" -v "$vol:/home/runner"
+    -v "$root/$out/dind-cli/docker:/usr/local/bin/docker:ro"
+    -v "$root/$out/dind-cli/cli-plugins:/usr/local/libexec/docker/cli-plugins:ro")
 }
 
 # commit_image TAG NAME: the stopped container NAME as the image TAG
@@ -196,11 +279,12 @@ run_one() {
   local layout_cmd=(bash -c "$RESOLVER_LAYOUT")
   local test_cmd=(python3 -B -m unittest discover --start-directory "/src/$here" --pattern 'test_*.py')
   local job_cmd=(python3 -B "/src/$here/job.py" run "/src/$workflow" "$job" "$label" --src /src --rev "$rev"
-    --before "$before" --patch "/src/$tree/worktree.patch" --untracked "/src/$tree/untracked.tar")
+    --before "$before" --patch "/src/$tree/worktree.patch" --untracked "/src/$tree/untracked.tar"
+    ${tag:+--tag "$tag"})
   inner="$(printf '%q ' "${layout_cmd[@]}") || exit 2; $(printf '%q ' "${test_cmd[@]}") && $(printf '%q ' "${job_cmd[@]}")"
   if [[ ${arch_of[$label]} == amd64 ]]; then
     docker run --rm --init --name "$name" --hostname rehearsal "${caps[@]}" "${amd64_privileges[@]}" \
-      -v "$root:/src:ro" "${git_mount[@]}" "${image_of[$label]}" bash -c "$inner"
+      "${daemon_args[@]}" -v "$root:/src:ro" "${git_mount[@]}" "${image_of[$label]}" bash -c "$inner"
   else
     docker run --rm --init --name "$name" --hostname rehearsal "${caps[@]}" "${arm64_privileges[@]}" \
       -v "$root:/src:ro" "${git_mount[@]}" -e ROOTFS_BINDS="${git_common:-}" "${image_of[$label]}" \
@@ -237,10 +321,20 @@ verdict() {
 main() {
   cd "$root"
   rebuild=0
+  containers=0
+  # The containers job's logs apart from the task job's.
+  log_prefix=''
+  tag=''
   local wanted=() only='' base=HEAD
   while (($#)); do
     case $1 in
     --rebuild) rebuild=1 ;;
+    --containers) containers=1 ;;
+    --tag)
+      [[ ${2:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || die "--tag takes a release tag (1.0.0, 1.0.0-rc.1)"
+      tag=$2
+      shift
+      ;;
     --base)
       [[ -n ${2:-} ]] || die "--base takes a revision"
       base=$2
@@ -261,6 +355,19 @@ main() {
     shift
   done
 
+  if ((containers)); then
+    # release.yml's job, on amd64: its runner is ubuntu-24.04.
+    if [[ -n $only && $only != amd64 ]] || ((${#wanted[@]})); then
+      die "--containers takes no --arch or runners"
+    fi
+    workflow=.github/workflows/release.yml
+    job=containers
+    log_prefix=containers-
+    only=amd64
+    tag=${tag:-1.0.0-rc.1}
+  elif [[ -n $tag ]]; then
+    die "--tag goes with --containers"
+  fi
   [[ $(uname -m) == x86_64 ]] || die "runs on an x86_64 host (arm64 is emulated from there)"
   command -v docker >/dev/null || die "docker not installed"
 
@@ -383,6 +490,9 @@ main() {
     image_of[$label]=$image
   done
 
+  # The containers job's daemon, before its run (one runner).
+  if ((containers)); then containers_daemon "${labels[0]}"; fi
+
   # The runs, PARALLEL at once.
   declare -A started=() label_of=() result=() took=()
   local running=0 done_pid pid status
@@ -394,8 +504,8 @@ main() {
       finished "$done_pid" "$status"
       running=$((running - 1))
     fi
-    echo "ci-rehearsal: $label: started, log $out/$label.log"
-    run_one "$label" >"$out/$label.log" 2>&1 &
+    echo "ci-rehearsal: $label: started, log $out/$log_prefix$label.log"
+    run_one "$label" >"$out/$log_prefix$label.log" 2>&1 &
     started[$!]=$SECONDS
     label_of[$!]=$label
     running=$((running + 1))
@@ -411,7 +521,7 @@ main() {
   echo "ci-rehearsal: $rev, job $job"
   for label in "${labels[@]}"; do
     status=${result[$label]}
-    printf '  %-18s %-17s %4d min  %s\n' "$label" "$(verdict "$status")" "$((took[$label] / 60))" "$out/$label.log"
+    printf '  %-18s %-17s %4d min  %s\n' "$label" "$(verdict "$status")" "$((took[$label] / 60))" "$out/$log_prefix$label.log"
     case $status in
     0) ;;
     2 | 125) unrun=1 ;;

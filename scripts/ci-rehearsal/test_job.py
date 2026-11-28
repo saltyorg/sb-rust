@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, ClassVar
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -64,7 +65,7 @@ class Expressions(unittest.TestCase):
         self.assertIs(job.evaluate("!''", {}), True)
 
     def test_contexts_the_rehearsal_lacks_fail(self) -> None:
-        for text in ("steps.x.outputs.y", "secrets.TOKEN", "needs.a.result", "vars.X"):
+        for text in ("secrets.TOKEN", "needs.a.result", "vars.X"):
             with self.subTest(text=text), self.assertRaises(job.JobError):
                 job.evaluate(text, self.ctx)
 
@@ -179,17 +180,78 @@ class Workflow(unittest.TestCase):
             data = {"jobs": {"j": {"runs-on": "ubuntu-24.04", "steps": [], **extra}}}
             with self.subTest(extra=extra), self.assertRaises(job.JobError):
                 job.job_of(data, "j")
+
+    def test_a_steps_outputs_are_its_context(self) -> None:
         data = {
             "jobs": {
                 "j": {"runs-on": "ubuntu-24.04", "steps": [{"id": "a", "run": "true"}]}
             }
         }
-        with self.assertRaises(job.JobError):
-            job.Job(data, "j", "ubuntu-24.04", Path("/src"), "0" * 40)
+        run = job.Job(data, "j", "ubuntu-24.04", Path("/src"), "0" * 40)
+        run.steps["a"] = {"outputs": {"exists": "false"}, "outcome": "success"}
+        ctx = run.contexts({})
+        self.assertIs(
+            job.condition("steps.a.outputs.exists == 'true'", ctx, "success"), False
+        )
+        run.steps["a"]["outputs"]["exists"] = "true"
+        self.assertIs(
+            job.condition("steps.a.outputs.exists == 'true'", ctx, "success"), True
+        )
+        # An id no step has reads as null, as on GitHub.
+        self.assertIsNone(job.evaluate("steps.b.outputs.x", ctx))
 
-    def test_checkout_inputs_other_than_a_full_clone_fail(self) -> None:
+    def test_ci_yml_task_job_checks_out_the_whole_history(self) -> None:
+        # The rehearsal clones the whole history for any depth asked
+        # (a shallow checkout reads as a whole one there), while ci.yml's
+        # check.sh diffs the push's earlier commit: its checkout must ask
+        # for the whole history itself.
+        steps = job.job_of(job.load(CI), "task")["steps"]
+        checkout = next(
+            s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")
+        )
+        self.assertEqual(job.text_of(checkout["with"]["fetch-depth"]), "0")
+
+    def test_what_a_step_writes_to_github_output_is_its_outputs(self) -> None:
+        data = {"jobs": {"j": {"runs-on": "ubuntu-24.04", "steps": []}}}
+        run = job.Job(data, "j", "ubuntu-24.04", Path("/src"), "0" * 40)
+        with tempfile.TemporaryDirectory() as tmp:
+            run.temp = Path(tmp)
+
+            def step(argv: list[str], env: dict[str, str], **_: object) -> object:
+                Path(env["GITHUB_OUTPUT"]).write_text("exists=true\n")
+                return subprocess.CompletedProcess(argv, 0)
+
+            with (
+                mock.patch.object(run, "chown"),
+                mock.patch.object(job.subprocess, "run", side_effect=step),
+            ):
+                self.assertEqual(run.execute(["true"], {}, Path(tmp)), 0)
+        self.assertEqual(run.outputs, {"exists": "true"})
+
+    def test_a_tag_push_is_the_tags_context(self) -> None:
+        data = {"jobs": {"j": {"runs-on": "ubuntu-24.04", "steps": []}}}
+        main = job.Job(data, "j", "ubuntu-24.04", Path("/src"), "0" * 40)
+        self.assertEqual(main.runner_env()["GITHUB_REF"], "refs/heads/main")
+        tag = job.Job(
+            data, "j", "ubuntu-24.04", Path("/src"), "0" * 40, tag="1.2.3-rc.4"
+        )
+        env = tag.runner_env()
+        self.assertEqual(
+            (env["GITHUB_REF"], env["GITHUB_REF_NAME"], env["GITHUB_REF_TYPE"]),
+            ("refs/tags/1.2.3-rc.4", "1.2.3-rc.4", "tag"),
+        )
+        self.assertEqual(
+            job.interpolate("${{ github.ref_name }}", tag.contexts(env)), "1.2.3-rc.4"
+        )
+        self.assertEqual(tag.event()["ref"], "refs/tags/1.2.3-rc.4")
+
+    def test_checkout_inputs_other_than_a_whole_clone_fail(self) -> None:
         run = job.Job(job.load(CI), "task", "ubuntu-24.04", Path("/src"), "0" * 40)
-        for given in ({}, {"fetch-depth": 1}, {"fetch-depth": 0, "ref": "x"}):
+        for given in (
+            {"fetch-depth": 2},
+            {"fetch-depth": 0, "ref": "x"},
+            {"path": "x"},
+        ):
             step = {"uses": "actions/checkout@" + "0" * 40, "with": given}
             with self.subTest(given=given), self.assertRaises(job.JobError):
                 run.action(step, {}, {})

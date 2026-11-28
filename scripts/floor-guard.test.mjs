@@ -2651,6 +2651,41 @@ test('check.sh full: the CI rehearsal is skipped for other changes, at task, and
   assert.match(ci.output, /skipped: in GitHub Actions, where ci\.yml runs itself/, ci.output);
 });
 
+// release.yml's containers job's rehearsal (scripts/ci-rehearsal.sh
+// --containers): at full, when a container suite or the job changed; not
+// for a clean tree, nor in GitHub Actions.
+const RELEASE_YML = 'on: push\njobs:\n  gate:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: gate\n'
+  + '  containers:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: suites\n'
+  + '  build:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: build\n';
+const containerRuns = (r) => rehearsals(r).filter((a) => a.startsWith('--containers'));
+test('check.sh full: the containers job rehearsal runs when a container suite or the job changed', () => {
+  const files = { '.github/workflows/release.yml': RELEASE_YML };
+  for (const [f, text] of [['crates/foo/tests/suite.sh', '#!/bin/sh\n'], ['install/tests/x.sh', '#!/bin/sh\n'],
+    ['install/tests/fixtures/a.txt', 'a\n'], ['.github/workflows/release.yml', RELEASE_YML.replace('run: suites', 'run: suites2')]]) {
+    const r = checkRun('full', { files, work: { [f]: text } });
+    passes(r, 'full');
+    assert.deepEqual(containerRuns(r), ['--containers'], f + ':\n' + r.output);
+  }
+  for (const [f, text] of [['.github/workflows/release.yml', RELEASE_YML.replace('run: build', 'run: build2')],
+    ['crates/foo/tests/t.rs', '// changed\n'], ['scripts/x.sh', '#!/bin/sh\n']]) {
+    const r = checkRun('full', { files, work: { [f]: text } });
+    passes(r, 'full');
+    assert.deepEqual(containerRuns(r), [], f + ':\n' + r.output);
+    assert.match(r.output, /skipped: no container suite \(crates\/\*\/tests\/\*\.sh, install\/tests\/\) or release\.yml's containers job changed since HEAD/, r.output);
+  }
+  // A clean tree runs every step but this one: it isn't part of every full.
+  assert.deepEqual(containerRuns(checkRun('full', { files })), []);
+  const ci = checkRun('full', { files, work: { 'install/tests/x.sh': '#!/bin/sh\n' }, env: { GITHUB_ACTIONS: 'true' } });
+  passes(ci, 'full');
+  assert.deepEqual(containerRuns(ci), [], ci.output);
+  assert.match(ci.output, /skipped: in GitHub Actions, where release\.yml runs itself/, ci.output);
+  // A failed rehearsal fails the gate; one that could not run is no verdict
+  // (install/tests/ alone runs this rehearsal and not ci.yml's).
+  const work = { 'install/tests/x.sh': '#!/bin/sh\n' };
+  refuses(checkRun('full', { files, work, env: { REHEARSAL_STATUS: '1' } }), 1, /containers job/);
+  refuses(checkRun('full', { files, work, env: { REHEARSAL_STATUS: '2' } }), 2, /containers job/);
+});
+
 test('check.sh full: a failed CI rehearsal fails the gate, and one that could not run is no verdict', () => {
   refuses(checkRun('full', { env: { REHEARSAL_STATUS: '1' } }), 1, /CI rehearsal/);
   refuses(checkRun('full', { env: { REHEARSAL_STATUS: '2' } }), 2, /CI rehearsal/);
