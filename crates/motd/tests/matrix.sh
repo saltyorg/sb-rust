@@ -26,8 +26,11 @@
 #   session is still closing); a command without a terminal (127.0.0.5)
 #   sees the open login from 127.0.0.4, still logged in.
 # - A dropped client (the client killed) and a killed session (logind
-#   kills its processes) each read ended, on every release, the second
-#   timed on a journal of many entries.
+#   kills its processes) each read ended, on every release; a user's
+#   forged "Removed session" entry for an open session is passed over
+#   (logind's entries carry journald's trusted `_SYSTEMD_UNIT` and `_UID`),
+#   and that session, killed later, read on a journal of many entries,
+#   timed.
 # - Last login and User Sessions run by hand, as root and as the user,
 #   against logind's own sessions (busctl: the login classes, not
 #   closing) and, where the release has it, `last -w -n 5`.
@@ -237,6 +240,35 @@ loginctl kill-session "$killed" --signal=KILL
 until_gone "$killed"
 sleep 1
 newest_ended 127.0.0.7 "a killed session"
+# logind's entries carry journald's trusted fields, and a user's forged
+# removal of an open session (`logger --journald`, its catalogue ID and
+# fields) neither ends it nor is taken for its end: the session, killed
+# over a minute later, ends at its real removal.
+trusted=$(journalctl -o json MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 _SYSTEMD_UNIT=systemd-logind.service _UID=0 | grep -c .)
+if [ "$trusted" -ge 1 ]; then echo "  ok    logind's new-session entries carry _SYSTEMD_UNIT and _UID ($trusted)"; else
+  echo "  FAIL  no logind new-session entry with _SYSTEMD_UNIT=systemd-logind.service _UID=0"; fail=1; fi
+# shellcheck disable=SC2086
+(setsid ssh -tt -b 127.0.0.8 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
+sleep 3
+victim=$(session_from 127.0.0.8)
+leader=$(loginctl show-session -p Leader --value "$victim")
+printf 'MESSAGE_ID=3354939424b4456d9802ca8333ed424a\nSESSION_ID=%s\nLEADER=%s\nMESSAGE=Removed session %s.\n' "$victim" "$leader" "$victim" \
+  | runuser -u sbuser -- logger --journald
+journalctl --sync
+forgeries=$(journalctl -o json MESSAGE_ID=3354939424b4456d9802ca8333ed424a SESSION_ID="$victim" _UID="$(id -u sbuser)" | grep -c .)
+note "forged removals of session $victim in the journal: $forgeries"
+sleep 65
+loginctl kill-session "$victim" --signal=KILL
+until_gone "$victim"
+sleep 1
+forged_text=$(sb --login)
+case $forged_text in
+  *" from 127.0.0.8") ;;
+  *) echo "  FAIL  the forged-entry login isn't the newest: $forged_text"; fail=1 ;;
+esac
+if [ "$forgeries" -ge 1 ] && echo "$forged_text" | grep -Eq 'until [0-9]{2}:[0-9]{2} \(00:01\)'; then
+  echo "  ok    a forged removal is passed over ($forged_text)"; else
+  echo "  FAIL  a forged removal: $forged_text (forgeries $forgeries)"; fail=1; fi
 # The journal's lookup on a journal of many entries: 200,000 more lines,
 # journald's rate limit off for them; the line timed by hand, five times.
 mkdir -p /etc/systemd/journald.conf.d
@@ -247,7 +279,7 @@ journalctl --sync
 times=$(for _ in 1 2 3 4 5; do
   start=$(date +%s%N); sb --login >/dev/null; echo $(( ($(date +%s%N) - start) / 1000000 )); done | sort -n | tr '\n' ' ')
 note "last login on a journal of $(journalctl -q --no-pager | wc -l) entries: ${times}ms (five runs, sorted)"
-newest_ended 127.0.0.7 "a killed session, on the larger journal"
+newest_ended 127.0.0.8 "a killed session, on the larger journal"
 median=$(echo "$times" | awk '{print $3}')
 if [ "$median" -lt 1000 ]; then echo "  ok    last login within a second on the larger journal"; else
   echo "  FAIL  last login took ${median}ms"; fail=1; fi
