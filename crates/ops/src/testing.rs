@@ -30,6 +30,47 @@ use sb_host::apt::Apt;
 use crate::locale::Locale;
 use crate::prereq::Dirs;
 
+/// The variable naming a directory where a test build of sb holds before
+/// the branch question ([`hold_before_the_question`]).
+pub const QUESTION_HOLD_VAR: &str = "SB_TEST_QUESTION_HOLD";
+
+/// How long [`hold_before_the_question`] waits for the test's release.
+const QUESTION_HOLD_BOUND: Duration = Duration::from_secs(60);
+
+/// In a test build of sb, with [`QUESTION_HOLD_VAR`] naming a directory:
+/// mark the hold reached (`held` in it) and wait for the test's `release`
+/// there, before the branch question writes anything, so a test can put
+/// a Ctrl-C at that point and know it came before the question
+/// (update.rs's `on_a_terminal_ctrl_c_just_before_a_question_ends_by_sigint`).
+/// Without the variable, nothing. The wait looks for the file every
+/// 10 ms: a test seam, never in a release build. Why not the `fail`
+/// crate's `pause`: only `fail::cfg` in the same process releases it,
+/// and the sb under test is another process. It blocks the calling
+/// thread (the branch question's, whose `ask` blocks on the terminal
+/// anyway).
+///
+/// # Panics
+///
+/// When `held` can't be written, or no release comes within 60 s: the
+/// test's run then fails naming the directory, rather than waits.
+pub fn hold_before_the_question() {
+    let Some(dir) = std::env::var_os(QUESTION_HOLD_VAR).map(PathBuf::from) else {
+        return;
+    };
+    let held = dir.join("held");
+    std::fs::write(&held, "").unwrap_or_else(|err| panic!("{}: {err}", held.display()));
+    let release = dir.join("release");
+    let deadline = std::time::Instant::now() + QUESTION_HOLD_BOUND;
+    while !release.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the question's hold: no {} within {QUESTION_HOLD_BOUND:?}",
+            release.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// The codename the stand-in `lsb_release` reports unless
 /// [`Host::codename`] names another: a DEB822 release.
 pub const CODENAME: &str = "noble";

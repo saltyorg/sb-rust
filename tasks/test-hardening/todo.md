@@ -95,7 +95,7 @@ invented; no test reads the host's data.
       release-build run.
 - [ ] 4.9: the journal matrix scripts wait for state and stop the right
       process.
-- [ ] 3.10b: hangup's doubled hangup and update's early Ctrl-C decide
+- [x] 3.10b: hangup's doubled hangup and update's early Ctrl-C decide
       their race, through seams in sb's test build (the maintainer,
       2026-11-27).
 - [ ] 4.10: the `containers` job rehearsal, opt-in, before each release

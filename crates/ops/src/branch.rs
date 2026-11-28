@@ -105,6 +105,9 @@ pub async fn resolve(
                 "{}: Do you want to reset to the '{wanted}' branch?",
                 repo.name()
             );
+            // A test build's hold before the question (`testing`).
+            #[cfg(feature = "testing")]
+            crate::testing::hold_before_the_question();
             let answer = if ask(&shown.join("\n"), &question)? {
                 Answer::Reset
             } else {

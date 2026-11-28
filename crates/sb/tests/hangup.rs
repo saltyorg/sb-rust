@@ -20,6 +20,7 @@ use std::time::Duration;
 use processes::{KillOnDrop, StandIn, gone, wait_for};
 use rustix::process::{Pid, Signal, kill_process};
 use sb_cli_core::testing::ChildOutput;
+use sb_cli_core::testing::signals::REPEAT_WINDOW_VAR;
 use sb_docker::testing::controller::FakeController;
 
 const UNIT: &str = "saltbox_managed_docker_controller.service";
@@ -225,9 +226,21 @@ fn a_real_hangup_logs_the_ending_and_leaves_no_child() {
 /// note's probe). The copy falls in the repeat window (decision 9), so it
 /// doesn't force the exit: the stand-in gets its SIGTERM and the grace
 /// to finish (it takes 300 ms and then marks that it did, which a forced
-/// exit's SIGKILL would stop), and the run log's ending is written. The
-/// doubling decides the outcome in only part of the runs, so the test
-/// hangs up several sessions.
+/// exit's SIGKILL would stop), and the run log's ending is written.
+///
+/// Read as two, not as one: so close, the two can reach sb before its
+/// signals thread reads the first, which it then reads once, and the copy
+/// this test is for never happens. bash runs its `EXIT` trap after it
+/// re-sends the hangup to its jobs and before it dies (bash 5's
+/// `termsig_handler`: `hangup_all_jobs`, then `run_exit_trap`;
+/// UNVERIFIED as documentation, bash(1) says only that the trap runs on
+/// exit; the run log's record of the copy below checks it), so the trap
+/// waits, bounded, for the run log's record that sb read the first: the
+/// kernel's hangup comes after it. The stand-in's grace lasts until sb
+/// has read the copy (bounded under exec's 5 s grace), so sb is still
+/// there to read it. The test build's repeat window is widened to 30 s
+/// (`REPEAT_WINDOW_VAR`), so the host's load can't push the copy out of
+/// it; the 250 ms window itself is cli-core's unit test.
 #[test]
 fn a_doubled_hangup_from_bash_still_takes_the_grace() {
     if !root_gate::requested() {
@@ -235,59 +248,83 @@ fn a_doubled_hangup_from_bash_still_takes_the_grace() {
     }
     assert_sighup_not_ignored();
     let program = common::sb().get_program().to_string_lossy().into_owned();
-    for run in 1..=5 {
-        let world = World::with_stand_in(
-            "trap 'sleep 0.3; : > \"$here/done\"; exit 0' TERM\n\
-             i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done",
-        );
-        let fake = FakeController::start().expect("fake");
-        let mut cmd = Command::new("script");
-        world.env(&mut cmd, fake.url());
-        // bash's history goes to the world, not root's home.
-        cmd.args(["-qec", "bash --norc -i", "/dev/null"])
-            .env("SHELL", "/bin/bash")
-            .env("HISTFILE", world.file("history"))
-            .env("TERM", "xterm-256color")
-            .stdin(Stdio::piped());
-        // script's stdout is the terminal's transcript: bash's and sb's.
-        let output = ChildOutput::new(world.dir.path(), "script");
-        output.attach(&mut cmd);
-        let mut script = KillOnDrop(cmd.spawn().expect("run script"), None);
-        let line = format!(
-            "sh -c 'echo $$ > \"$1\"; exec \"$0\" docker start' '{program}' '{}'\n",
-            world.file("sb.pid").display()
-        );
-        let mut input = script.0.stdin.take().expect("script's input");
-        std::io::Write::write_all(&mut input, line.as_bytes()).expect("type the command");
-        let sb_pid: i32 = wait_for(|| {
-            std::fs::read_to_string(world.file("sb.pid"))
-                .ok()
-                .and_then(|text| text.trim().parse().ok())
-        })
-        .unwrap_or_else(|| panic!("run {run}: sb's pid\n{output}"));
-        let stand_in = world.stand_in();
-        // The master closes with `script`: bash is hung up.
-        script.0.kill().expect("kill script");
-        let _ = script.0.wait();
-        drop(input);
-        assert!(
-            wait_for(|| gone(sb_pid).then_some(())).is_some(),
-            "run {run}: sb still running\n{output}"
-        );
-        let log = world.log();
-        assert!(
-            log.contains("run finished") && log.contains("outcome=\"interrupted (exit 129)\""),
-            "run {run}: no ending in the run log\n{log}\n{output}"
-        );
-        assert!(
-            world.file("done").exists(),
-            "run {run}: the stand-in didn't get its grace\n{output}"
-        );
-        assert!(
-            gone(stand_in.0),
-            "run {run}: the stand-in was left running\n{output}"
-        );
-    }
+    // cli-core's records: the first signal read (SIGHUP's 1), and its
+    // copy.
+    let first_read = "the first signal; the run is cancelled signal=1";
+    let copy_read = "a copy of the first signal; not a second one signal=1";
+    // The stand-in, on sb's SIGTERM, waits up to 4 s for the copy's
+    // record, then marks that it finished (a forced exit's SIGKILL would
+    // stop it first).
+    let world = World::with_stand_in(&format!(
+        "trap 'end=$(($(date +%s) + 4)); until grep -q \"{copy_read}\" \"$here/logs/sb.log\"; do \
+         [ $(date +%s) -ge $end ] && break; sleep 0.01; done; : > \"$here/done\"; exit 0' TERM\n\
+         i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"
+    ));
+    let fake = FakeController::start().expect("fake");
+    let mut cmd = Command::new("script");
+    world.env(&mut cmd, fake.url());
+    // bash's history goes to the world, not root's home.
+    cmd.args(["-qec", "bash --norc -i", "/dev/null"])
+        .env("SHELL", "/bin/bash")
+        .env("HISTFILE", world.file("history"))
+        .env("TERM", "xterm-256color")
+        .env(REPEAT_WINDOW_VAR, "30000")
+        .stdin(Stdio::piped());
+    // script's stdout is the terminal's transcript: bash's and sb's.
+    let output = ChildOutput::new(world.dir.path(), "script");
+    output.attach(&mut cmd);
+    let mut script = KillOnDrop(cmd.spawn().expect("run script"), None);
+    let log_path = world.file("logs").join("sb.log");
+    // bash's EXIT trap waits up to 10 s, the test's own wait for sb to
+    // end, for sb's read of the first hangup, then marks whether it saw
+    // it.
+    let trap = format!(
+        "trap 'end=$(($(date +%s) + 10)); until grep -q \"{first_read}\" \"{log}\"; do \
+         [ $(date +%s) -ge $end ] && break; sleep 0.01; done; \
+         grep -q \"{first_read}\" \"{log}\" && : > \"{seen}\"' EXIT\n",
+        log = log_path.display(),
+        seen = world.file("trap-saw-the-first").display()
+    );
+    let line = format!(
+        "sh -c 'echo $$ > \"$1\"; exec \"$0\" docker start' '{program}' '{}'\n",
+        world.file("sb.pid").display()
+    );
+    let mut input = script.0.stdin.take().expect("script's input");
+    std::io::Write::write_all(&mut input, trap.as_bytes()).expect("type the trap");
+    std::io::Write::write_all(&mut input, line.as_bytes()).expect("type the command");
+    let sb_pid: i32 = wait_for(|| {
+        std::fs::read_to_string(world.file("sb.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+    })
+    .unwrap_or_else(|| panic!("sb's pid\n{output}"));
+    let stand_in = world.stand_in();
+    // The master closes with `script`: bash is hung up.
+    script.0.kill().expect("kill script");
+    let _ = script.0.wait();
+    drop(input);
+    assert!(
+        wait_for(|| gone(sb_pid).then_some(())).is_some(),
+        "sb still running\n{output}"
+    );
+    let log = world.log();
+    assert!(
+        world.file("trap-saw-the-first").exists(),
+        "bash's EXIT trap didn't see sb read the first hangup\n{log}\n{output}"
+    );
+    assert!(
+        log.contains(copy_read),
+        "the kernel's hangup wasn't read as a copy of bash's\n{log}\n{output}"
+    );
+    assert!(
+        log.contains("run finished") && log.contains("outcome=\"interrupted (exit 129)\""),
+        "no ending in the run log\n{log}\n{output}"
+    );
+    assert!(
+        world.file("done").exists(),
+        "the stand-in didn't get its grace\n{output}"
+    );
+    assert!(gone(stand_in.0), "the stand-in was left running\n{output}");
 }
 
 /// A session scope stopped (a reboot during an SSH session, `loginctl

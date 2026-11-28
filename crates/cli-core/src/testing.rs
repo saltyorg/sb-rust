@@ -692,8 +692,60 @@ mod tests {
 /// closed waits out its settle. Why not the `fail` crate's pause
 /// points: the gate opens from inside `Shutdown::hold` with its pending
 /// flag, which `fail`'s callbacks can't take, and it is a new dependency.
+///
+/// Also the test build's repeat window ([`signals::REPEAT_WINDOW_VAR`]),
+/// read from the environment, for a test of the sb binary.
 pub mod signals {
     use std::sync::{Condvar, Mutex, PoisonError};
+    use std::time::Duration;
+
+    /// The variable naming, in whole milliseconds, the repeat window a
+    /// test build of sb uses in place of the spec's 250 ms (cli-core spec,
+    /// decision 9): an end-to-end test that sends a copy of the first
+    /// SIGTERM or SIGHUP after sb has read the first (hangup.rs) widens
+    /// it, so the host's load can't push the copy out of it.
+    pub const REPEAT_WINDOW_VAR: &str = "SB_TEST_REPEAT_WINDOW_MS";
+
+    /// [`REPEAT_WINDOW_VAR`]'s window, when it is set.
+    ///
+    /// # Panics
+    ///
+    /// When it is set to anything but whole milliseconds: a test's
+    /// mistake, said at the start rather than run with the spec's window.
+    pub(crate) fn repeat_window() -> Option<Duration> {
+        window_from(std::env::var_os(REPEAT_WINDOW_VAR).as_deref())
+    }
+
+    fn window_from(value: Option<&std::ffi::OsStr>) -> Option<Duration> {
+        let value = value?;
+        match value.to_str().map(str::parse) {
+            Some(Ok(ms)) => Some(Duration::from_millis(ms)),
+            _ => panic!(
+                "{REPEAT_WINDOW_VAR}={}: not whole milliseconds",
+                value.display()
+            ),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_repeat_window_is_the_variables_milliseconds() {
+            assert_eq!(window_from(None), None);
+            assert_eq!(
+                window_from(Some("30000".as_ref())),
+                Some(Duration::from_secs(30))
+            );
+        }
+
+        #[test]
+        #[should_panic(expected = "SB_TEST_REPEAT_WINDOW_MS=30s: not whole milliseconds")]
+        fn a_repeat_window_that_isnt_milliseconds_panics() {
+            let _ = window_from(Some("30s".as_ref()));
+        }
+    }
 
     #[derive(Debug)]
     struct State {

@@ -214,12 +214,25 @@ const REPEAT_WINDOW: Duration = Duration::from_millis(250);
 /// SIGTERM or SIGHUP inside [`REPEAT_WINDOW`] of a first SIGTERM or SIGHUP,
 /// whichever came first (SIGHUP is handled as SIGTERM is, decision 2; sb
 /// still ends by the first). SIGINT pairs with neither: two Ctrl-C's still
-/// force the exit (decision 9). The time is passed in, so tests drive it
+/// force the exit (decision 9). The time and the window ([`REPEAT_WINDOW`],
+/// or a test build's [`repeat_window`]) are passed in, so tests drive them
 /// (M-MOCKABLE-SYSCALLS).
-fn repeats(first: (i32, Instant), signal: i32, now: Instant) -> bool {
+fn repeats(first: (i32, Instant), signal: i32, now: Instant, window: Duration) -> bool {
     let (first, at) = first;
     let terminating = |signal| matches!(signal, SIGTERM | SIGHUP);
-    terminating(signal) && terminating(first) && now.saturating_duration_since(at) < REPEAT_WINDOW
+    terminating(signal) && terminating(first) && now.saturating_duration_since(at) < window
+}
+
+/// The repeat window the signals thread uses: [`REPEAT_WINDOW`], or in a
+/// test build (`testing`) the one a test names
+/// (`testing::signals::REPEAT_WINDOW_VAR`), so an end-to-end test of a
+/// copy holds under any load.
+fn repeat_window() -> Duration {
+    #[cfg(feature = "testing")]
+    if let Some(window) = crate::testing::signals::repeat_window() {
+        return window;
+    }
+    REPEAT_WINDOW
 }
 
 /// Whether `signal` was ignored when sb started (`nohup` ignores SIGHUP;
@@ -662,6 +675,7 @@ impl Shutdown {
             signals.add_signal(SIGHUP)?;
         }
         let shutdown = self.clone();
+        let window = repeat_window();
         // The run's span is the thread's for its life, so its records
         // carry the run id (`crate::spawn`).
         crate::spawn::thread(
@@ -674,7 +688,7 @@ impl Shutdown {
                 // With when it came, for the repeat window.
                 let mut first: Option<(i32, Instant)> = None;
                 for signal in signals.forever() {
-                    if first.is_some_and(|first| repeats(first, signal, Instant::now())) {
+                    if first.is_some_and(|first| repeats(first, signal, Instant::now(), window)) {
                         tracing::debug!(signal, "a copy of the first signal; not a second one");
                         continue;
                     }
@@ -683,7 +697,10 @@ impl Shutdown {
                     #[cfg(feature = "testing")]
                     crate::testing::signals::before_a_decision();
                     match shutdown.step(first.map(|(first, _)| first), signal) {
-                        Act::Cancel => first = Some((signal, Instant::now())),
+                        Act::Cancel => {
+                            tracing::debug!(signal, "the first signal; the run is cancelled");
+                            first = Some((signal, Instant::now()));
+                        }
                         Act::ForcedExit(first) => {
                             Arc::clone(&shutdown.hooks).run_then_end_by(first)
                         }
@@ -796,6 +813,7 @@ mod tests {
     #[test]
     fn a_repeat_within_the_window_is_not_a_second_signal() {
         use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+        let repeats = |first, signal, now| repeats(first, signal, now, REPEAT_WINDOW);
         let at = Instant::now();
         let inside = at + REPEAT_WINDOW / 2;
         let just_inside = at + REPEAT_WINDOW.saturating_sub(Duration::from_nanos(1));
@@ -825,6 +843,11 @@ mod tests {
         // A clock that went backwards (it can't, `Instant` is monotonic)
         // reads as inside.
         assert!(repeats((SIGTERM, inside), SIGTERM, at));
+        // The window given is the one used: a test build's wider one
+        // (`repeat_window`) keeps a copy past 250 ms.
+        let wide = Duration::from_secs(30);
+        assert!(super::repeats((SIGHUP, at), SIGHUP, past, wide));
+        assert!(!super::repeats((SIGHUP, at), SIGHUP, at + wide, wide));
         // A change detector (kept as one, the maintainer, 2026-11-26): the
         // spec's 250 ms window; the cases above use the constant, so only
         // this sees the number move.
