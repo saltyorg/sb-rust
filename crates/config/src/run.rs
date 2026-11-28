@@ -1447,10 +1447,15 @@ mod tests {
             assert!(screen.contains(line), "{line}\n{screen}");
         }
         // The fixture's values, each in its field.
+        // Cloudflare's and Docker Hub's checks run at the same time, so
+        // each request is found by its path, not by its place in the list.
         let seen = fake.seen();
-        assert_eq!(seen[0].target, "/client/v4/zones?name=example.com");
+        let zones = seen
+            .iter()
+            .find(|s| s.target == "/client/v4/zones?name=example.com")
+            .expect("cloudflare's zones request");
         assert_eq!(
-            seen[0].header("authorization"),
+            zones.header("authorization"),
             Some("Bearer not-a-real-token")
         );
         let login = seen
