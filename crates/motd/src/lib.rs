@@ -472,9 +472,9 @@ pub async fn report_from(
 }
 
 /// Where the sections that ask a daemon look: Docker's and Traefik's
-/// settings, with the run's proxy, and systemctl; and the banner's toilet,
+/// settings, with the run's proxy, and systemd's bus; and the banner's toilet,
 /// boxes and fonts. The tests point them at fakes and stand-ins. No
-/// `Default`: systemctl is always chosen, so no test lists the host's
+/// `Default`: the bus is always chosen, so no test lists the host's
 /// services by accident.
 #[derive(Debug)]
 pub struct Sources {
@@ -781,7 +781,7 @@ fn asked_urls<'a>(
 }
 
 /// What the sections' jobs share: the paint, the one container listing,
-/// systemctl with motd.yml's `systemd` part, motd.yml's apps and the
+/// systemd with motd.yml's `systemd` part, motd.yml's apps and the
 /// providers' client, deadline and credentials, and the run's token,
 /// which the runner cancels at the cap.
 struct Context {
@@ -895,6 +895,8 @@ mod tests {
     use super::*;
     use anstyle::RgbColor;
     use sb_cli_core::theme::{Palette, Profile, Role};
+    use sb_host::bus::Bus;
+    use sb_host::bus::testing::{FakeBus, Unit, World};
 
     #[test]
     fn nothing_selected_is_sb_gos_error() {
@@ -1065,19 +1067,14 @@ mod tests {
             docker_host: Some(format!("unix://{}", dir.path().join("none.sock").display())),
             ..docker::Settings::default()
         };
-        // systemctl a stand-in: the host's services are never listed.
-        let systemctl = dir.path().join("systemctl");
-        packages::tests::stand_in(
-            &systemctl,
-            r#"case "$1" in
-  list-units) echo '[{"unit":"docker.service","load":"loaded","active":"active","sub":"running","description":"x"}]' ;;
-  show) ;;
-  *) echo '[]' ;;
-esac"#,
-        );
+        // systemd on a fake bus: the host's services are never listed.
+        let bus = FakeBus::start(World {
+            units: vec![Unit::new("docker.service", "active", "running")],
+            ..World::default()
+        });
         let sources = Sources {
             docker: settings,
-            systemd: Systemd::new().with_program(systemctl),
+            systemd: Systemd::new().with_bus(bus.bus()),
             banner: banner::Tools::system(),
         };
         let text = report_with(
@@ -1341,11 +1338,11 @@ esac"#,
     }
 
     /// Sources for a report of Kernel alone: no daemon is asked, and
-    /// systemctl is a path that isn't there.
+    /// the bus is a socket that isn't there.
     fn kernel_only() -> Sources {
         Sources {
             docker: docker::Settings::default(),
-            systemd: Systemd::new().with_program("/nonexistent/systemctl"),
+            systemd: Systemd::new().with_bus(Bus::at("unix:path=/nonexistent/bus")),
             banner: banner::Tools::system(),
         }
     }
@@ -1475,17 +1472,13 @@ esac"#,
     /// (decision 3).
     #[tokio::test]
     async fn services_take_motd_ymls_additions() {
-        let _spawns = packages::tests::SPAWNS.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let systemctl = dir.path().join("systemctl");
-        packages::tests::stand_in(
-            &systemctl,
-            r#"case "$1" in
-  list-units) echo '[{"unit":"docker.service","load":"loaded","active":"failed","sub":"failed","description":"x"},{"unit":"rclone_vfs.service","load":"loaded","active":"inactive","sub":"dead","description":"x"}]' ;;
-  show) ;;
-  *) echo '[]' ;;
-esac"#,
-        );
+        let bus = FakeBus::start(World {
+            units: vec![
+                Unit::new("docker.service", "failed", "failed"),
+                Unit::new("rclone_vfs.service", "inactive", "dead"),
+            ],
+            ..World::default()
+        });
         let theme = Theme::plain();
         let colours = Colours {
             theme: &theme,
@@ -1501,7 +1494,7 @@ esac"#,
         };
         let sources = || Sources {
             docker: docker::Settings::default(),
-            systemd: Systemd::new().with_program(&systemctl),
+            systemd: Systemd::new().with_bus(bus.bus()),
             banner: banner::Tools::system(),
         };
         let loaded = config::Loaded {
@@ -1538,20 +1531,21 @@ esac"#,
     }
 
     /// The banner is drawn while the sections are collected (decision 25):
-    /// a toilet and a systemctl that each take 2 s end together in well
+    /// a toilet and a unit listing that each take 2 s end together in well
     /// under 4 s, the banner first.
     #[tokio::test]
     async fn the_banner_is_drawn_while_the_sections_are_collected() {
         let _spawns = packages::tests::SPAWNS.lock().await;
         let dir = tempfile::tempdir().unwrap();
-        let systemctl = dir.path().join("systemctl");
-        packages::tests::stand_in(
-            &systemctl,
-            r#"case "$1" in
-  list-units) sleep 2; echo '[{"unit":"docker.service","load":"loaded","active":"failed","sub":"failed","description":"x"}]' ;;
-  *) echo '[]' ;;
-esac"#,
-        );
+        let bus = FakeBus::start(World {
+            units: vec![Unit::new("docker.service", "failed", "failed")],
+            slow: [(
+                "ListUnitsByPatterns".to_string(),
+                std::time::Duration::from_secs(2),
+            )]
+            .into(),
+            ..World::default()
+        });
         let toilet = dir.path().join("toilet");
         packages::tests::stand_in(&toilet, "sleep 2; echo BANNER");
         let theme = Theme::plain();
@@ -1571,7 +1565,7 @@ esac"#,
         };
         let sources = Sources {
             docker: docker::Settings::default(),
-            systemd: Systemd::new().with_program(&systemctl),
+            systemd: Systemd::new().with_bus(bus.bus()),
             banner: banner::Tools {
                 toilet,
                 ..banner::Tools::system()
@@ -1597,8 +1591,7 @@ esac"#,
         let _spawns = packages::tests::SPAWNS.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let mark = dir.path().join("toilet-started");
-        let systemctl = dir.path().join("systemctl");
-        packages::tests::stand_in(&systemctl, "echo '[]'");
+        let bus = FakeBus::start(World::default());
         let toilet = dir.path().join("toilet");
         packages::tests::stand_in(&toilet, &format!("touch '{}'; echo BANNER", mark.display()));
         let theme = Theme::plain();
@@ -1618,7 +1611,7 @@ esac"#,
         };
         let sources = Sources {
             docker: docker::Settings::default(),
-            systemd: Systemd::new().with_program(&systemctl),
+            systemd: Systemd::new().with_bus(bus.bus()),
             banner: banner::Tools {
                 toilet,
                 ..banner::Tools::system()

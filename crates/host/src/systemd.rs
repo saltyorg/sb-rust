@@ -1,29 +1,33 @@
 //! The systemd service list (host spec, "systemd services"; sb-go's
 //! host/systemd.go), with sb-go's duration texts for motd.
 //!
-//! [`services`] reads systemctl's JSON tables, not sb-go's human-readable
-//! columns (host spec, assumption 4): `list-units` and `list-unit-files`
-//! at once, then one `show` over the matched units for their two
-//! timestamps and, beside it, `list-timers` when a matched service has a
-//! timer. Each is a capture with a 10 s timeout taking the caller's
-//! token, so the call takes at most two timeouts.
+//! [`Systemd::services`] asks systemd's manager over the system bus
+//! (ADR-032; host spec, assumption 4, amended 2026-11-28), through
+//! `zbus_systemd`'s generated `systemd1` proxies
+//! (<https://docs.rs/zbus_systemd/0.26201.0/zbus_systemd/systemd1/index.html>),
+//! the calls `systemctl` itself makes: `ListUnitsByPatterns` and
+//! `ListUnitFilesByPatterns` at once, then the matched units' two
+//! timestamps and their timers' next runs as properties, also at once.
+//! Each round is limited to 10 s and takes the caller's token, so the
+//! call takes at most two limits.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 use std::time::Duration;
 
-use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
+use futures_util::future::join_all;
 use jiff::{SignedDuration, Timestamp};
-use sb_exec::Cmd;
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use tokio_util::sync::CancellationToken;
+use zbus::OwnedObjectPath;
+use zbus::proxy::CacheProperties;
+use zbus_systemd::systemd1::{ManagerProxy, TimerProxy, UnitProxy};
+
+use crate::bus::{Bus, round};
 
 /// sb-go's prefix of the units Saltbox manages.
 const MANAGED_PREFIX: &str = "saltbox_managed_";
 
-/// Each systemctl call's limit (host spec, difference 7).
+/// Each round's limit (host spec, difference 7: once each systemctl
+/// call's).
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Which services to list: sb-go's `ServiceFilter`, on the name without
@@ -44,10 +48,10 @@ impl Filter {
         }
     }
 
-    /// The systemctl pattern for this filter's units of `suffix`
-    /// (`.service`, `.timer`): `<prefix>*<suffix>` or `<name><suffix>`.
-    /// systemctl matches a unit pattern with fnmatch(3) ("Parameter
-    /// Syntax",
+    /// The unit pattern for this filter's units of `suffix` (`.service`,
+    /// `.timer`): `<prefix>*<suffix>` or `<name><suffix>`, as systemctl
+    /// passes it to `ListUnitsByPatterns`. systemd matches a unit pattern
+    /// with fnmatch(3) ("Parameter Syntax",
     /// <https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#Parameter%20Syntax>),
     /// and systemd passes `FNM_NOESCAPE`, which the page doesn't say
     /// (v249's `list_units_filtered` in src/core/dbus-manager.c and
@@ -114,7 +118,7 @@ pub struct Service {
     /// The sub state (`running`, `dead`, `exited`, `auto-restart`, ...).
     pub sub: String,
     /// The unit file's state (`enabled`, `disabled`, `static`, ...), when
-    /// `list-unit-files` lists one.
+    /// the unit-file listing has one.
     pub unit_file_state: Option<String>,
     /// When the unit last entered its active state, when known.
     pub active_enter: Option<Timestamp>,
@@ -159,8 +163,9 @@ pub enum Timed {
     /// changed state (tui spec).
     All,
     /// The active ones: motd shows a time for those alone
-    /// ([`Service::runtime`]), and `show` costs systemd about 1.25 ms
-    /// for each unit more (performance research, round 5).
+    /// ([`Service::runtime`]), and each unit's times cost systemd more
+    /// work (about 1.25 ms each through `show`, performance research,
+    /// round 5).
     Active,
 }
 
@@ -172,10 +177,10 @@ pub struct ServicesError {
     cause: String,
 }
 
-/// systemctl, as the service list runs it.
+/// systemd over the system bus, as the service list asks it.
 #[derive(Debug, Clone)]
 pub struct Systemd {
-    program: PathBuf,
+    bus: Bus,
     timeout: Duration,
 }
 
@@ -186,24 +191,24 @@ impl Default for Systemd {
 }
 
 impl Systemd {
-    /// `systemctl` from `PATH`, each call limited to 10 s.
+    /// The system bus, each round limited to 10 s.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            program: PathBuf::from("systemctl"),
+            bus: Bus::system(),
             timeout: TIMEOUT,
         }
     }
 
-    /// Run `program` as systemctl instead (tests).
+    /// Ask the bus `bus` instead (tests: sb-host's `bus::testing`).
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
-    pub fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
-        self.program = program.into();
+    pub fn with_bus(mut self, bus: Bus) -> Self {
+        self.bus = bus;
         self
     }
 
-    /// Each call's limit instead (tests).
+    /// Each round's limit instead (tests).
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_timeout(mut self, limit: Duration) -> Self {
@@ -229,40 +234,42 @@ impl Systemd {
     /// The services `filters` match, sorted by name, without duplicates,
     /// with both timestamps for the ones `timed` selects.
     ///
-    /// - Loaded units come from `list-units`, `not-found` ones dropped;
-    ///   unit files systemd hasn't loaded (a disabled leftover) from
-    ///   `list-unit-files`, as `inactive`/`dead`.
-    /// - A timer is `<name>.timer` from the same `list-units` call; its
-    ///   next run comes from `list-timers` (the entry activating the
-    ///   service, as sb-go's), asked only when a matched service has a
-    ///   timer: `list-timers --all` reads every timer on the host, the
-    ///   dearest of the calls in PID 1 (about 6 ms on systemd 249 with 14
-    ///   timers; performance research, round 5).
-    /// - Both timestamps come from one `show` over the matched units
-    ///   `timed` selects.
+    /// - Loaded units come from `ListUnitsByPatterns`, `not-found` ones
+    ///   dropped; unit files systemd hasn't loaded (a disabled leftover)
+    ///   from `ListUnitFilesByPatterns`, as `inactive`/`dead`. These are
+    ///   the calls of `systemctl list-units --all` and `list-unit-files`
+    ///   (systemd's src/systemctl/systemctl-list-units.c), with no state
+    ///   filter (`[]`).
+    /// - A timer is `<name>.timer` from the same listing; its next run is
+    ///   `list-timers`' (`calc_next_elapse`), for each unit its
+    ///   `Triggers` names, as `list-timers`' `activates`.
+    /// - Both timestamps are the `Unit` properties of the matched units
+    ///   `timed` selects, read on the paths the listing gave; a unit only
+    ///   on disk has none (systemctl's `show` gave `n/a`).
     ///
     /// Both listings are scoped by the filters' patterns ([`Filter`]'s
     /// `<prefix>*` and exact names, as `.service` and `.timer` units), as
     /// sb-go lists each filter's pattern and never every unit: an
-    /// unscoped `list-unit-files` reads every unit file on the host,
-    /// about a second on a server with a few hundred. The match then runs
-    /// again on what came back. No filter lists nothing.
+    /// unscoped unit-file listing reads every unit file on the host, about
+    /// a second on a server with a few hundred. The match then runs again
+    /// on what came back. No filter lists nothing.
     ///
-    /// The two listings run at once (tokio's `join!`,
-    /// <https://docs.rs/tokio/1.54.1/tokio/macro.join.html>), then `show`
-    /// and `list-timers`, also at once: at most two timeouts. systemd
-    /// answers its calls one after another, so `list-timers` beside
-    /// `show` costs no more wait than beside the listings. Cancelling
-    /// `token` ends every call.
+    /// The round of listings, the connection included, and then the
+    /// round of properties each run their calls at once on one connection
+    /// (`tokio::join!` and futures' `join_all`,
+    /// <https://docs.rs/tokio/1.54.1/tokio/macro.join.html>,
+    /// <https://docs.rs/futures-util/0.3.34/futures_util/future/fn.join_all.html>),
+    /// each round within the limit: at most two limits. Cancelling
+    /// `token` ends either.
     ///
     /// # Errors
     ///
-    /// [`ServicesError`] when `list-units` or `list-unit-files` fails, is
-    /// interrupted or answers with something that isn't its table. A
-    /// failed `list-timers` or `show` leaves its fields empty instead, as
-    /// sb-go ignores those errors; the run log gets why. So does a cancel
-    /// that comes after both listings have answered: the list returns
-    /// without next runs or times, and a caller that cancelled drops it.
+    /// [`ServicesError`] when the bus can't be reached, or a listing fails,
+    /// is interrupted or isn't answered in time. A property that can't be
+    /// read leaves its field empty instead, as sb-go ignores `show`'s and
+    /// `list-timers`' errors; the run log gets why. So does a cancel that
+    /// comes after both listings have answered: the list returns without
+    /// next runs or times, and a caller that cancelled drops it.
     pub async fn services_timed(
         &self,
         filters: &[Filter],
@@ -273,116 +280,132 @@ impl Systemd {
         if filters.is_empty() {
             return Ok(Vec::new());
         }
-        // `--` first: a configured name starting with `-` is a pattern,
-        // not an option.
-        let mut units = self
-            .cmd()
-            .arg("list-units")
-            .arg("--type=service,timer")
-            .arg("--all")
-            .arg("--output=json")
-            .arg("--");
-        let mut files = self
-            .cmd()
-            .arg("list-unit-files")
-            .arg("--type=service")
-            .arg("--output=json")
-            .arg("--");
-        for filter in filters {
-            units = units
-                .shown_value(filter.pattern(".service"))
-                .shown_value(filter.pattern(".timer"));
-            files = files.shown_value(filter.pattern(".service"));
-        }
-        let units = self.table::<UnitRow>(units, token);
-        let files = self.table::<UnitFileRow>(files, token);
-        let (units, files) = tokio::join!(units, files);
-        let units = units.map_err(|cause| ServicesError { cause })?;
-        let files = files.map_err(|cause| ServicesError { cause })?;
+        let (connection, units, files) = self
+            .list(filters, token)
+            .await
+            .map_err(|cause| ServicesError { cause })?;
         let mut found = matched(filters, &units, &files);
-        let asks = |service: &Service| timed == Timed::All || service.active == "active";
-        let (read, timers) = {
-            let asked: Vec<&String> = found
-                .iter()
-                .filter(|(_, service)| asks(service))
-                .map(|(name, _)| name)
-                .collect();
-            let wants_timers = found.values().any(|service| service.timer.is_some());
-            let shown = async {
-                if asked.is_empty() {
-                    None
-                } else {
-                    Some(self.times(asked.into_iter(), token).await)
-                }
-            };
-            let timers = async {
-                if wants_timers {
-                    let cmd = self
-                        .cmd()
-                        .arg("list-timers")
-                        .arg("--all")
-                        .arg("--output=json");
-                    Some(self.table::<TimerRow>(cmd, token).await)
-                } else {
-                    None
-                }
-            };
-            tokio::join!(shown, timers)
-        };
-        match timers {
-            Some(Ok(timers)) => set_next_runs(&mut found, &timers),
-            Some(Err(cause)) => tracing::info!(cause, "systemd timers not read"),
-            None => {}
-        }
-        match read {
-            Some(Ok(read)) => {
+        let paths: HashMap<&str, &OwnedObjectPath> = units
+            .iter()
+            .filter(|row| row.load != "not-found")
+            .map(|row| (row.unit.as_str(), &row.path))
+            .collect();
+        let path = |unit: String| paths.get(unit.as_str()).copied();
+        let asked: Vec<(&str, &OwnedObjectPath)> = found
+            .values()
+            .filter(|service| timed == Timed::All || service.active == "active")
+            .filter_map(|service| {
+                Some((
+                    service.name.as_str(),
+                    path(format!("{}.service", service.name))?,
+                ))
+            })
+            .collect();
+        let timers: Vec<&OwnedObjectPath> = found
+            .values()
+            .filter(|service| service.timer.is_some())
+            .filter_map(|service| path(format!("{}.timer", service.name)))
+            .collect();
+        match self.read(&connection, &asked, &timers, token).await {
+            Ok((stamps, next_runs)) => {
                 for (name, service) in &mut found {
-                    if !asks(service) {
-                        continue;
-                    }
-                    if let Some(&(active_enter, state_change)) = read.get(name.as_str()) {
+                    if let Some(&(active_enter, state_change)) = stamps.get(name) {
                         service.active_enter = active_enter;
                         service.state_change = state_change;
                     }
+                    if let Some(timer) = service.timer.as_mut() {
+                        timer.next = next_runs.get(name).copied();
+                    }
                 }
             }
-            Some(Err(cause)) => tracing::info!(cause, "systemd service times not read"),
-            None => {}
+            Err(cause) => tracing::info!(cause, "systemd service times and next runs not read"),
         }
         tracing::info!(count = found.len(), "systemd services listed");
         Ok(found.into_values().collect())
     }
-
-    fn cmd(&self) -> Cmd {
-        Cmd::new(self.program.as_os_str()).timeout(self.timeout)
-    }
-
-    /// `cmd`'s JSON table.
-    async fn table<T: DeserializeOwned>(
+    /// The first round: the connection, then both listings at once, the
+    /// unit rows and the unit-file rows (a file's name the last part of
+    /// its path).
+    async fn list(
         &self,
-        cmd: Cmd,
+        filters: &[Filter],
         token: &CancellationToken,
-    ) -> Result<Vec<T>, String> {
-        let stdout = run(&cmd, token).await?;
-        serde_json::from_str(&stdout).map_err(|err| format!("read systemctl's table: {err}"))
-    }
-
-    /// Each matched unit's active-enter and state-change times, by name
-    /// without `.service`.
-    async fn times(
-        &self,
-        names: impl Iterator<Item = &String>,
-        token: &CancellationToken,
-    ) -> Result<HashMap<String, Times>, String> {
-        let mut cmd = self
-            .cmd()
-            .arg("show")
-            .arg("--timestamp=utc")
-            .arg("--property=Id,ActiveEnterTimestamp,StateChangeTimestamp");
-        for name in names {
-            cmd = cmd.shown_value(format!("{name}.service"));
+    ) -> Result<(zbus::Connection, Vec<UnitRow>, Vec<UnitFileRow>), String> {
+        let mut unit_patterns = Vec::with_capacity(filters.len() * 2);
+        let mut file_patterns = Vec::with_capacity(filters.len());
+        for filter in filters {
+            unit_patterns.push(filter.pattern(".service"));
+            unit_patterns.push(filter.pattern(".timer"));
+            file_patterns.push(filter.pattern(".service"));
         }
-        Ok(parse_show(&run(&cmd, token).await?))
+        let (connection, units, files) = round(self.timeout, token, async {
+            let connection = self.bus.connect().await?;
+            let manager = ManagerProxy::builder(&connection)
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await
+                .map_err(|err| format!("systemd's manager: {err}"))?;
+            let (units, files) = tokio::join!(
+                manager.list_units_by_patterns(Vec::new(), unit_patterns),
+                manager.list_unit_files_by_patterns(Vec::new(), file_patterns),
+            );
+            let units = units.map_err(|err| format!("ListUnitsByPatterns: {err}"))?;
+            let files = files.map_err(|err| format!("ListUnitFilesByPatterns: {err}"))?;
+            Ok((connection, units, files))
+        })
+        .await?;
+        let units = units
+            .into_iter()
+            .map(|row| UnitRow {
+                unit: row.0,
+                load: row.2,
+                active: row.3,
+                sub: row.4,
+                path: row.6,
+            })
+            .collect();
+        let files = files
+            .into_iter()
+            .map(|(path, state)| UnitFileRow {
+                unit_file: path.rsplit('/').next().unwrap_or_default().to_string(),
+                state,
+            })
+            .collect();
+        Ok((connection, units, files))
+    }
+
+    /// The second round, all at once: the `asked` units' times by service
+    /// name, and the `timers`' next runs by the service each triggers.
+    async fn read(
+        &self,
+        connection: &zbus::Connection,
+        asked: &[(&str, &OwnedObjectPath)],
+        timers: &[&OwnedObjectPath],
+        token: &CancellationToken,
+    ) -> Result<(HashMap<String, Times>, HashMap<String, Timestamp>), String> {
+        let (stamps, nexts, monotonic) = round(self.timeout, token, async {
+            let stamps = join_all(
+                asked
+                    .iter()
+                    .map(|(name, path)| unit_times(connection, name, path)),
+            );
+            let nexts = join_all(timers.iter().map(|path| next_run(connection, path)));
+            let (stamps, nexts) = tokio::join!(stamps, nexts);
+            Ok((stamps, nexts, monotonic_now()))
+        })
+        .await?;
+        let now = (micros(Timestamp::now()), monotonic);
+        let next_runs = nexts
+            .into_iter()
+            .flatten()
+            .flat_map(|(triggers, next)| {
+                let at = from_micros(calc_next_elapse(now, next));
+                triggers
+                    .into_iter()
+                    .filter_map(move |unit| Some((unit.strip_suffix(".service")?.to_string(), at?)))
+            })
+            .collect();
+        Ok((stamps.into_iter().flatten().collect(), next_runs))
     }
 }
 
@@ -398,45 +421,131 @@ pub async fn services(
     Systemd::new().services(filters, token).await
 }
 
-/// `cmd`'s stdout when it exits 0, else why not.
-async fn run(cmd: &Cmd, token: &CancellationToken) -> Result<String, String> {
-    let ran = cmd
-        .capture(token)
-        .await
-        .map_err(|err| format!("{err}: {}", err.cause()))?;
-    ran.check()
-        .map(|ran| ran.stdout)
-        .map_err(|failed| crate::child_failure(&failed))
-}
-
-/// One row of `systemctl list-units --output=json`.
-#[derive(Debug, Deserialize)]
+/// One row of `ListUnitsByPatterns`, the parts the list reads.
+#[derive(Debug)]
 struct UnitRow {
     unit: String,
     load: String,
     active: String,
     sub: String,
+    path: OwnedObjectPath,
 }
 
-/// One row of `systemctl list-unit-files --output=json`: the "UNIT FILE"
-/// header becomes `unit_file` (`string_to_json_field_name()` in systemd's
-/// src/shared/format-table.c), seen on 249, 255 and 259 (the fixtures).
-#[derive(Debug, Deserialize)]
+/// One row of `ListUnitFilesByPatterns`: the unit file's name (the last
+/// part of its path) and state.
+#[derive(Debug)]
 struct UnitFileRow {
     unit_file: String,
     state: String,
 }
 
-/// One row of `systemctl list-timers --output=json`: `next` in
-/// microseconds since the epoch, 0 or null when nothing is scheduled.
-#[derive(Debug, Deserialize)]
-struct TimerRow {
-    next: Option<u64>,
-    activates: Option<String>,
-}
-
 /// The active-enter and state-change times.
 type Times = (Option<Timestamp>, Option<Timestamp>);
+
+/// `name`'s two `Unit` timestamps on `path`, or none when either can't be
+/// read (logged).
+async fn unit_times(
+    connection: &zbus::Connection,
+    name: &str,
+    path: &OwnedObjectPath,
+) -> Option<(String, Times)> {
+    let read = async {
+        let unit = UnitProxy::builder(connection)
+            .path(path)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        let (active_enter, state_change) =
+            tokio::join!(unit.active_enter_timestamp(), unit.state_change_timestamp());
+        zbus::Result::Ok((from_micros(active_enter?), from_micros(state_change?)))
+    };
+    match read.await {
+        Ok(times) => Some((name.to_string(), times)),
+        Err(err) => {
+            tracing::info!(unit = name, error = %err, "systemd service times not read");
+            None
+        }
+    }
+}
+
+/// A timer's triggered units and its next elapse (realtime, monotonic),
+/// or none when they can't be read (logged).
+async fn next_run(
+    connection: &zbus::Connection,
+    path: &OwnedObjectPath,
+) -> Option<(Vec<String>, (u64, u64))> {
+    let read = async {
+        let unit = UnitProxy::builder(connection)
+            .path(path)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        let timer = TimerProxy::builder(connection)
+            .path(path)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        let (triggers, realtime, monotonic) = tokio::join!(
+            unit.triggers(),
+            timer.next_elapse_u_sec_realtime(),
+            timer.next_elapse_u_sec_monotonic(),
+        );
+        zbus::Result::Ok((triggers?, (realtime?, monotonic?)))
+    };
+    match read.await {
+        Ok(next) => Some(next),
+        Err(err) => {
+            tracing::info!(timer = path.as_str(), error = %err, "systemd timer not read");
+            None
+        }
+    }
+}
+
+/// `CLOCK_MONOTONIC` in microseconds: systemd's monotonic clock, which
+/// `NextElapseUSecMonotonic` is on (rustix's `clock_gettime`,
+/// <https://docs.rs/rustix/1.1.6/rustix/time/fn.clock_gettime.html>).
+fn monotonic_now() -> u64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    let secs = u64::try_from(now.tv_sec).unwrap_or(0);
+    let nanos = u64::try_from(now.tv_nsec).unwrap_or(0);
+    secs.saturating_mul(1_000_000).saturating_add(nanos / 1000)
+}
+
+/// `t` in microseconds since the epoch, 0 before it.
+fn micros(t: Timestamp) -> u64 {
+    u64::try_from(t.as_microsecond()).unwrap_or(0)
+}
+
+/// systemd's `timestamp_is_set`: neither 0 nor `USEC_INFINITY`.
+fn is_set(usec: u64) -> bool {
+    usec > 0 && usec != u64::MAX
+}
+
+/// systemctl's `calc_next_elapse` (src/systemctl/systemctl-list-units.c,
+/// the same at v249, v255 and v259:
+/// <https://github.com/systemd/systemd/blob/v255/src/systemctl/systemctl-list-units.c>):
+/// with `next`'s monotonic time set, `now`'s realtime moved by the
+/// distance between the two monotonic times, and the earlier of that and
+/// `next`'s realtime when that is set; else `next`'s realtime. `now` and
+/// `next` are (realtime, monotonic) microseconds; saturating where C's
+/// unsigned arithmetic would wrap.
+fn calc_next_elapse(now: (u64, u64), next: (u64, u64)) -> u64 {
+    let (now_realtime, now_monotonic) = now;
+    let (next_realtime, next_monotonic) = next;
+    if !is_set(next_monotonic) {
+        return next_realtime;
+    }
+    let converted = if next_monotonic > now_monotonic {
+        now_realtime.saturating_add(next_monotonic - now_monotonic)
+    } else {
+        now_realtime.saturating_sub(now_monotonic - next_monotonic)
+    };
+    if is_set(next_realtime) {
+        converted.min(next_realtime)
+    } else {
+        converted
+    }
+}
 
 /// The matched services by name, before their times and their timers'
 /// next runs. sb-go's rules: a `not-found` unit is dropped (its unit file
@@ -453,7 +562,7 @@ fn matched(
         .filter_map(|row| Some((row.unit_file.strip_suffix(".service")?, row.state.as_str())))
         .collect();
     // An alias's file (`state: alias`) names another unit, which
-    // list-units lists under its own name: no service of its own, as
+    // the unit listing lists under its own name: no service of its own, as
     // sb-go's pattern lists match the primary name only.
     let unloaded = files
         .iter()
@@ -497,70 +606,13 @@ fn matched(
     found
 }
 
-/// Each matched service's timer's next run from `timers`: the entry
-/// activating the service, as sb-go's.
-fn set_next_runs(found: &mut BTreeMap<String, Service>, timers: &[TimerRow]) {
-    let next_run: HashMap<&str, Timestamp> = timers
-        .iter()
-        .filter_map(|row| {
-            let service = row.activates.as_deref()?.strip_suffix(".service")?;
-            Some((service, from_micros(row.next?)?))
-        })
-        .collect();
-    for (name, service) in found {
-        if let Some(timer) = service.timer.as_mut() {
-            timer.next = next_run.get(name.as_str()).copied();
-        }
-    }
-}
-
-/// A list-timers time: microseconds since the epoch (systemd's `usec_t`),
-/// 0 meaning none.
+/// A D-Bus time: microseconds since the epoch (systemd's `usec_t`), 0 and
+/// `USEC_INFINITY` meaning none.
 fn from_micros(micros: u64) -> Option<Timestamp> {
     if micros == 0 {
         return None;
     }
     Timestamp::from_microsecond(i64::try_from(micros).ok()?).ok()
-}
-
-/// `systemctl show`'s blocks (one per unit, a blank line between),
-/// `Id=<unit>` and the two timestamps, by name without `.service`. Text,
-/// not JSON: `--output` sets the journal's format and `show` has no table;
-/// systemctl(1) says `show`'s output is "intended to be computer-parsable"
-/// (<https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#show%20PATTERN%E2%80%A6%7CJOB%E2%80%A6>).
-fn parse_show(text: &str) -> HashMap<String, Times> {
-    let mut times = HashMap::new();
-    for block in text.split("\n\n") {
-        let (mut id, mut active_enter, mut state_change) = (None, None, None);
-        for line in block.lines() {
-            match line.split_once('=') {
-                Some(("Id", value)) => id = value.strip_suffix(".service"),
-                Some(("ActiveEnterTimestamp", value)) => active_enter = parse_utc(value),
-                Some(("StateChangeTimestamp", value)) => state_change = parse_utc(value),
-                _ => {}
-            }
-        }
-        if let Some(id) = id {
-            times.insert(id.to_string(), (active_enter, state_change));
-        }
-    }
-    times
-}
-
-/// A `--timestamp=utc` value: `Thu 2026-01-15 09:30:00 UTC`. systemd
-/// writes the weekday in English whatever the locale (`format_timestamp`
-/// in src/basic/time-util.c, v249 on) and the time in UTC, so there is no
-/// locale or time zone to read (host spec, assumption 4). `n/a` (249's
-/// text for no time), an empty value or anything else reads as unknown.
-/// Parsed with jiff's `strptime`
-/// (<https://docs.rs/jiff/0.2.38/jiff/civil/struct.DateTime.html#method.strptime>),
-/// which checks the weekday against the date; the ` UTC` is taken off
-/// first, because jiff's `%Z` is for formatting only (its strtime table).
-fn parse_utc(value: &str) -> Option<Timestamp> {
-    let local = value.strip_suffix(" UTC")?;
-    let time = DateTime::strptime("%a %Y-%m-%d %H:%M:%S", local).ok()?;
-    let at = TimeZone::UTC.to_timestamp(time).ok()?;
-    (at > Timestamp::UNIX_EPOCH).then_some(at)
 }
 
 /// sb-go's `FormatDuration`: `Ns`, `Nm Ns`, `Nh Nm` or `Nd Nh`, a zero
@@ -601,152 +653,164 @@ pub fn format_next_in(next: Option<Timestamp>, now: Timestamp) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::time::Instant;
 
     use super::*;
-    use crate::testing::{SPAWNS, stand_in};
-
-    const RELEASES: [&str; 3] = ["22.04", "24.04", "26.04"];
-
-    fn fixtures(release: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/fixtures/systemd")
-            .join(release)
-    }
+    use crate::bus::testing::{FakeBus, Unit, World};
 
     fn at(text: &str) -> Timestamp {
         text.parse().expect("timestamp")
     }
 
-    /// A stand-in systemctl answering each call with `release`'s capture,
-    /// after checking its arguments are the spec's: both listings scoped
-    /// by the default filters' patterns (the capture is unfiltered; the
-    /// match runs again in sb).
-    fn systemctl(dir: &Path, release: &str) -> PathBuf {
-        systemctl_with(dir, release, &[])
+    fn usec(text: &str) -> u64 {
+        u64::try_from(at(text).as_microsecond()).expect("after the epoch")
     }
 
-    /// [`systemctl`] for the default filters and each of `exact` exactly.
-    fn systemctl_with(dir: &Path, release: &str, exact: &[&str]) -> PathBuf {
-        let f = fixtures(release);
-        let f = f.display();
-        let mut units = String::from(
-            "saltbox_managed_*.service saltbox_managed_*.timer docker.service docker.timer",
-        );
-        let mut files = String::from("saltbox_managed_*.service docker.service");
-        for name in exact {
-            let service = [" ", name, ".service"].concat();
-            units.push_str(&service);
-            units.push_str(&[" ", name, ".timer"].concat());
-            files.push_str(&service);
+    /// An invented host: Saltbox's managed services in each state sb-go
+    /// shows (running, failed, restarting, exited, a timer's job), Docker,
+    /// a configured `other`, a unit gone from disk (`not-found`), a
+    /// disabled leftover on disk only, an alias's file, and units no
+    /// filter matches.
+    fn world() -> World {
+        let started = usec("2026-01-15T10:00:29Z");
+        let up = |name: &str, active: &str, sub: &str| Unit {
+            active_enter: started,
+            state_change: started,
+            ..Unit::new(name, active, sub)
+        };
+        let mut job_timer = Unit::new("saltbox_managed_job.timer", "active", "waiting");
+        job_timer.triggers = vec!["saltbox_managed_job.service".into()];
+        job_timer.next_realtime = usec("2026-01-16T00:00:00Z");
+        let mut gone = Unit::new("saltbox_managed_gone.service", "inactive", "dead");
+        gone.load = "not-found".into();
+        let files = [
+            ("docker", "static"),
+            ("other", "static"),
+            ("procps", "alias"),
+            ("saltbox_managed_crash", "static"),
+            ("saltbox_managed_job", "static"),
+            ("saltbox_managed_left", "disabled"),
+            ("saltbox_managed_once", "static"),
+            ("saltbox_managed_restart", "static"),
+            ("saltbox_managed_web", "enabled"),
+            ("ssh", "enabled"),
+        ];
+        World {
+            units: vec![
+                up("docker.service", "active", "running"),
+                up("other.service", "active", "running"),
+                up("saltbox_managed_crash.service", "failed", "failed"),
+                gone,
+                Unit::new("saltbox_managed_job.service", "inactive", "dead"),
+                job_timer,
+                up("saltbox_managed_once.service", "active", "exited"),
+                up(
+                    "saltbox_managed_restart.service",
+                    "activating",
+                    "auto-restart",
+                ),
+                up("saltbox_managed_web.service", "active", "running"),
+                up("ssh.service", "active", "running"),
+                up("systemd-sysctl.service", "active", "exited"),
+            ],
+            files: files
+                .iter()
+                .map(|(name, state)| {
+                    (
+                        format!("/usr/lib/systemd/system/{name}.service"),
+                        (*state).into(),
+                    )
+                })
+                .collect(),
+            ..World::default()
         }
-        stand_in(
-            dir,
-            "systemctl",
-            &format!(
-                r#"case "$*" in
-  "list-units --type=service,timer --all --output=json -- {units}") cat '{f}/list-units.json' ;;
-  "list-unit-files --type=service --output=json -- {files}") cat '{f}/list-unit-files.json' ;;
-  "list-timers --all --output=json") cat '{f}/list-timers.json' ;;
-  "show --timestamp=utc --property=Id,ActiveEnterTimestamp,StateChangeTimestamp "*) cat '{f}/show.txt' ;;
-  *) echo "unexpected: $*" >&2; exit 9 ;;
-esac"#
-            ),
-        )
     }
 
-    async fn list(program: &Path, filters: &[Filter]) -> Result<Vec<Service>, ServicesError> {
-        Systemd::new()
-            .with_program(program)
+    fn systemd(bus: &FakeBus) -> Systemd {
+        Systemd::new().with_bus(bus.bus())
+    }
+
+    async fn list(bus: &FakeBus, filters: &[Filter]) -> Result<Vec<Service>, ServicesError> {
+        systemd(bus)
             .services(filters, &CancellationToken::new())
             .await
     }
 
+    fn by<'a>(found: &'a [Service], name: &str) -> &'a Service {
+        found.iter().find(|s| s.name == name).expect(name)
+    }
+
     #[tokio::test]
-    async fn each_release_lists_the_managed_services_and_docker() {
-        let _spawns = SPAWNS.lock().await;
-        for release in RELEASES {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let program = systemctl(dir.path(), release);
-            let found = list(&program, &default_filters()).await.expect(release);
-            let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
-            assert_eq!(
-                names,
-                [
-                    "docker",
-                    "saltbox_managed_crash",
-                    "saltbox_managed_job",
-                    "saltbox_managed_left",
-                    "saltbox_managed_once",
-                    "saltbox_managed_restart",
-                    "saltbox_managed_web",
-                ],
-                "{release}"
-            );
-            let by = |name: &str| found.iter().find(|s| s.name == name).expect(name);
-            let states = |s: &Service| (s.active.clone(), s.sub.clone(), s.unit_file_state.clone());
-            let state = |a: &str, b: &str, c: &str| (a.into(), b.into(), Some(c.to_string()));
-            assert_eq!(
-                states(by("docker")),
-                state("active", "running", "static"),
-                "{release}"
-            );
-            assert_eq!(
-                states(by("saltbox_managed_crash")),
-                state("failed", "failed", "static")
-            );
-            assert_eq!(
-                states(by("saltbox_managed_restart")),
-                state("activating", "auto-restart", "static")
-            );
-            assert_eq!(
-                states(by("saltbox_managed_once")),
-                state("active", "exited", "static")
-            );
-            assert_eq!(
-                states(by("saltbox_managed_web")),
-                state("active", "running", "enabled")
-            );
-            // The disabled leftover, never loaded: from list-unit-files.
-            let left = by("saltbox_managed_left");
-            assert_eq!(
-                states(left),
-                state("inactive", "dead", "disabled"),
-                "{release}"
-            );
-            assert_eq!(
-                (left.active_enter, left.state_change, &left.timer),
-                (None, None, &None)
-            );
-            // The timer, its state from list-units, its next run from
-            // list-timers (the next midnight after the capture).
-            let job = by("saltbox_managed_job");
-            assert_eq!(
-                job.timer,
-                Some(Timer {
-                    active: "active".into(),
-                    sub: "waiting".into(),
-                    next: Some(at("2026-01-16T00:00:00Z")),
-                }),
-                "{release}"
-            );
-            assert_eq!(job.active_enter, None, "{release}");
-            // Both timestamps from show, on the day of the capture.
-            let web = by("saltbox_managed_web");
-            let enter = web.active_enter.expect("active enter");
-            assert_eq!(
-                enter.strftime("%Y-%m-%d").to_string(),
-                "2026-01-15",
-                "{release}"
-            );
-            assert!(web.state_change.is_some(), "{release}");
-            assert!(
-                by("saltbox_managed_crash").state_change.is_some(),
-                "{release}"
-            );
-            assert_eq!(web.timer, None);
-        }
+    async fn the_managed_services_and_docker_are_listed() {
+        let bus = FakeBus::start(world());
+        let found = list(&bus, &default_filters()).await.expect("list");
+        let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "docker",
+                "saltbox_managed_crash",
+                "saltbox_managed_job",
+                "saltbox_managed_left",
+                "saltbox_managed_once",
+                "saltbox_managed_restart",
+                "saltbox_managed_web",
+            ]
+        );
+        let states = |s: &Service| (s.active.clone(), s.sub.clone(), s.unit_file_state.clone());
+        let state = |a: &str, b: &str, c: &str| (a.into(), b.into(), Some(c.to_string()));
+        assert_eq!(
+            states(by(&found, "docker")),
+            state("active", "running", "static")
+        );
+        assert_eq!(
+            states(by(&found, "saltbox_managed_restart")),
+            state("activating", "auto-restart", "static")
+        );
+        assert_eq!(
+            states(by(&found, "saltbox_managed_web")),
+            state("active", "running", "enabled")
+        );
+        // The disabled leftover, never loaded: from the unit files, no times.
+        let left = by(&found, "saltbox_managed_left");
+        assert_eq!(states(left), state("inactive", "dead", "disabled"));
+        assert_eq!(
+            (left.active_enter, left.state_change, &left.timer),
+            (None, None, &None)
+        );
+        // The timer: its state from the listing, its next run its own.
+        let job = by(&found, "saltbox_managed_job");
+        assert_eq!(
+            job.timer,
+            Some(Timer {
+                active: "active".into(),
+                sub: "waiting".into(),
+                next: Some(at("2026-01-16T00:00:00Z")),
+            })
+        );
+        assert_eq!(job.active_enter, None);
+        let web = by(&found, "saltbox_managed_web");
+        assert_eq!(web.active_enter, Some(at("2026-01-15T10:00:29Z")));
+        assert_eq!(web.state_change, Some(at("2026-01-15T10:00:29Z")));
+        assert_eq!(web.timer, None);
+        // The listings are systemctl's calls, scoped by the filters'
+        // patterns, with no state filter.
+        let calls = bus.calls();
+        assert!(
+            calls.contains(
+                &"ListUnitsByPatterns [] [\"saltbox_managed_*.service\", \"saltbox_managed_*.timer\", \
+                  \"docker.service\", \"docker.timer\"]"
+                    .to_string()
+            ),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(
+                &"ListUnitFilesByPatterns [] [\"saltbox_managed_*.service\", \"docker.service\"]"
+                    .to_string()
+            ),
+            "{calls:?}"
+        );
     }
 
     /// A filter's pattern matches the filter's text literally under
@@ -769,10 +833,13 @@ esac"#
         );
     }
 
-    /// No filter: no systemctl call (an unscoped listing), nothing found.
+    /// No filter: no call (an unscoped listing), nothing found, and no
+    /// bus needed.
     #[tokio::test]
     async fn no_filter_lists_nothing() {
-        let found = list(Path::new("/nonexistent/systemctl"), &[])
+        let found = Systemd::new()
+            .with_bus(Bus::at("unix:path=/nonexistent/bus"))
+            .services(&[], &CancellationToken::new())
             .await
             .expect("list");
         assert_eq!(found, []);
@@ -780,124 +847,80 @@ esac"#
 
     #[tokio::test]
     async fn configured_names_are_added_and_unknown_ones_left_out() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let program = systemctl_with(dir.path(), "24.04", &["other", "nothing-here"]);
+        let bus = FakeBus::start(world());
         let filters = with_additional(&["other.service", "nothing-here"]);
-        let found = list(&program, &filters).await.expect("list");
+        let found = list(&bus, &filters).await.expect("list");
         let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"other"), "{names:?}");
         assert!(!names.contains(&"nothing-here"), "{names:?}");
         assert!(!names.contains(&"saltbox_managed_gone"), "{names:?}");
+        assert!(!names.contains(&"ssh"), "{names:?}");
+        let calls = bus.calls();
+        assert!(
+            calls.iter().any(|call| call.starts_with("ListUnitsByPatterns")
+                && call.ends_with("\"other.service\", \"other.timer\", \"nothing-here.service\", \"nothing-here.timer\"]")),
+            "{calls:?}"
+        );
+    }
+
+    /// procps.service is an alias (of systemd-sysctl.service on each
+    /// release): the unit files name it, the unit listing doesn't.
+    #[tokio::test]
+    async fn an_alias_unit_file_is_no_service_of_its_own() {
+        let bus = FakeBus::start(world());
+        let found = list(&bus, &with_additional(&["procps"]))
+            .await
+            .expect("list");
+        assert!(found.iter().all(|s| s.name != "procps"));
     }
 
     #[tokio::test]
-    async fn an_alias_unit_file_is_no_service_of_its_own() {
-        let _spawns = SPAWNS.lock().await;
-        for release in RELEASES {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let program = systemctl_with(dir.path(), release, &["procps"]);
-            // procps.service is an alias of systemd-sysctl.service on each
-            // release: list-unit-files names it, list-units doesn't.
-            let found = list(&program, &with_additional(&["procps"]))
+    async fn a_failed_listing_is_the_error_with_its_cause() {
+        for listing in ["ListUnitsByPatterns", "ListUnitFilesByPatterns"] {
+            let mut world = world();
+            world.failing.insert(listing.into());
+            let bus = FakeBus::start(world);
+            let text = list(&bus, &default_filters())
                 .await
-                .expect("list");
-            assert!(found.iter().all(|s| s.name != "procps"), "{release}");
+                .expect_err("failed")
+                .to_string();
+            assert!(
+                text.starts_with(&format!("failed to list systemd services: {listing}: ")),
+                "{text}"
+            );
+            assert!(text.contains("failed (fake)"), "{text}");
         }
     }
 
+    /// No bus (dbus stopped, its socket gone or refusing): the error
+    /// names the connection.
     #[tokio::test]
-    async fn a_failed_listing_is_the_error_with_its_last_line() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let program = stand_in(
-            dir.path(),
-            "systemctl",
-            r#"case "$1" in list-units) printf 'Failed to connect to bus\033[31m\n' >&2; exit 1 ;; *) echo '[]' ;; esac"#,
-        );
-        let error = list(&program, &default_filters())
+    async fn no_bus_is_the_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let address = format!("unix:path={}", dir.path().join("none").display());
+        let error = Systemd::new()
+            .with_bus(Bus::at(address))
+            .services(&default_filters(), &CancellationToken::new())
             .await
-            .expect_err("failed");
-        let text = error.to_string();
-        assert!(
-            text.starts_with("failed to list systemd services: "),
-            "{text}"
-        );
-        assert!(
-            text.ends_with(": Failed to connect to bus\\u{1b}[31m"),
-            "{text}"
-        );
-        assert!(text.contains("exited with code 1"), "{text}");
-    }
-
-    #[tokio::test]
-    async fn a_failed_unit_file_listing_is_the_error() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let program = stand_in(
-            dir.path(),
-            "systemctl",
-            r#"case "$1" in list-unit-files) exit 3 ;; *) echo '[]' ;; esac"#,
-        );
-        let error = list(&program, &default_filters())
-            .await
-            .expect_err("failed");
-        assert!(error.to_string().contains("exited with code 3"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn a_listing_that_isnt_a_table_is_the_error() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let program = stand_in(dir.path(), "systemctl", "echo 'UNIT LOAD ACTIVE SUB'");
-        let error = list(&program, &default_filters())
-            .await
-            .expect_err("failed");
+            .expect_err("no bus");
         assert!(
             error
                 .to_string()
-                .starts_with("failed to list systemd services: read systemctl's table: "),
+                .starts_with("failed to list systemd services: connect to the system bus: "),
             "{error}"
         );
     }
 
+    /// A property that can't be read leaves its fields empty, the list
+    /// still read.
     #[tokio::test]
-    async fn a_missing_program_is_the_error() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let error = list(&dir.path().join("missing"), &default_filters())
-            .await
-            .expect_err("failed");
-        assert!(
-            error
-                .to_string()
-                .starts_with("failed to list systemd services: could not run "),
-            "{error}"
-        );
-    }
-
-    #[tokio::test]
-    async fn failed_timers_and_show_leave_their_fields_empty() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let f = fixtures("26.04");
-        let f = f.display();
-        let program = stand_in(
-            dir.path(),
-            "systemctl",
-            &format!(
-                r#"case "$1" in
-  list-units) cat '{f}/list-units.json' ;;
-  list-unit-files) cat '{f}/list-unit-files.json' ;;
-  *) exit 1 ;;
-esac"#
-            ),
-        );
-        let found = list(&program, &default_filters()).await.expect("list");
-        let job = found
-            .iter()
-            .find(|s| s.name == "saltbox_managed_job")
-            .expect("job");
+    async fn failed_times_and_timers_leave_their_fields_empty() {
+        let mut world = world();
+        world.failing.insert("ActiveEnterTimestamp".into());
+        world.failing.insert("NextElapseUSecRealtime".into());
+        let bus = FakeBus::start(world);
+        let found = list(&bus, &default_filters()).await.expect("list");
+        let job = by(&found, "saltbox_managed_job");
         assert_eq!(job.timer.as_ref().map(|t| t.next), Some(None));
         assert!(
             found
@@ -906,87 +929,82 @@ esac"#
         );
     }
 
-    /// A stand-in answering with 26.04's capture, writing each call's
-    /// arguments, a line each, to `calls`.
-    fn recording(dir: &Path, calls: &Path) -> PathBuf {
-        let f = fixtures("26.04");
-        let (f, calls) = (f.display(), calls.display());
-        stand_in(
-            dir,
-            "systemctl",
-            &format!(
-                r#"echo "$*" >> '{calls}'
-case "$1" in
-  list-units) cat '{f}/list-units.json' ;;
-  list-unit-files) cat '{f}/list-unit-files.json' ;;
-  list-timers) cat '{f}/list-timers.json' ;;
-  show) cat '{f}/show.txt' ;;
-  *) exit 9 ;;
-esac"#
-            ),
-        )
-    }
-
-    /// The calls a [`recording`] stand-in saw, in no order but by name.
-    fn calls(path: &Path) -> Vec<String> {
-        let mut calls: Vec<String> = std::fs::read_to_string(path)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect();
-        calls.sort();
-        calls
-    }
-
-    /// `list-timers` reads every timer on the host: it runs only when a
-    /// matched service has a timer, and with `show`.
+    /// A timer is read only for a matched service that has one.
     #[tokio::test]
-    async fn list_timers_runs_only_for_a_matched_timer() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let log = dir.path().join("calls");
-        let program = recording(dir.path(), &log);
-        let token = CancellationToken::new();
-        let systemd = Systemd::new().with_program(&program);
-        // docker has no timer.
-        let found = systemd
-            .services(&[Filter::Exact("docker".into())], &token)
+    async fn timers_are_read_only_for_a_matched_timer() {
+        let bus = FakeBus::start(world());
+        let found = list(&bus, &[Filter::Exact("docker".into())])
             .await
             .expect("list");
         assert_eq!(found.len(), 1);
         assert!(found[0].active_enter.is_some());
-        let seen = calls(&log);
-        assert_eq!(seen.len(), 3, "{seen:?}");
-        assert!(seen.iter().all(|call| !call.starts_with("list-timers")));
-        // saltbox_managed_job has one.
-        std::fs::remove_file(&log).expect("remove");
-        let found = systemd
-            .services(&[Filter::Exact("saltbox_managed_job".into())], &token)
+        assert!(
+            bus.calls()
+                .iter()
+                .all(|call| !call.starts_with("NextElapse"))
+        );
+        let found = list(&bus, &[Filter::Exact("saltbox_managed_job".into())])
             .await
             .expect("list");
         assert_eq!(
             found[0].timer.as_ref().and_then(|timer| timer.next),
             Some(at("2026-01-16T00:00:00Z"))
         );
-        let seen = calls(&log);
-        assert_eq!(seen.len(), 4, "{seen:?}");
-        assert_eq!(seen[0], "list-timers --all --output=json");
+        let calls = bus.calls();
+        assert!(
+            calls.contains(&"NextElapseUSecMonotonic saltbox_managed_job.timer".to_string()),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&"Triggers saltbox_managed_job.timer".to_string()),
+            "{calls:?}"
+        );
     }
 
-    /// With [`Timed::Active`], `show` is asked for the active services
+    /// A timer's next run goes to each unit it triggers, as `list-timers`'
+    /// `activates`; one with no next run has none.
+    #[tokio::test]
+    async fn a_timers_next_run_is_for_the_units_it_triggers() {
+        let mut world = world();
+        let mut other = Unit::new("other.timer", "active", "waiting");
+        other.triggers = vec!["docker.service".into()];
+        other.next_realtime = usec("2026-01-17T00:00:00Z");
+        let mut none = Unit::new("saltbox_managed_once.timer", "active", "waiting");
+        none.triggers = vec!["saltbox_managed_once.service".into()];
+        world.units.extend([other, none]);
+        let bus = FakeBus::start(world);
+        let found = list(&bus, &with_additional(&["other"]))
+            .await
+            .expect("list");
+        // other.timer triggers docker, not other.
+        assert_eq!(
+            by(&found, "other").timer.as_ref().and_then(|t| t.next),
+            None
+        );
+        assert_eq!(by(&found, "docker").timer, None);
+        let once = by(&found, "saltbox_managed_once")
+            .timer
+            .as_ref()
+            .expect("a timer");
+        assert_eq!(once.next, None);
+    }
+
+    /// With [`Timed::Active`] the times are read for the active services
     /// alone, and not at all when none is; the rest keep no times.
     #[tokio::test]
-    async fn timed_active_shows_the_active_services_only() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let log = dir.path().join("calls");
-        let program = recording(dir.path(), &log);
+    async fn timed_active_reads_the_active_services_times_only() {
+        let bus = FakeBus::start(world());
         let token = CancellationToken::new();
-        let systemd = Systemd::new().with_program(&program);
+        let systemd = systemd(&bus);
         let found = systemd
             .services_timed(&default_filters(), Timed::Active, &token)
             .await
             .expect("list");
+        let active_reads: Vec<String> = bus
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("ActiveEnterTimestamp"))
+            .collect();
         let all = systemd
             .services(&default_filters(), &token)
             .await
@@ -1006,19 +1024,17 @@ esac"#
             all.iter()
                 .any(|s| s.active != "active" && s.state_change.is_some())
         );
-        let shows: Vec<String> = calls(&log)
-            .into_iter()
-            .filter(|call| call.starts_with("show"))
-            .collect();
-        // Timed::Active's call, and Timed::All's over every matched one.
-        let units = "--property=Id,ActiveEnterTimestamp,StateChangeTimestamp";
-        let active = format!(
-            "show --timestamp=utc {units} docker.service saltbox_managed_once.service \
-             saltbox_managed_web.service"
+        let mut active_reads = active_reads;
+        active_reads.sort();
+        assert_eq!(
+            active_reads,
+            [
+                "ActiveEnterTimestamp docker.service",
+                "ActiveEnterTimestamp saltbox_managed_once.service",
+                "ActiveEnterTimestamp saltbox_managed_web.service",
+            ]
         );
-        assert_eq!(shows.len(), 2, "{shows:?}");
-        assert!(shows.contains(&active), "{shows:?}");
-        std::fs::remove_file(&log).expect("remove");
+        let before = bus.calls().len();
         let none = systemd
             .services_timed(
                 &[Filter::Exact("saltbox_managed_crash".into())],
@@ -1028,138 +1044,71 @@ esac"#
             .await
             .expect("list");
         assert_eq!(none.len(), 1);
-        assert!(calls(&log).iter().all(|call| !call.starts_with("show")));
+        assert_eq!(bus.calls().len(), before + 2, "the two listings alone");
     }
 
     #[tokio::test]
-    async fn no_match_runs_no_show() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let program = stand_in(
-            dir.path(),
-            "systemctl",
-            r#"case "$1" in show) exit 9 ;; *) echo '[]' ;; esac"#,
-        );
-        let found = list(&program, &default_filters()).await.expect("list");
+    async fn no_match_reads_no_property() {
+        let bus = FakeBus::start(World::default());
+        let found = list(&bus, &default_filters()).await.expect("list");
         assert_eq!(found, []);
+        assert_eq!(bus.calls().len(), 2, "{:?}", bus.calls());
     }
 
-    /// The two listings run at once, and so do `show` and `list-timers`
-    /// after them (`tokio::join!` twice): each call of a pair marks that
-    /// it started and answers only once its partner has started too, so
-    /// calls made one after another fail. A listing that fails fails the
-    /// call; a `show` or `list-timers` that fails leaves the times or the
-    /// timer's next run out. Each checks for its partner 400 times, 10 ms
-    /// apart (about 4 s, more on a loaded host), under the 10 s call
-    /// timeout, so the stand-in's own failure names the missing partner.
+    /// Hung property reads end at the round's limit, all at once, so the
+    /// call takes at most two limits with the listings; it still lists
+    /// the services, with no times and no next run.
     #[tokio::test]
-    async fn the_listings_and_then_show_and_list_timers_run_at_once() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let f = fixtures("26.04");
-        let (f, d) = (f.display(), dir.path().display());
-        let program = stand_in(
-            dir.path(),
-            "systemctl",
-            &format!(
-                r#"partner() {{
-  : > '{d}/'"$1"
-  i=0
-  while [ ! -e '{d}/'"$2" ]; do
-    i=$((i + 1))
-    [ "$i" -le 400 ] || {{ echo "$1: $2 never started" >&2; exit 9; }}
-    sleep 0.01
-  done
-}}
-case "$1" in
-  list-units) partner units files; cat '{f}/list-units.json' ;;
-  list-unit-files) partner files units; cat '{f}/list-unit-files.json' ;;
-  show) partner show timers; cat '{f}/show.txt' ;;
-  list-timers) partner timers show; cat '{f}/list-timers.json' ;;
-  *) echo "unexpected: $*" >&2; exit 9 ;;
-esac"#
-            ),
-        );
-        let timeout = Duration::from_secs(10);
+    async fn hung_property_reads_end_at_the_limit() {
+        let mut world = world();
+        world.hanging.insert("ActiveEnterTimestamp".into());
+        world.hanging.insert("NextElapseUSecRealtime".into());
+        let bus = FakeBus::start(world);
+        let limit = Duration::from_secs(1);
         let start = Instant::now();
-        let found = Systemd::new()
-            .with_program(&program)
-            .with_timeout(timeout)
+        let found = systemd(&bus)
+            .with_timeout(limit)
             .services(&default_filters(), &CancellationToken::new())
             .await
-            .expect("both listings answered: they ran at once");
-        let took = start.elapsed();
-        assert_eq!(found.len(), 7);
-        assert!(
-            found.iter().any(|s| s.active_enter.is_some()),
-            "show answered, so it ran beside list-timers: {found:?}"
-        );
-        let job = found
-            .iter()
-            .find(|s| s.name == "saltbox_managed_job")
-            .expect("the job");
-        assert_eq!(
-            job.timer.as_ref().and_then(|timer| timer.next),
-            Some(at("2026-01-16T00:00:00Z")),
-            "list-timers answered, so it ran beside show"
-        );
-        // Loose: calls at once take milliseconds.
-        assert!(took < timeout, "{took:?}");
-    }
-
-    /// A hung `show` and `list-timers` end at the call timeout, killed,
-    /// and at once (they run together), so the call takes at most two
-    /// timeouts with the listings; it still lists the services, with no
-    /// times and no next run.
-    #[tokio::test]
-    async fn the_listings_run_at_once_so_the_call_takes_at_most_two_timeouts() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let f = fixtures("26.04");
-        let f = f.display();
-        let program = stand_in(
-            dir.path(),
-            "systemctl",
-            &format!(
-                r#"case "$1" in
-  list-units) cat '{f}/list-units.json' ;;
-  list-unit-files) cat '{f}/list-unit-files.json' ;;
-  show|list-timers) exec sleep 60 ;;
-  *) echo "unexpected: $*" >&2; exit 9 ;;
-esac"#
-            ),
-        );
-        let timeout = Duration::from_secs(3);
-        let start = Instant::now();
-        let found = Systemd::new()
-            .with_program(&program)
-            .with_timeout(timeout)
-            .services(&default_filters(), &CancellationToken::new())
-            .await
-            .expect("listed despite the hung calls");
+            .expect("listed despite the hung reads");
         let took = start.elapsed();
         assert_eq!(found.len(), 7);
         assert!(
             found
                 .iter()
-                .all(|s| (s.active_enter, s.state_change) == (None, None)),
-            "{found:?}"
+                .all(|s| (s.active_enter, s.state_change) == (None, None))
         );
-        let job = found
-            .iter()
-            .find(|s| s.name == "saltbox_managed_job")
-            .expect("the job");
+        let job = by(&found, "saltbox_managed_job");
         assert_eq!(job.timer.as_ref().and_then(|timer| timer.next), None);
-        // The hung calls ended at their timeout, not at their 60 s.
-        assert!(took >= timeout, "{took:?}");
-        assert!(took < 2 * timeout, "{took:?}");
+        assert!(took >= limit, "{took:?}");
+        assert!(took < 2 * limit, "{took:?}");
+    }
+
+    /// A hung listing is the error, at the limit.
+    #[tokio::test]
+    async fn a_hung_listing_is_the_error_at_the_limit() {
+        let mut world = world();
+        world.hanging.insert("ListUnitFilesByPatterns".into());
+        let bus = FakeBus::start(world);
+        let limit = Duration::from_secs(1);
+        let start = Instant::now();
+        let error = systemd(&bus)
+            .with_timeout(limit)
+            .services(&default_filters(), &CancellationToken::new())
+            .await
+            .expect_err("hung");
+        assert!(start.elapsed() >= limit);
+        assert_eq!(
+            error.to_string(),
+            "failed to list systemd services: the system bus didn't answer within 1s"
+        );
     }
 
     #[tokio::test]
     async fn cancelling_ends_the_call() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let program = stand_in(dir.path(), "systemctl", "exec sleep 60");
+        let mut world = world();
+        world.hanging.insert("ListUnitsByPatterns".into());
+        let bus = FakeBus::start(world);
         let token = CancellationToken::new();
         let cancel = token.clone();
         tokio::spawn(async move {
@@ -1167,8 +1116,7 @@ esac"#
             cancel.cancel();
         });
         let start = Instant::now();
-        let error = Systemd::new()
-            .with_program(&program)
+        let error = systemd(&bus)
             .services(&default_filters(), &token)
             .await
             .expect_err("interrupted");
@@ -1178,6 +1126,153 @@ esac"#
             start.elapsed()
         );
         assert!(error.to_string().contains("was interrupted"), "{error}");
+    }
+
+    /// systemctl's `calc_next_elapse`, on invented times: a monotonic next
+    /// elapse moves the realtime now by its distance from the monotonic
+    /// now, either way, and the earlier of it and a realtime one wins;
+    /// without one, the realtime one as it is. 0 and `UINT64_MAX` are
+    /// unset.
+    #[test]
+    fn the_next_elapse_is_systemctls() {
+        let now = (1_000_000_000, 5_000);
+        assert_eq!(calc_next_elapse(now, (1_000_900_000, 0)), 1_000_900_000);
+        assert_eq!(
+            calc_next_elapse(now, (1_000_900_000, u64::MAX)),
+            1_000_900_000
+        );
+        assert_eq!(calc_next_elapse(now, (0, 0)), 0);
+        assert_eq!(calc_next_elapse(now, (0, 7_000)), 1_000_002_000);
+        assert_eq!(calc_next_elapse(now, (u64::MAX, 7_000)), 1_000_002_000);
+        assert_eq!(calc_next_elapse(now, (0, 4_000)), 999_999_000);
+        assert_eq!(calc_next_elapse(now, (0, 5_000)), 1_000_000_000);
+        assert_eq!(calc_next_elapse(now, (1_000_001_000, 7_000)), 1_000_001_000);
+        assert_eq!(calc_next_elapse(now, (1_000_003_000, 7_000)), 1_000_002_000);
+        // Where C would wrap, the ends.
+        assert_eq!(calc_next_elapse((10, 5_000), (0, 1)), 0);
+        assert_eq!(calc_next_elapse((u64::MAX - 1, 1), (0, 9)), u64::MAX);
+    }
+
+    /// A timer whose monotonic next elapse is set reads as the wall time
+    /// it comes to, through the bus.
+    #[tokio::test]
+    async fn a_monotonic_next_elapse_reads_as_its_wall_time() {
+        let mut world = world();
+        let timer = world
+            .units
+            .iter_mut()
+            .find(|unit| unit.name == "saltbox_managed_job.timer")
+            .expect("the timer");
+        timer.next_realtime = 0;
+        // An hour from the monotonic now.
+        timer.next_monotonic = monotonic_now() + 3_600_000_000;
+        let bus = FakeBus::start(world);
+        let before = Timestamp::now();
+        let found = list(&bus, &default_filters()).await.expect("list");
+        let next = by(&found, "saltbox_managed_job")
+            .timer
+            .as_ref()
+            .and_then(|timer| timer.next)
+            .expect("a next run");
+        let left = next.duration_since(before);
+        assert!(
+            left > SignedDuration::from_secs(3590) && left <= SignedDuration::from_secs(3600),
+            "{left:?}"
+        );
+    }
+
+    #[test]
+    fn the_monotonic_clock_moves_on() {
+        let first = monotonic_now();
+        assert!(first > 0);
+        assert!(monotonic_now() >= first);
+        assert_eq!(micros(Timestamp::UNIX_EPOCH), 0);
+        assert_eq!(micros(at("1969-12-31T23:59:59Z")), 0);
+        assert_eq!(micros(at("1970-01-01T00:00:01Z")), 1_000_000);
+    }
+
+    fn row(unit: &str, load: &str, active: &str, sub: &str) -> UnitRow {
+        UnitRow {
+            unit: unit.into(),
+            load: load.into(),
+            active: active.into(),
+            sub: sub.into(),
+            path: OwnedObjectPath::try_from("/x").expect("path"),
+        }
+    }
+
+    #[test]
+    fn a_not_found_unit_is_dropped_even_if_a_file_is_listed() {
+        let units = [row(
+            "saltbox_managed_x.service",
+            "not-found",
+            "inactive",
+            "dead",
+        )];
+        let files = [UnitFileRow {
+            unit_file: "saltbox_managed_x.service".into(),
+            state: "disabled".into(),
+        }];
+        assert!(matched(&default_filters(), &units, &files).is_empty());
+    }
+
+    #[test]
+    fn a_not_found_timer_is_no_timer() {
+        let units = [
+            row("saltbox_managed_x.service", "loaded", "inactive", "dead"),
+            row("saltbox_managed_x.timer", "not-found", "inactive", "dead"),
+        ];
+        let found = matched(&default_filters(), &units, &[]);
+        assert_eq!(found["saltbox_managed_x"].timer, None);
+        assert_eq!(found["saltbox_managed_x"].unit_file_state, None);
+    }
+
+    /// A unit file listed by its path is matched by its name, the last
+    /// part.
+    #[tokio::test]
+    async fn a_unit_file_is_matched_by_the_last_part_of_its_path() {
+        let world = World {
+            files: vec![(
+                "/usr/lib/systemd/system/x/saltbox_managed_deep.service".into(),
+                "enabled".into(),
+            )],
+            ..World::default()
+        };
+        let bus = FakeBus::start(world);
+        let found = list(&bus, &default_filters()).await.expect("list");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "saltbox_managed_deep");
+        assert_eq!(found[0].unit_file_state.as_deref(), Some("enabled"));
+    }
+
+    /// The fake's own reading of systemctl's tables, which `sb logs`'
+    /// tests give it.
+    #[tokio::test]
+    async fn the_fake_reads_systemctls_tables() {
+        let world = World::from_systemctl_json(
+            r#"[{"unit":"docker.service","load":"loaded","active":"active","sub":"running","description":"x"}]"#,
+            r#"[{"unit_file":"saltbox_managed_a.service","state":"disabled","vendor_preset":null}]"#,
+        );
+        let bus = FakeBus::start(world);
+        let found = list(&bus, &default_filters()).await.expect("list");
+        let names: Vec<(&str, &str)> = found
+            .iter()
+            .map(|s| (s.name.as_str(), s.active.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [("docker", "active"), ("saltbox_managed_a", "inactive")]
+        );
+    }
+
+    #[test]
+    fn micros_of_zero_or_past_i64_are_no_time() {
+        assert_eq!(from_micros(0), None);
+        assert_eq!(from_micros(u64::MAX), None);
+        assert_eq!(
+            from_micros(1_768_521_600_000_000),
+            Some(at("2026-01-16T00:00:00Z"))
+        );
     }
 
     #[test]
@@ -1199,116 +1294,6 @@ esac"#
                 Filter::Exact("plex".into()),
                 Filter::Exact("jellyfin".into())
             ]
-        );
-    }
-
-    #[test]
-    fn a_not_found_unit_is_dropped_even_if_a_file_is_listed() {
-        let units = [UnitRow {
-            unit: "saltbox_managed_x.service".into(),
-            load: "not-found".into(),
-            active: "inactive".into(),
-            sub: "dead".into(),
-        }];
-        let files = [UnitFileRow {
-            unit_file: "saltbox_managed_x.service".into(),
-            state: "disabled".into(),
-        }];
-        assert!(matched(&default_filters(), &units, &files).is_empty());
-    }
-
-    #[test]
-    fn a_not_found_timer_is_no_timer() {
-        let row = |unit: &str, load: &str| UnitRow {
-            unit: unit.into(),
-            load: load.into(),
-            active: "inactive".into(),
-            sub: "dead".into(),
-        };
-        let units = [
-            row("saltbox_managed_x.service", "loaded"),
-            row("saltbox_managed_x.timer", "not-found"),
-        ];
-        let found = matched(&default_filters(), &units, &[]);
-        assert_eq!(found["saltbox_managed_x"].timer, None);
-        assert_eq!(found["saltbox_managed_x"].unit_file_state, None);
-    }
-
-    #[test]
-    fn a_timer_without_a_next_run_has_none() {
-        let timers = [
-            TimerRow {
-                next: Some(0),
-                activates: Some("a.service".into()),
-            },
-            TimerRow {
-                next: None,
-                activates: Some("b.service".into()),
-            },
-            TimerRow {
-                next: Some(1_000_000),
-                activates: None,
-            },
-        ];
-        let units: Vec<UnitRow> = ["a", "b"]
-            .iter()
-            .flat_map(|n| ["service", "timer"].map(|kind| format!("{n}.{kind}")))
-            .map(|unit| UnitRow {
-                unit,
-                load: "loaded".into(),
-                active: "active".into(),
-                sub: "waiting".into(),
-            })
-            .collect();
-        let filters = with_additional(&["a", "b"]);
-        let mut found = matched(&filters, &units, &[]);
-        set_next_runs(&mut found, &timers);
-        assert_eq!(found["a"].timer.as_ref().and_then(|t| t.next), None);
-        assert_eq!(found["b"].timer.as_ref().and_then(|t| t.next), None);
-    }
-
-    #[test]
-    fn show_values_read_as_times_or_unknown() {
-        let text = "Id=a.service\nStateChangeTimestamp=Thu 2026-01-15 10:00:03 UTC\n\
-                    ActiveEnterTimestamp=Thu 2026-11-12 10:00:00 UTC\n\n\
-                    Id=b.service\nStateChangeTimestamp=n/a\nActiveEnterTimestamp=\n\n\
-                    Id=c.service\n\n\
-                    StateChangeTimestamp=Thu 2026-01-15 10:00:03 UTC\n";
-        let times = parse_show(text);
-        assert_eq!(
-            times["a"],
-            (
-                Some(at("2026-11-12T10:00:00Z")),
-                Some(at("2026-01-15T10:00:03Z"))
-            )
-        );
-        assert_eq!(times["b"], (None, None));
-        assert_eq!(times["c"], (None, None));
-        assert_eq!(times.len(), 3);
-    }
-
-    #[test]
-    fn utc_values_need_the_utc_suffix_and_a_real_date() {
-        assert_eq!(
-            parse_utc("Thu 2026-01-15 10:00:03 UTC"),
-            Some(at("2026-01-15T10:00:03Z"))
-        );
-        assert_eq!(parse_utc("Thu 2026-01-15 10:00:03 CET"), None);
-        assert_eq!(parse_utc("@1768470000"), None);
-        assert_eq!(parse_utc("n/a"), None);
-        assert_eq!(parse_utc(""), None);
-        assert_eq!(parse_utc("Thu 1970-01-01 00:00:00 UTC"), None);
-        // jiff checks the weekday against the date.
-        assert_eq!(parse_utc("Mon 2026-01-15 10:00:03 UTC"), None);
-    }
-
-    #[test]
-    fn micros_of_zero_or_less_are_no_time() {
-        assert_eq!(from_micros(0), None);
-        assert_eq!(from_micros(u64::MAX), None);
-        assert_eq!(
-            from_micros(1_768_521_600_000_000),
-            Some(at("2026-01-16T00:00:00Z"))
         );
     }
 

@@ -189,6 +189,13 @@ pub fn apply_sb_env(cmd: &mut std::process::Command) {
         "DOCKER_HOST",
         format!("unix://{}", none.join("no-docker.sock").display()),
     );
+    // Nor the host's system bus (systemd's units, logind's sessions,
+    // ADR-032): a socket that doesn't exist, unless a test points the
+    // variable at its fake bus (sb-host's `bus::testing`).
+    cmd.env(
+        "DBUS_SYSTEM_BUS_ADDRESS",
+        format!("unix:path={}", none.join("no-system-bus").display()),
+    );
     // Nor the host's journal: a directory that doesn't exist, unless a
     // test points `SB_JOURNAL_DIR` at its own crafted files.
     cmd.env("SB_JOURNAL_DIR", none.join("no-journal"));

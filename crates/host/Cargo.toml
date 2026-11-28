@@ -9,10 +9,11 @@ publish.workspace = true
 
 [features]
 # The program-path and timeout setters and the disk check's statvfs seam
-# for tests outside the crate (M-TEST-UTIL), and sb-journal's crafted
-# journals re-exported for sb's `sb logs` tests; never in a release
-# build.
-testing = ["sb-journal/testing"]
+# for tests outside the crate (M-TEST-UTIL), sb-journal's crafted
+# journals re-exported for sb's `sb logs` tests, and the fake system bus
+# (`bus::testing`: zbus's server half, peer to peer, on a tokio socket);
+# never in a release build.
+testing = ["sb-journal/testing", "zbus/service", "zbus/p2p", "tokio/net", "tokio/rt", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 sysinfo.workspace = true
@@ -31,16 +32,22 @@ tracing.workspace = true
 # The blocking pool, through cli-core's helper that carries the span; and
 # its escaping rule for a failed child's line (`exit::escaped`).
 sb-cli-core.workspace = true
-# systemctl's captures for the service list (host spec, assumption 1), and
-# the caller's token that ends them.
+# apt's and the checks' children (host spec, assumption 1), and the
+# caller's token that ends them and the service list's bus calls.
 sb-exec.workspace = true
 tokio-util.workspace = true
+# The service list and logind's sessions over the system bus (ADR-032),
+# the bus calls of a round at once (`join_all`).
+zbus.workspace = true
+zbus_systemd.workspace = true
+futures-util.workspace = true
 # The caller's step that apt's install, remove and update stream into
 # (host spec, Tech Stack).
 sb-term-ui.workspace = true
-# systemctl's JSON tables and the service times (host spec, Tech Stack).
-serde.workspace = true
-serde_json.workspace = true
+# The fake bus's units read from systemctl's JSON tables (`testing`).
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+# The service times (host spec, Tech Stack).
 jiff.workspace = true
 # The blocking pool's results for the journal's blocking reads (journal
 # spec, assumption 3; the pool itself through cli-core's `spawn`): the
@@ -49,8 +56,9 @@ tokio = { workspace = true, features = ["macros"] }
 # The follow's wake wait (`journal::FollowWait`): `event`'s `poll` on the
 # wake descriptor and a stop `eventfd`, under `spawn_blocking`, in place
 # of tokio's `AsyncFd` (journal spec, decision 12); `thread`'s
-# `sched_getaffinity`, the CPUs sb may run on (`cores`).
-rustix = { workspace = true, features = ["event", "thread"] }
+# `sched_getaffinity`, the CPUs sb may run on (`cores`); `time`'s
+# `CLOCK_MONOTONIC`, the timers' next runs (`calc_next_elapse`).
+rustix = { workspace = true, features = ["event", "thread", "time"] }
 
 [dev-dependencies]
 # Itself with `testing`: the disk log test reads invented figures

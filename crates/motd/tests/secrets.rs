@@ -312,7 +312,8 @@ fn report_and_log(root: &Path) -> (String, String) {
     };
     let sources = Sources {
         docker: DockerSettings::default(),
-        systemd: sb_host::systemd::Systemd::new().with_program("/nonexistent/systemctl"),
+        systemd: sb_host::systemd::Systemd::new()
+            .with_bus(sb_host::bus::Bus::at("unix:path=/nonexistent/bus")),
         banner: sb_motd::banner::Tools::system(),
     };
     let captured = Captured::default();

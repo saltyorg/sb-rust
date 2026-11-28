@@ -14,9 +14,11 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod apt;
+pub mod bus;
 pub mod cores;
 pub mod disk;
 pub mod journal;
+pub mod logind;
 pub mod owner;
 pub mod setup;
 pub mod systemd;

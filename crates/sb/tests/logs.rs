@@ -1,5 +1,5 @@
 //! `sb logs` through the built binary (tui spec, Testing Strategy, "End
-//! to end"): a stand-in `systemctl` first on `PATH`, crafted journal
+//! to end"): systemd on a fake bus (sb-host's `bus::testing`), crafted journal
 //! files through `SB_JOURNAL_DIR`, the run log in the test's directory.
 //! Runs before the screen are piped; the screen runs on a PTY
 //! (portable-pty), read through vt100: the picker's rows, Enter opens a
@@ -262,13 +262,13 @@ fn no_services_and_no_docker_open_the_picker_with_the_unreachable_row() {
     );
 }
 
-/// A failing `systemctl`: host's error in the error block, exit 1.
+/// No system bus (dbus stopped): host's error in the error block, exit 1.
 #[test]
 fn a_failing_service_list_is_an_error() {
     if !root_gate::requested() {
         return;
     }
-    let world = World::with_script("echo 'Failed to connect to bus' >&2\nexit 1\n");
+    let world = World::without_bus();
     let out = world.piped(&["logs"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -605,7 +605,7 @@ fn a_service_change_shows_within_six_seconds() {
         r#""active":"failed","sub":"failed""#,
         r#""active":"active","sub":"running""#,
     );
-    world.units(&recovered);
+    world.set_units(&recovered);
     let changed = std::time::Instant::now();
     assert!(pty.showing("all healthy"), "{}", pty.contents());
     assert!(
@@ -621,15 +621,15 @@ fn a_service_change_shows_within_six_seconds() {
     pty.send(b"q");
     assert!(pty.exit().success());
     // The refresh that saw it wrote none of its read's records (tui spec,
-    // "Verification notes": the refresh's run log): the systemctl
-    // children logged are the first load's three (no matched service has
-    // a timer, so no list-timers), and the change is logged.
+    // "Verification notes": the refresh's run log): the list is logged
+    // once, for the first load, with no systemctl child (the bus,
+    // ADR-032), and the change is logged.
     let log = world.log();
     let children = log
         .lines()
         .filter(|line| line.contains("child started") && line.contains("systemctl"))
         .count();
-    assert_eq!(children, 3, "{log}");
+    assert_eq!(children, 0, "{log}");
     assert_eq!(log.matches("systemd services listed").count(), 1, "{log}");
     assert!(
         log.lines()

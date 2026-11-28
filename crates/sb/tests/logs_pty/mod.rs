@@ -1,5 +1,5 @@
 //! Shared by `sb logs`' end-to-end tests (`logs.rs` and its
-//! `logs_containers` module): a test's world (a stand-in `systemctl`, the journal
+//! `logs_containers` module): a test's world (systemd on a fake bus, the journal
 //! and run log directories, the Docker daemon), and sb on a PTY of 100×30
 //! (portable-pty), its screen parsed through vt100 as it arrives.
 
@@ -14,6 +14,7 @@ use portable_pty::{
 };
 use rustix::fs::{Mode, OFlags, open};
 use rustix::termios::{LocalModes, tcgetattr};
+use sb_host::bus::testing::{FakeBus, World as Bus};
 use sb_host::journal::testing::follow_slot::{self, Slot};
 
 use crate::common;
@@ -21,11 +22,13 @@ use crate::common;
 /// How long a test waits for the screen or for sb to exit.
 pub const WAIT: Duration = Duration::from_secs(20);
 
-/// One test's world: the stand-in `systemctl`, the journal directory, the
-/// run log's directory, and the Docker daemon (by default none: the test
-/// environment's socket that doesn't exist).
+/// One test's world: systemd on a fake bus (sb-host's `bus::testing`,
+/// at `DBUS_SYSTEM_BUS_ADDRESS`), or no bus at all; the journal directory,
+/// the run log's directory, and the Docker daemon (by default none: the
+/// test environment's socket that doesn't exist).
 pub struct World {
     pub dir: tempfile::TempDir,
+    bus: Option<FakeBus>,
     docker_host: Option<String>,
     /// The follow slot of a world whose service's log is followed
     /// ([`World::follows`]).
@@ -33,45 +36,33 @@ pub struct World {
 }
 
 impl World {
-    /// A world whose `systemctl` answers each listing with the file of
-    /// its name, and `show` with nothing (no times).
+    /// A world whose systemd lists the units and unit files of these
+    /// systemctl tables (`list-units`' and `list-unit-files`' JSON), with
+    /// no times or timers.
     pub fn new(units: &str, unit_files: &str) -> Self {
-        let world = Self::with_script(
-            "case \"$1\" in\n\
-             list-units) cat \"$WORLD/units.json\" ;;\n\
-             list-unit-files) cat \"$WORLD/files.json\" ;;\n\
-             list-timers) echo '[]' ;;\n\
-             show) ;;\n\
-             *) exit 9 ;;\n\
-             esac\n",
-        );
-        world.units(units);
-        std::fs::write(world.dir.path().join("files.json"), unit_files).expect("files");
+        let mut world = Self::without_bus();
+        world.bus = Some(FakeBus::start(Bus::from_systemctl_json(units, unit_files)));
         world
     }
 
-    /// The stand-in `systemctl`'s answer to `list-units` from now on:
-    /// written beside it, then renamed over it, so a listing running
-    /// meanwhile reads the old answer or the new one, never half of one
-    /// (rename(2) replaces the name atomically).
-    pub fn units(&self, units: &str) {
-        let path = self.dir.path().join("units.json");
-        let new = self.dir.path().join("units.json.new");
-        std::fs::write(&new, units).expect("units");
-        std::fs::rename(&new, &path).expect("units in place");
+    /// The same world's units changed to these (systemctl's `list-units`
+    /// JSON), its unit files kept: swapped whole under the fake's lock,
+    /// which each of its answers holds while it reads them, so a listing
+    /// running meanwhile reads the old units or the new ones, never half
+    /// of them.
+    pub fn set_units(&self, units: &str) {
+        let units = Bus::from_systemctl_json(units, "[]").units;
+        self.bus
+            .as_ref()
+            .expect("a bus")
+            .update(|world| world.units = units);
     }
 
-    /// A world whose `systemctl` is `script`, `$WORLD` its directory.
-    pub fn with_script(script: &str) -> Self {
+    /// A world with no bus: its address names a socket that isn't there.
+    pub fn without_bus() -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).expect("bin");
-        let program = bin.join("systemctl");
-        let world = dir.path().display().to_string();
-        sb_cli_core::testing::write_program(
-            &program,
-            format!("#!/bin/sh\nWORLD='{world}'\n{script}"),
-        );
         // A refusing `sudo` first on `PATH`, never the host's: a run that
         // isn't root relaunches through sudo (`logs` needs root), so a test
         // that runs one without the root gate fails, saying why.
@@ -83,6 +74,7 @@ impl World {
         std::fs::create_dir(dir.path().join("logs")).expect("logs");
         Self {
             dir,
+            bus: None,
             docker_host: None,
             follow: OnceLock::new(),
         }
@@ -108,9 +100,8 @@ impl World {
     }
 
     /// The environment of every run: `common::apply_sb_env`'s, then the
-    /// world's: the run log's and the journal's directories, the stand-ins
-    /// (`systemctl`, the refusing `sudo`) first on `PATH`, and the daemon
-    /// if one was given.
+    /// world's: the run log's and the journal's directories, its bus, the
+    /// refusing `sudo` first on `PATH`, and the daemon if one was given.
     pub fn envs(&self) -> Vec<(String, Option<String>)> {
         let mut extra = vec![
             (
@@ -118,6 +109,13 @@ impl World {
                 self.dir.path().join("logs").display().to_string(),
             ),
             ("SB_JOURNAL_DIR", self.journal().display().to_string()),
+            (
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                self.bus.as_ref().map_or_else(
+                    || format!("unix:path={}", self.dir.path().join("no-bus").display()),
+                    |bus| bus.address().to_string(),
+                ),
+            ),
             (
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.dir.path().join("bin").display()),

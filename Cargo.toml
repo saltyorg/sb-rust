@@ -113,6 +113,13 @@ procfs = { version = "0.18.0", default-features = false }
 # rTorrent's XML-RPC in sb motd (motd spec, Tech Stack; plan decision 8).
 quick-xml = "0.42.0"
 sysinfo = { version = "0.40.0", default-features = false, features = ["system"] }
+# The system bus for sb-host's service list and logind's sessions
+# (ADR-032): no default features (no async-io runtime, no object server),
+# tokio's runtime and client proxies; sb-host's `testing` feature adds the
+# server half for its fake bus. zbus_systemd's generated login1 and
+# systemd1 proxies on the same zbus.
+zbus = { version = "6.5.0", default-features = false, features = ["tokio", "proxy"] }
+zbus_systemd = { version = "0.26201.0", default-features = false, features = ["login1", "systemd1", "zbus-async-tokio"] }
 # The systemd-coredump user's uid and the ownership user's ids (host spec,
 # decision 2), with only `user`. 0.31 since 2026-11-18 (the maintainer):
 # portable-pty, a test dependency only since exec decision 15, keeps its

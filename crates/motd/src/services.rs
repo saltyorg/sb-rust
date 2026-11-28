@@ -2,11 +2,11 @@
 //! motd.yml's `systemd` additions and display names, written as sb-go's
 //! `GetSystemdServicesInfo` writes it (`motd/systemd.go`).
 //!
-//! Library-backed: the list is sb-host's `Systemd::services` (systemctl's
-//! JSON tables through sb-exec), its durations sb-host's
+//! Library-backed: the list is sb-host's `Systemd::services` (systemd's
+//! manager over D-Bus, ADR-032), its durations sb-host's
 //! `format_duration` and `format_next_in`; the time is jiff's. motd's own
 //! code is sb-go's display names, sort and line texts (domain logic), and
-//! the names and states from systemctl go through term-ui's `DisplayText`
+//! the names and states from systemd go through term-ui's `DisplayText`
 //! (decision 24).
 
 use serde_json::json;
@@ -50,7 +50,7 @@ const DEFAULT_NAMES: [(&str, &str); 5] = [
 /// each, sorted by display name, or an error line. Without a usable
 /// motd.yml (none, or one with issues) the default filters and names
 /// apply (decision 3). `token` is the section's cap: cancelling it ends
-/// every systemctl call.
+/// every bus call.
 pub async fn services(
     systemd: &Systemd,
     settings: Option<&config::Systemd>,
@@ -187,13 +187,12 @@ fn joined(state: &str, sub: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::time::Duration;
 
+    use sb_host::bus::testing::{FakeBus, Unit, World};
     use sb_host::systemd::Timer;
 
     use super::*;
-    use crate::packages::tests::{SPAWNS, stand_in};
 
     fn at(text: &str) -> Timestamp {
         text.parse().unwrap()
@@ -299,7 +298,7 @@ mod tests {
         let mut failed = job.clone();
         failed.active = "failed".to_string();
         assert_eq!(status(&failed, now, &plain), "failed");
-        // States from systemctl are drawn safe.
+        // States from systemd are drawn safe.
         assert_eq!(
             status(&service("x", "re\x1b[2Jloading", ""), now, &plain),
             "reloading"
@@ -391,31 +390,19 @@ mod tests {
         );
     }
 
-    /// A stand-in systemctl that lists `units` (unit, active, sub), has no
-    /// unit files or timers, and knows no times.
-    fn systemctl(dir: &Path, units: &[(&str, &str, &str)]) -> Systemd {
-        let rows: Vec<String> = units
-            .iter()
-            .map(|(unit, active, sub)| {
-                format!(
-                    r#"{{"unit":"{unit}.service","load":"loaded","active":"{active}","sub":"{sub}","description":"x"}}"#
-                )
-            })
-            .collect();
-        let path = dir.join("systemctl");
-        stand_in(
-            &path,
-            &format!(
-                r#"case "$1" in
-  list-units) echo '[{}]' ;;
-  list-unit-files|list-timers) echo '[]' ;;
-  show) ;;
-  *) exit 9 ;;
-esac"#,
-                rows.join(",")
-            ),
-        );
-        Systemd::new().with_program(path)
+    /// A fake bus that lists `units` (unit, active, sub), with no unit
+    /// files, timers or times, and systemd on it.
+    fn on_bus(units: &[(&str, &str, &str)]) -> (FakeBus, Systemd) {
+        let world = World {
+            units: units
+                .iter()
+                .map(|(unit, active, sub)| Unit::new(&format!("{unit}.service"), active, sub))
+                .collect(),
+            ..World::default()
+        };
+        let bus = FakeBus::start(world);
+        let systemd = Systemd::new().with_bus(bus.bus());
+        (bus, systemd)
     }
 
     fn settings(enabled: bool, additional: &[&str], names: &[(&str, &str)]) -> config::Systemd {
@@ -433,17 +420,12 @@ esac"#,
     /// apply; without motd.yml only the defaults show.
     #[tokio::test]
     async fn configured_names_join_the_defaults() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let systemd = systemctl(
-            dir.path(),
-            &[
-                ("docker", "active", "running"),
-                ("rclone_vfs", "failed", "failed"),
-                ("ssh", "active", "running"),
-                ("saltbox_managed_mergerfs", "inactive", "dead"),
-            ],
-        );
+        let (_bus, systemd) = on_bus(&[
+            ("docker", "active", "running"),
+            ("rclone_vfs", "failed", "failed"),
+            ("ssh", "active", "running"),
+            ("saltbox_managed_mergerfs", "inactive", "dead"),
+        ]);
         let token = CancellationToken::new();
         let plain = Paint::plain();
         let configured = settings(
@@ -463,13 +445,11 @@ esac"#,
         );
     }
 
-    /// `enabled: false` hides the section without asking systemctl; no
+    /// `enabled: false` hides the section without asking systemd; no
     /// service matched hides it too.
     #[tokio::test]
     async fn disabled_or_nothing_matched_is_hidden() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let systemd = Systemd::new().with_program(dir.path().join("absent"));
+        let (bus, systemd) = on_bus(&[]);
         let token = CancellationToken::new();
         let off = settings(false, &[], &[]);
         assert_eq!(
@@ -478,7 +458,8 @@ esac"#,
                 .text,
             ""
         );
-        let systemd = systemctl(dir.path(), &[("ssh", "active", "running")]);
+        assert_eq!(bus.calls(), Vec::<String>::new());
+        let (_bus, systemd) = on_bus(&[("ssh", "active", "running")]);
         assert_eq!(
             services(&systemd, None, &Paint::plain(), &token).await.text,
             ""
@@ -489,11 +470,10 @@ esac"#,
     /// in the error colour.
     #[tokio::test]
     async fn a_failing_list_is_an_error_line() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("systemctl");
-        stand_in(&path, "echo 'Failed to connect to bus\nsecond' >&2; exit 1");
-        let systemd = Systemd::new().with_program(&path);
+        let mut world = World::default();
+        world.failing.insert("ListUnitsByPatterns".into());
+        let bus = FakeBus::start(world);
+        let systemd = Systemd::new().with_bus(bus.bus());
         let token = CancellationToken::new();
         let text = services(&systemd, None, &Paint::plain(), &token).await.text;
         assert!(
@@ -507,15 +487,14 @@ esac"#,
         assert!(text.ends_with("\x1b[0m"), "{text:?}");
     }
 
-    /// The section's cap reaches systemctl through the token: cancelling
-    /// it ends a hanging call at once, not at its 10 s.
+    /// The section's cap reaches the bus calls through the token:
+    /// cancelling it ends a hanging call at once, not at its 10 s.
     #[tokio::test]
     async fn cancelling_the_token_ends_a_hanging_list() {
-        let _spawns = SPAWNS.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("systemctl");
-        stand_in(&path, "exec sleep 60");
-        let systemd = Systemd::new().with_program(&path);
+        let mut world = World::default();
+        world.hanging.insert("ListUnitsByPatterns".into());
+        let bus = FakeBus::start(world);
+        let systemd = Systemd::new().with_bus(bus.bus());
         let token = CancellationToken::new();
         let cancel = token.clone();
         let plain = Paint::plain();
