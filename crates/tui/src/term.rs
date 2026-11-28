@@ -1101,9 +1101,31 @@ mod tests {
         Duration::from_millis(n)
     }
 
+    /// How long, in the tests' paused time, a loop may run before the test
+    /// fails: past every script's last event (a minute at most). Paused
+    /// time jumps ahead whenever the runtime has nothing to do, so a loop
+    /// left waiting fails here at once, and one drawing or ticking forever
+    /// within seconds, instead of hanging the test run
+    /// (tokio 1.54.1, `time::pause`'s auto-advance:
+    /// <https://docs.rs/tokio/1.54.1/tokio/time/fn.pause.html>).
+    const LOOP_BOUND: Duration = Duration::from_secs(3600);
+
+    /// The same in real time, for the tests that run the loop without
+    /// pausing time: far past their few milliseconds.
+    const REAL_LOOP_BOUND: Duration = Duration::from_secs(20);
+
+    /// Await `run`, failing the test with `what` if it still runs at
+    /// `bound`.
+    async fn ended<T>(bound: Duration, what: &str, run: impl Future<Output = T>) -> T {
+        tokio::time::timeout(bound, run)
+            .await
+            .unwrap_or_else(|_| panic!("{what} still ran after {bound:?}"))
+    }
+
     /// Run the loop on a 20×2 test terminal, each of `events` sent at its
     /// time from the start (then the channel stays open, so the loop
-    /// waits), with `wake` as the sources' wake.
+    /// waits), with `wake` as the sources' wake; a loop still running at
+    /// [`LOOP_BOUND`] fails the test.
     async fn run_with(
         app: &mut Script,
         events: Vec<(Duration, Event)>,
@@ -1120,10 +1142,13 @@ mod tests {
             }
             std::future::pending::<()>().await;
         };
-        tokio::select! {
-            ending = run_loop(&mut terminal, &mut rx, app, token, wake) => ending,
-            () = feed => unreachable!("the feed never ends"),
-        }
+        let ran = async {
+            tokio::select! {
+                ending = run_loop(&mut terminal, &mut rx, app, token, wake) => ending,
+                () = feed => unreachable!("the feed never ends"),
+            }
+        };
+        ended(LOOP_BOUND, "the loop (paused time)", ran).await
     }
 
     async fn run(
@@ -1432,7 +1457,12 @@ mod tests {
             .backend()
             .assert_buffer_lines(["draw 1              ", "                    "]);
         tx.send(Event::Input(char_key('q'))).expect("send");
-        let ending = run_loop(&mut terminal, &mut rx, &mut app, &token, &Notify::new()).await;
+        let ending = ended(
+            LOOP_BOUND,
+            "the loop (paused time)",
+            run_loop(&mut terminal, &mut rx, &mut app, &token, &Notify::new()),
+        )
+        .await;
         assert_eq!(ending.expect("ends"), Ending::Quit);
     }
 
@@ -1493,7 +1523,12 @@ mod tests {
         assert!(ran.is_err(), "the loop waits for input");
         tx.send(Event::Input(key(KeyCode::Char('c'), KeyModifiers::CONTROL)))
             .expect("send");
-        let ending = run_loop(&mut terminal, &mut rx, &mut viewer, &token, &wake).await;
+        let ending = ended(
+            REAL_LOOP_BOUND,
+            "the loop",
+            run_loop(&mut terminal, &mut rx, &mut viewer, &token, &wake),
+        )
+        .await;
         assert_eq!(ending.expect("ends"), Ending::Interrupted);
         terminal.backend().assert_buffer_lines([
             "app  service  following       ",
@@ -1539,13 +1574,16 @@ mod tests {
         let mut app = Script::default();
         let cancel = token.clone();
         let wake = Notify::new();
-        let (ending, ()) = tokio::join!(
-            run_loop(&mut terminal, &mut rx, &mut app, &token, &wake),
-            async move {
-                tokio::task::yield_now().await;
-                cancel.cancel();
-            }
-        );
+        let (ending, ()) = ended(REAL_LOOP_BOUND, "the loop", async {
+            tokio::join!(
+                run_loop(&mut terminal, &mut rx, &mut app, &token, &wake),
+                async move {
+                    tokio::task::yield_now().await;
+                    cancel.cancel();
+                }
+            )
+        })
+        .await;
         assert_eq!(ending.expect("ends"), Ending::Cancelled);
     }
 
@@ -1569,12 +1607,16 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         drop(tx);
         let mut app = Script::default();
-        let err = run_loop(
-            &mut terminal,
-            &mut rx,
-            &mut app,
-            &CancellationToken::new(),
-            &Notify::new(),
+        let err = ended(
+            REAL_LOOP_BOUND,
+            "the loop",
+            run_loop(
+                &mut terminal,
+                &mut rx,
+                &mut app,
+                &CancellationToken::new(),
+                &Notify::new(),
+            ),
         )
         .await
         .expect_err("fails");
@@ -1641,7 +1683,12 @@ mod tests {
         assert_eq!(app.wakes, [1], "after the input, once");
         assert_eq!(app.draws, 2, "the first frame, then the wake's");
         tx.send(Event::Input(char_key('q'))).expect("send");
-        let ending = run_loop(&mut terminal, &mut rx, &mut app, &token, &wake).await;
+        let ending = ended(
+            LOOP_BOUND,
+            "the loop (paused time)",
+            run_loop(&mut terminal, &mut rx, &mut app, &token, &wake),
+        )
+        .await;
         assert_eq!(ending.expect("ends"), Ending::Quit);
     }
 
@@ -1686,7 +1733,12 @@ mod tests {
     /// Collect what the event task sends until it stops.
     async fn sent(input: Vec<io::Result<Input>>) -> Vec<Event> {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        read_events(stream::iter(input), tx, Arc::default()).await;
+        ended(
+            LOOP_BOUND,
+            "the event task (paused time)",
+            read_events(stream::iter(input), tx, Arc::default()),
+        )
+        .await;
         let mut events = Vec::new();
         while let Ok(event) = rx.try_recv() {
             events.push(event);
@@ -1745,7 +1797,12 @@ mod tests {
         use crossterm::event::{MouseEvent, MouseEventKind};
         let mouse = Arc::new(Mutex::new(None));
         let (tx, _rx) = mpsc::unbounded_channel();
-        read_events(stream::iter([Ok(char_key('a'))]), tx, Arc::clone(&mouse)).await;
+        ended(
+            REAL_LOOP_BOUND,
+            "the event task",
+            read_events(stream::iter([Ok(char_key('a'))]), tx, Arc::clone(&mouse)),
+        )
+        .await;
         assert_eq!(*mouse.lock().expect("lock"), None);
         let report = Input::Mouse(MouseEvent {
             kind: MouseEventKind::Moved,
@@ -1755,7 +1812,12 @@ mod tests {
         });
         let before = std::time::Instant::now();
         let (tx, _rx) = mpsc::unbounded_channel();
-        read_events(stream::iter([Ok(report)]), tx, Arc::clone(&mouse)).await;
+        ended(
+            REAL_LOOP_BOUND,
+            "the event task",
+            read_events(stream::iter([Ok(report)]), tx, Arc::clone(&mouse)),
+        )
+        .await;
         let at = mouse.lock().expect("lock").expect("kept");
         assert!(at >= before);
     }
@@ -1805,7 +1867,12 @@ mod tests {
         drop(rx);
         // Returns at its first send instead of running forever.
         let input = stream::iter([Ok(char_key('b'))]).chain(stream::pending());
-        read_events(input, tx, Arc::default()).await;
+        ended(
+            LOOP_BOUND,
+            "the event task, its loop gone, (paused time)",
+            read_events(input, tx, Arc::default()),
+        )
+        .await;
     }
 
     /// What reaches the terminal, each write as it came.

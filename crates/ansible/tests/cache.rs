@@ -361,15 +361,27 @@ async fn ctrl_c_during_a_listing_writes_nothing() {
     let ctrl_c = shutdown.clone();
     let pid = world.settings().join("argv.pid");
     // What cli-core's signals thread does for SIGINT, once the listing
-    // runs.
+    // runs. A listing whose start isn't seen within `wait_for`'s 30 s
+    // fails the test, naming its file, rather than hanging it: the signal
+    // still goes, so the listing ends, then the task panics, which
+    // `pressed` shows.
     let pressed = tokio::spawn(async move {
-        while !pid.exists() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let seen = wait_for(std::slice::from_ref(&pid)).await;
         ctrl_c.signalled(2);
+        assert!(
+            seen,
+            "{} never appeared: the listing's start wasn't seen",
+            pid.display()
+        );
     });
     let mut cache = TagCache::load(&world.root());
-    let ran = call_with(&world, &mut cache, false, &shutdown).await;
+    // The listing ends at the Ctrl-C, or the test fails naming it.
+    let ran = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        call_with(&world, &mut cache, false, &shutdown),
+    )
+    .await
+    .expect("the listing still ran 60 s after its start was awaited");
     pressed.await.expect("pressed");
     assert_eq!(ran.result, Err("step: exit code 1".to_string()));
     assert!(ran.screen.contains("interrupted"), "{}", ran.screen);

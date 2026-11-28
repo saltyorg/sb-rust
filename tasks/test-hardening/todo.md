@@ -82,7 +82,7 @@ invented; no test reads the host's data.
 
 - [x] 4.1a: the coverage run ends a hung test; the release-build run
       under `cargo test` inside `timeout` (Q4); CONSTRAINTS.md.
-- [ ] 4.1b: the hang-shaped tests bound themselves.
+- [x] 4.1b: the hang-shaped tests bound themselves.
 - [ ] 4.2: signal tests end on events and on bounds measured at the
       moment.
 - [ ] 4.3: the double-click tests stretch the drain instead of retrying.
