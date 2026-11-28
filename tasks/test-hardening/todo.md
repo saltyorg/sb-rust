@@ -91,10 +91,9 @@ invented; no test reads the host's data.
       helper fails out loud.
 - [x] 4.6: thin PTY and motd margins.
 - [x] 4.7: negative waits become recorded order; the redundant sleeps go.
-- [ ] 4.8: test orphans close their output, and a leak fails the
-      release-build run (the orphans are done; the leak timeout in
-      .config/nextest.toml waits for the maintainer's floor-guard
-      approval).
+- [x] 4.8: test orphans close their output, and a leak fails the
+      release-build run (the leak timeout approved by the maintainer,
+      2026-11-28).
 - [x] 4.9: the journal matrix scripts wait for state and stop the right
       process.
 - [x] 3.10b: hangup's doubled hangup and update's early Ctrl-C decide

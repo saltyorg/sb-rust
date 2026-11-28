@@ -33,8 +33,8 @@ fail-fast = { max-fail = 1, terminate = "immediate" }
 # doesn't hold a line for each of thousands of passing tests, yet a test
 # that is slow under the host's load still shows its 30 s warning before
 # it fails, and a test whose child kept its output open after it ended
-# (https://nexte.st/docs/features/leaky-tests/) is named (LEAK) rather
-# than only counted in the summary. During the run "leak" is the level
+# (https://nexte.st/docs/features/leaky-tests/) is named (LEAK-FAIL,
+# below) rather than only counted in the summary. During the run "leak" is the level
 # above "slow"; at the end it is above "skip", so the gate's skipped
 # tests, none today, are listed too (nextest-runner 0.129.0's order,
 # https://docs.rs/crate/nextest-runner/0.129.0/source/src/reporter/displayer/status_level.rs;
@@ -45,6 +45,13 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 fail-fast = false
 status-level = "leak"
 final-status-level = "leak"
+# A test whose child inherited the test's stdout or stderr and still
+# holds it 500 ms after the test ended fails (LEAK-FAIL) instead of only
+# being named (https://nexte.st/docs/features/leaky-tests/,
+# `result = "fail"`; checked on cargo-nextest 0.9.151). nextest sees only
+# children that inherited the test's own output: a child with pipes of
+# its own, as sb-exec gives every piped child, isn't seen.
+leak-timeout = { period = "500ms", result = "fail" }
 
 # The journal-follow tests a few at a time (maintainer, 2026-11-21): each
 # holds an inotify instance while it follows, and with every test at
