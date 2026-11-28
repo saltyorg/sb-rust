@@ -143,3 +143,42 @@ a cache of 251 Saltbox and 48 Sandbox tags.
    help on every candidate, so none is described); 21 described
    top-level entries on `COMP_TYPE` 63, 4.9-5.1 ms, against 4.9-5.1 ms
    for the names.
+
+## sb under another name beside sb-go (2026-11-28)
+
+Verified for the completion spec's "Names" (verification item 7).
+
+**Software:** sb's release build with `clap_complete` 4.6.11, the
+three releases' shells as in the table above, and their sudo (1.9.9,
+1.9.15p5, sudo-rs 0.2.13).
+
+**Method:** the last phase of `crates/completion/tests/shells.sh` on
+22.04, 24.04 and 26.04. `/usr/local/bin/sb` is an invented stand-in for
+sb-go: a script that answers cobra's `__complete` with a candidate of
+its own (`version-from-standin`) and logs any other run, with a file of
+its own, carrying sb-go's marker, in each shell's directory. sb is a
+copy `/usr/local/bin/sb2` and a symlink `/usr/local/bin/sb3` to
+`/opt/sbr/sb`. Each name's `completion install` runs as root, then as
+a user through sb's relaunch (a sudo rule of `ALL`, and for `sb3` one
+naming only `/opt/sbr/sb`); then each shell's Tab in tmux, as above,
+and again with `SB_COMPLETE=<shell> sb2` sourced in the user's rc file
+and sb's installed files removed.
+
+**Results, the same on all three releases:**
+
+1. **Each name installs its own files only:** `sb2`'s and `sb3`'s files
+   in each shell's directory, each calling `/usr/local/bin/sb2` or
+   `/usr/local/bin/sb3`; the stand-in's three files keep their SHA-256
+   after every install, as root and through sudo, and after the sourced
+   stubs. Under the rule naming only `/opt/sbr/sb`, the relaunch with
+   `--invoked-as=sb3` runs and writes `sb3`'s files.
+2. **Tab:** `sb2 vers` and `sb3 vers` complete to `version`, from the
+   installed files and from the sourced stubs, and `sb vers` to the
+   stand-in's `version-from-standin`; the stand-in ran only with
+   `__complete`.
+3. **Before the change** (the same phase on the previous build): `sb3
+   completion install`, as root and through sudo, rewrote the stand-in's
+   three files, after which `sb vers` completed from sb in every shell;
+   the sourced stubs registered `sb`, so `sb2 vers` got nothing and `sb
+   vers` was answered by sb. The copy `sb2` already installed its own
+   files only.

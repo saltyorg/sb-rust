@@ -61,7 +61,9 @@ running command's `/proc/<pid>/cmdline` read.
   asks for a password, sudo-rs refuses), and so is a variable named in
   `--preserve-env` that is set (`sorry, you are not allowed to set the
   following environment variables`); one that isn't set is skipped.
-  With `ALL`, all three run.
+  With `ALL`, all three run. A rule that names sb with fixed arguments
+  (`... /usr/local/bin/sb update`) allows only those, so it refuses the
+  extra argument too (sudoers(5), "Cmnd_List"); Saltbox's user has `ALL`.
 - **Consequence (completion spec, "Names"):** sb's relaunch carries the
   invoked name as an argument of its own, `--invoked-as=<name>`, and
   only when argv[0]'s file name differs from the executable's.

@@ -236,7 +236,9 @@ it).
     `--preserve-env`, or the symlink's path given to sudo: under a rule
     naming sb's path without SETENV, sudo 1.9.9, 1.9.15p5 and sudo-rs
     0.2.13 refuse both (docs/platform-notes/exec-processes.md). An
-    `sb update` run as `sb` passes nothing new.
+    `sb update` run as `sb` passes nothing new; a rule naming sb with
+    fixed arguments refuses an alias's relaunch now (Saltbox's user has
+    `ALL`).
 - **Shells** are looked for in `/usr/local/bin`, `/usr/bin` and `/bin`
   only (not `PATH`), as sb-go.
 - **Bash:** needs `/usr/share/bash-completion/bash_completion` (else
@@ -494,8 +496,8 @@ the test's directory.
 - **Another name, through the binary:** the test build copied as `sb2`
   (cli-core's `copy_program`): `generate bash`, `zsh` and `fish` and
   `SB_COMPLETE=<shell> sb2` register `sb2` and call it; `completion
-  install` and `update`'s refresh run as `sb2`, and the relaunch's
-  arguments carry the name of a symlink.
+  install` runs as `sb2` and as a symlink `sb3`, `update`'s refresh as
+  `sb3`, and the relaunch's arguments carry the name of a symlink.
 - **Real shells, in containers, by hand and capped** (`shells.sh`; one
   container at a time, `systemd-run --scope -p MemoryMax=... -p
   CPUQuota=...`): `ubuntu:22.04`, `24.04`, `26.04` with bash and
@@ -560,6 +562,13 @@ the test's directory.
    relaunch, and after each shell's `SB_COMPLETE=<shell> sb2` sourced;
    the stand-in never runs without its `__complete`. Each assertion is
    shown to fail on the code before the change.
+   *Settled (2026-11-28):* tests/shells.sh's last phase, on all three
+   releases, including a user whose sudo rule names only sb's file
+   (docs/platform-notes/shell-completion.md). The copy `sb2` already
+   installed its own files only before the change; the symlink, the
+   stubs and the relaunch did not. `update`'s refresh is checked through
+   the binary (tests/update.rs), as a real update needs a Saltbox
+   install the container doesn't have.
 
 ## Boundaries
 
