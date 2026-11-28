@@ -100,7 +100,7 @@ invented; no test reads the host's data.
       2026-11-27).
 - [ ] 4.10: the `containers` job rehearsal, opt-in, before each release
       tag and at `full` on its triggers (the maintainer, 2026-11-27).
-- [ ] 4.11: the four hand-run suites hand their outputs back (the
+- [x] 4.11: the four hand-run suites hand their outputs back (the
       maintainer, 2026-11-27).
 - [ ] Checkpoint: the rehearsal, `full <batch start>`, the journal matrix
       and fuzz harness, no orphaned processes.

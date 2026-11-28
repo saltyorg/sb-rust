@@ -23,9 +23,11 @@
 # script itself offline mounts a stand-in at
 # /usr/local/bin/ansible-playbook and adds `--network none`.
 #
-# Results are in target/ansible-container/. After a run with a real
-# ansible-core where every check passed, the listing is copied to
-# fixtures/list-tags-real.txt.
+# Results are in target/ansible-container/, handed back to the caller by
+# the container's root (a caller that isn't root can then remove them, as
+# the next run does). After a run with a real ansible-core where every
+# check passed, the listing is copied to fixtures/list-tags-real.txt
+# (which takes a caller that may write the tree).
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 bin=${SB_BIN:-target/debug/sb}
@@ -39,9 +41,20 @@ fixtures=$PWD/crates/ansible/tests/fixtures
 out=$PWD/target/ansible-container
 rm -rf "$out"
 mkdir -p "$out"
+owner=$(id -u):$(id -g)
+# Paths under DIR not handed back to its caller: not its own, or a
+# directory it can't write to, and find's errors on any it can't read.
+# A root caller can remove anything, so only a caller that isn't root
+# finds one.
+not_removable() { # dir
+  find "$1" \( ! -user "$(id -u)" -o -type d ! -writable \) -print 2>&1 || true
+}
 # shellcheck disable=SC2317 # called by the EXIT trap
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
+status=0
+# Whatever the run's result, the container's root hands what it wrote back
+# (shells.sh's wrapper: the container goes with --rm, so inside it).
 # shellcheck disable=SC2086 # word splitting gives SBA_DOCKER_OPTS's options
 docker run --rm --init --name "$name" --memory 4g --cpus 2 \
   -e ANSIBLE_CORE="${ANSIBLE_CORE:-2.21.3}" \
@@ -50,7 +63,10 @@ docker run --rm --init --name "$name" --memory 4g --cpus 2 \
   -v "$PWD/crates/sb/tests/fixtures/detect-virt/none:/detect-virt:ro" \
   -v "$out:/out" \
   ${SBA_DOCKER_OPTS:-} \
-  ubuntu:24.04 bash /check/inside.sh
+  ubuntu:24.04 bash -c 'bash /check/inside.sh; s=$?; chown -R "$1" /out || s=1; exit "$s"' _ "$owner" || status=$?
+left=$(not_removable "$out")
+[ -z "$left" ] || { printf 'container.sh: not removable by %s:\n%s\n' "$owner" "$left" >&2; exit 1; }
+[ "$status" = 0 ] || { echo "container.sh: a check failed; results in $out" >&2; exit "$status"; }
 echo "container.sh: every check passed; versions:"
 cat "$out/versions.txt"
 # A stand-in's listing (a dry run) never replaces the fixture.

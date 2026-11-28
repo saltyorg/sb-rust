@@ -36,8 +36,10 @@
 # options, such as `--cpuset-cpus` to pin its cores. Inside it sb reaches
 # Ubuntu's apt mirrors, the release metadata proxy, GitHub (uv, Python and
 # saltbox.fact releases) and PyPI, as gha does on Saltbox's CI; the host's
-# own trees are never mounted. Logs go to target/gha-matrix/<release>/;
-# the last line per release is its result.
+# own trees are never mounted. Logs go to target/gha-matrix/<release>/,
+# handed back to the caller by the container's root (a caller that
+# isn't root can then remove them, as the next run does); the last line
+# per release is its result.
 set -euo pipefail
 [ -x "${SBG_SB:-}" ] || { echo "gha-matrix.sh: SBG_SB must name an executable" >&2; exit 2; }
 saltbox=${SBG_SALTBOX:-}
@@ -136,6 +138,15 @@ echo "RESULT: $rel ($(. /etc/os-release && echo "$VERSION")): passed; $uv, $ansi
 EOS
 }
 
+owner=$(id -u):$(id -g)
+# Paths under DIR not handed back to its caller: not its own, or a
+# directory it can't write to, and find's errors on any it can't read.
+# A root caller can remove anything, so only a caller that isn't root
+# finds one.
+not_removable() { # dir
+  find "$1" \( ! -user "$(id -u)" -o -type d ! -writable \) -print 2>&1 || true
+}
+
 for rel in "${releases[@]}"; do
   rm -rf "${out:?}/$rel"
   mkdir -p "$out/$rel"
@@ -157,8 +168,12 @@ for rel in "${releases[@]}"; do
   # An hour at most: a hung download ends the run, not only the 3 h sleep.
   timeout 3600 docker exec "$container" bash /sbtest/out/inner.sh "$rel" </dev/null 2>&1 \
     | tee "$out/$rel/summary.log" || status=$?
+  # Whatever the run's result: the container's root wrote the logs.
+  docker exec "$container" chown -R "$owner" /sbtest/out || status=1
   docker rm -fv "$container" >/dev/null 2>&1 || true
   container=""
+  left=$(not_removable "$out/$rel")
+  [ -z "$left" ] || { printf 'gha-matrix.sh: %s: not removable by %s:\n%s\n' "$rel" "$owner" "$left" >&2; exit 1; }
   [ "$status" = 0 ] || { echo "gha-matrix.sh: $rel failed; logs in $out/$rel" >&2; exit 1; }
   grep -q "^RESULT: $rel .*: passed;" "$out/$rel/summary.log" \
     || { echo "gha-matrix.sh: $rel ended without its result line; logs in $out/$rel" >&2; exit 1; }
