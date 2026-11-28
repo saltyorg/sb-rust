@@ -1185,6 +1185,16 @@ mod tests {
             named(root.path(), "sb3", "opt/x/sb"),
             Ok(pairs(&[("sb3", "usr/local/bin/sb3")]))
         );
+        // Each bin directory is looked in, not only the first: a symlink
+        // in /usr/bin, with none of its name in /usr/local/bin.
+        let root = names_root(
+            &["opt/x/sb", "usr/local/bin/other"],
+            &[("usr/bin/sb3", "opt/x/sb")],
+        );
+        assert_eq!(
+            named(root.path(), "sb3", "opt/x/sb"),
+            Ok(pairs(&[("sb3", "usr/bin/sb3")]))
+        );
     }
 
     /// sb-rust installed over sb-go at `usr/local/bin/sb`, as install.sh
