@@ -20,8 +20,13 @@
 # sshd is the writer under test) and run without PAM, which a user
 # namespace can't give its loginuid; a user logs in over SSH twice, once
 # logged out and once left logged in. The checks: wtmp's size is a
-# multiple of 400 bytes, and sb's Last login is the open login, still
-# logged in, as `last -w` reads it where the release has it. Needs Docker
+# multiple of 400 bytes, and sb's Last login is the open login's record
+# (its user, source and date), with the end `last -w` gives it where the
+# release has `last`. In the user namespace the session's
+# /proc/<pid>/loginuid reads 4294967295 (PAM is off, and an unset or
+# unmapped loginuid reads as -1), so by `last`'s `is_phantom` the open
+# login reads gone, for `last` and sb alike: `sbuser at <date> from
+# 127.0.0.2`; the root has no journal for its end. Needs Docker
 # and network for the root and the packages; the container is removed on
 # exit.
 set -euo pipefail
@@ -41,6 +46,8 @@ cleanup() {
 }
 trap cleanup EXIT
 cp "$bin" "$work/sb"
+# Readable from the user namespace, whose root isn't the host's.
+chmod 755 "$work" "$work/sb"
 
 # Runs in the arm64 root, as the namespace's root.
 cat >"$work/inner.sh" <<'EOS'
@@ -66,33 +73,45 @@ cp /root/.ssh/id_ed25519.pub /home/sbuser/.ssh/authorized_keys
 chown -R sbuser: /home/sbuser/.ssh
 chmod 700 /home/sbuser/.ssh
 touch /var/log/wtmp
-/usr/sbin/sshd -p 2222 -o UsePAM=no -o PidFile=/run/sshd.pid -o ListenAddress=127.0.0.1
+# A devpts of the namespace's own: sshd chowns each session's pty to the
+# user, which the container's devpts refuses the namespace's root.
+mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5 devpts /dev/pts
+mount --bind /dev/pts/ptmx /dev/ptmx
+/usr/sbin/sshd -p 2222 -o UsePAM=no -o PidFile=/run/sshd.pid -o ListenAddress=127.0.0.1 -E /var/tmp/sshd.log
 o="-p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/var/tmp/known_hosts -o LogLevel=ERROR"
 # shellcheck disable=SC2086
-ssh -tt -b 127.0.0.1 $o sbuser@127.0.0.1 "sleep 1" </dev/null >/dev/null 2>&1
+ssh -tt -b 127.0.0.1 $o sbuser@127.0.0.1 "sleep 1" </dev/null >/var/tmp/ssh1.log 2>&1
 sleep 2
 # shellcheck disable=SC2086
-(setsid ssh -tt -b 127.0.0.2 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
+(setsid ssh -tt -b 127.0.0.2 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/var/tmp/ssh2.log 2>&1 &)
 for _ in $(seq 1 60); do [ "$(stat -c %s /var/log/wtmp)" -ge 800 ] && break; sleep 1; done
 sleep 2
 size=$(stat -c %s /var/log/wtmp)
 echo "  note  wtmp: $size bytes"
 if [ "$size" -gt 0 ] && [ $((size % 400)) -eq 0 ]; then echo "  ok    wtmp holds whole 400-byte records"; else
-  echo "  FAIL  wtmp's size $size is no multiple of 400"; fail=1; fi
+  echo "  FAIL  wtmp's size $size is no multiple of 400"; fail=1
+  for f in /var/tmp/ssh1.log /var/tmp/ssh2.log /var/tmp/sshd.log; do echo "$f:"; tail -n 5 "$f"; done 2>&1 | sed 's/^/        /'; fi
 shown=$(SB_LOG_DIR=/tmp/sb-log NO_COLOR=1 /w/sb motd --title '' --login | sed -n 's/^Last login: *//p')
 echo "  note  sb: $shown"
 case $shown in
-  "sbuser at "*" (still logged in) from 127.0.0.2") echo "  ok    the open login, still logged in" ;;
-  *) echo "  FAIL  not the open login"; fail=1 ;;
+  "sbuser at "*" from 127.0.0.2") echo "  ok    the open login's record" ;;
+  *) echo "  FAIL  not the open login's record"; fail=1 ;;
 esac
 if command -v last >/dev/null; then
   first=$(last -w -n 5 | grep -v '^reboot' | head -1)
+  echo "  note  last -w: $first"
   read -r user _ from day mon date time _ <<<"$first"
-  check "against last -w" "$shown" "$user at $day $mon $date $time (still logged in) from $from"
+  case $first in
+    *"still logged in"*) want="$user at $day $mon $date $time (still logged in) from $from" ;;
+    *"gone - no logout"*) want="$user at $day $mon $date $time from $from" ;;
+    *) want="(last -w: $first)" ;;
+  esac
+  check "against last -w" "$shown" "$want"
 fi
 kill "$(cat /run/sshd.pid)" 2>/dev/null || true
 exit $fail
 EOS
+chmod 644 "$work/inner.sh"
 
 status=0
 for rel in "${releases[@]}"; do

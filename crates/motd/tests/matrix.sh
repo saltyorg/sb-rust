@@ -19,10 +19,15 @@
 # Checks, in sb-go's texts:
 # - Last login under pam_motd, at real SSH logins as the user and as root
 #   from 127.0.0.1 to 127.0.0.4, each a source of its own: it shows the
-#   login before (sshd writes wtmp after the PAM session), ended on 22.04
-#   and 24.04 (`until HH:MM (duration)`) and gone on 26.04, which records
-#   no logout; a command without a terminal (127.0.0.5) sees the open
-#   login from 127.0.0.4, still logged in.
+#   login before (sshd writes wtmp after the PAM session), ended
+#   (`until HH:MM (duration)`: wtmp's logout on 22.04 and 24.04, logind's
+#   journal entries on 26.04, which records no logout), and on 26.04
+#   without an end after the login that left a process running (its
+#   session is still closing); a command without a terminal (127.0.0.5)
+#   sees the open login from 127.0.0.4, still logged in.
+# - A dropped client (the client killed) and a killed session (logind
+#   kills its processes) each read ended, on every release, the second
+#   timed on a journal of many entries.
 # - Last login and User Sessions run by hand, as root and as the user,
 #   against logind's own sessions (busctl: the login classes, not
 #   closing) and, where the release has it, `last -w -n 5`.
@@ -65,7 +70,7 @@ boot='
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
 apt-get install -y -qq ubuntu-minimal ubuntu-standard ubuntu-server openssh-server >/var/tmp/install.log 2>&1
-echo "install exit $?" >>/var/tmp/install.log
+echo "install status $?" >>/var/tmp/install.log
 touch /var/tmp/installed
 mount -o remount,rw /sys/fs/cgroup
 exec /sbin/init'
@@ -88,7 +93,7 @@ sb() {
   NO_COLOR=1 SB_LOG_DIR=/tmp/sb-log /sb motd --title '' "$@" | sed -E -e '/^$/d' -e 's/^[A-Za-z][A-Za-z ]*:  +//' -e 's/^ +//'
 }
 systemctl is-system-running --wait >/dev/null 2>&1 || systemctl --failed --no-legend
-tail -1 /var/tmp/install.log | grep -q 'install exit 0' || { echo "  FAIL  the seeds didn't install"; tail -5 /var/tmp/install.log; exit 1; }
+tail -1 /var/tmp/install.log | grep -qx 'install status 0' || { echo "  FAIL  the seeds didn't install"; tail -5 /var/tmp/install.log; exit 1; }
 echo "$rel: $(systemctl --version | head -1); glibc $(dpkg-query -W -f='${Version}' libc6); openssh $(dpkg-query -W -f='${Version}' openssh-server)"
 for p in wtmpdb libpam-wtmpdb lastlog2; do
   if dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii'; then echo "  FAIL  $p is installed: not a default install"; fail=1; fi
@@ -134,13 +139,13 @@ wait_for() { for _ in $(seq 1 40); do [ -s "/var/tmp/sbm-at-login.$1" ] && retur
 # user, still logged in. 5: the user, a command without a terminal.
 # shellcheck disable=SC2086
 ssh -tt -b 127.0.0.1 $o sbuser@127.0.0.1 "sleep 1" </dev/null >/dev/null 2>&1
-wait_for 0; sleep 1
+wait_for 0; sleep 2
 # shellcheck disable=SC2086
 ssh -tt -b 127.0.0.2 $o sbuser@127.0.0.1 "nohup sleep 600 >/dev/null 2>&1 & sleep 1" </dev/null >/dev/null 2>&1
 wait_for 1; sleep 1
 # shellcheck disable=SC2086
 ssh -tt -b 127.0.0.3 $o root@127.0.0.1 "sleep 1" </dev/null >/dev/null 2>&1
-wait_for 2; sleep 1
+wait_for 2; sleep 2
 # shellcheck disable=SC2086
 (setsid ssh -tt -b 127.0.0.4 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
 wait_for 3; sleep 1
@@ -151,16 +156,19 @@ wait_for 4; sleep 2
 # Under pam_motd, each login's Last login is the login before it.
 at_login() { sed -n 's/^Last login: *//p' "/var/tmp/sbm-at-login.$1"; }
 check "at login 1 under pam_motd" "$(at_login 0)" "No recent logins"
-ended() { # user, source: the login before, as this release ends it
+ended() { # user, source: the login before, ended
+  echo "$1 at <date> until <time> (00:0x) from $2"
+}
+closing() { # user, source: the login before, its session still closing
   case $rel in
-    22.04 | 24.04) echo "$1 at <date> until <time> (00:0x) from $2" ;;
+    22.04 | 24.04) ended "$1" "$2" ;;
     *) echo "$1 at <date> from $2" ;;
   esac
 }
 shape() { sed -E -e 's/ at [A-Z][a-z]{2} [A-Z][a-z]{2} [0-9]{1,2} [0-9]{2}:[0-9]{2}/ at <date>/' \
   -e 's/until [0-9]{2}:[0-9]{2} \(00:0[0-9]\)/until <time> (00:0x)/'; }
 check "at login 2 under pam_motd" "$(at_login 1 | shape)" "$(ended sbuser 127.0.0.1)"
-check "at login 3 (root) under pam_motd" "$(at_login 2 | shape)" "$(ended sbuser 127.0.0.2)"
+check "at login 3 (root) under pam_motd" "$(at_login 2 | shape)" "$(closing sbuser 127.0.0.2)"
 check "at login 4 under pam_motd" "$(at_login 3 | shape)" "$(ended root 127.0.0.3)"
 check "a command without a terminal under pam_motd" "$(at_login 4 | shape)" "sbuser at <date> (still logged in) from 127.0.0.4"
 for n in 0 1 2 3 4; do sed "s/^/  note  at login $((n + 1)) under pam_motd: /" "/var/tmp/sbm-at-login.$n"; done
@@ -198,6 +206,51 @@ if command -v last >/dev/null; then
 else
   note "no last on this release: the reference is logind's session"
 fi
+
+# logind's session from a source, and the wait for it to be gone.
+session_from() {
+  for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do
+    [ "$(loginctl show-session -p RemoteHost --value "$s" 2>/dev/null)" = "$1" ] && echo "$s"
+  done | head -1
+}
+until_gone() { for _ in $(seq 1 60); do loginctl show-session "$1" >/dev/null 2>&1 || return 0; sleep 0.25; done; }
+# A dropped client and a killed session: each the newest login, ended.
+newest_ended() { # source, how it ended
+  check "last login after $2" "$(sb --login | shape)" "$(ended sbuser "$1")"
+}
+# shellcheck disable=SC2086
+ssh -tt -b 127.0.0.6 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &
+client=$!
+sleep 3
+dropped=$(session_from 127.0.0.6)
+kill -9 "$client"
+until_gone "$dropped"
+sleep 1
+newest_ended 127.0.0.6 "a dropped client"
+# The killed session: its leader and every process in it, as an OOM kill
+# or an administrator's kill would end it; logind then removes it.
+# shellcheck disable=SC2086
+(setsid ssh -tt -b 127.0.0.7 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
+sleep 3
+killed=$(session_from 127.0.0.7)
+loginctl kill-session "$killed" --signal=KILL
+until_gone "$killed"
+sleep 1
+newest_ended 127.0.0.7 "a killed session"
+# The journal's lookup on a journal of many entries: 200,000 more lines,
+# journald's rate limit off for them; the line timed by hand, five times.
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nRateLimitIntervalSec=0\n' >/etc/systemd/journald.conf.d/sbm.conf
+systemctl restart systemd-journald
+for _ in $(seq 1 40); do seq 1 5000 | logger -t sbm-fill; done
+journalctl --sync
+times=$(for _ in 1 2 3 4 5; do
+  start=$(date +%s%N); sb --login >/dev/null; echo $(( ($(date +%s%N) - start) / 1000000 )); done | sort -n | tr '\n' ' ')
+note "last login on a journal of $(journalctl -q --no-pager | wc -l) entries: ${times}ms (five runs, sorted)"
+newest_ended 127.0.0.7 "a killed session, on the larger journal"
+median=$(echo "$times" | awk '{print $3}')
+if [ "$median" -lt 1000 ]; then echo "  ok    last login within a second on the larger journal"; else
+  echo "  FAIL  last login took ${median}ms"; fail=1; fi
 
 # Services against systemctl.
 state() { systemctl show -p ActiveState --value "$1"; }
