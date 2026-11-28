@@ -37,6 +37,50 @@ fn sh(script: &'static str) -> Cmd {
     Cmd::new("sh").arg("-c").arg(script)
 }
 
+/// A test's deliberate orphans (a background `sleep` holding sb-exec's
+/// pipes): the script writes each one's pid (`$!`) to this file, and the
+/// test ends each by that pid when it ends, pass or panic, so none runs on
+/// after it.
+struct Orphans {
+    _dir: tempfile::TempDir,
+    pids: std::path::PathBuf,
+}
+
+impl Orphans {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("dir");
+        let pids = dir.path().join("pids");
+        Self { _dir: dir, pids }
+    }
+
+    /// The file the script appends the orphans' pids to.
+    fn file(&self) -> String {
+        self.pids.to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for Orphans {
+    fn drop(&mut self) {
+        let pids = std::fs::read_to_string(&self.pids).unwrap_or_default();
+        for pid in pids.lines().filter_map(|pid| pid.trim().parse().ok()) {
+            // The orphan's own /proc entry (in the gate, the run's PID
+            // namespace's), not host data: killed only while it is still
+            // the test's `sleep`, as a pid can be reused once it is gone;
+            // gone already, nothing to do; unreadable, said.
+            match std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+                Ok(comm) if comm.trim() == "sleep" => {
+                    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+                        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                    }
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => eprintln!("orphan {pid}: its /proc entry can't be read: {err}"),
+            }
+        }
+    }
+}
+
 async fn within(cmd: Cmd) -> (Result<Streamed, sb_exec::SpawnError>, String) {
     tokio::time::timeout(Duration::from_secs(20), streamed(cmd))
         .await
@@ -212,8 +256,14 @@ async fn secrets_are_taken_out_of_the_lines() {
 #[tokio::test]
 async fn a_grandchild_holding_stdout_is_left_after_the_drain() {
     let alone = baseline(sh("echo ok")).await;
+    let orphans = Orphans::new();
     let start = Instant::now();
-    let (done, _) = within(sh("sleep 10 & echo ok")).await;
+    let (done, _) = within(
+        sh("sleep 10 & echo $! >> \"$1\"; echo ok")
+            .arg("sh")
+            .shown_value(orphans.file()),
+    )
+    .await;
     assert_eq!(done.expect("ran").outcome.ending, Ending::Exited(0));
     let waited = start.elapsed();
     assert!(waited >= DRAIN, "{waited:?}");
@@ -227,9 +277,10 @@ async fn a_grandchild_holding_stdout_is_left_after_the_drain() {
 /// because a grandchild holds the pipe (exec-L2), on stdout and stderr.
 #[tokio::test]
 async fn a_last_unterminated_line_arrives_after_the_drain() {
-    const SCRIPT: &str =
-        "sleep 30 & echo first >&2; printf 'last-of-stderr' >&2; printf 'last-of-stdout'; exit 1";
-    let (done, _) = within(sh(SCRIPT)).await;
+    const SCRIPT: &str = "sleep 30 & echo $! >> \"$1\"; echo first >&2; printf 'last-of-stderr' >&2; \
+         printf 'last-of-stdout'; exit 1";
+    let orphans = Orphans::new();
+    let (done, _) = within(sh(SCRIPT).arg("sh").shown_value(orphans.file())).await;
     let done = done.expect("ran");
     assert_eq!(done.outcome.ending, Ending::Exited(1));
     assert_eq!(done.stderr_tail, "first\nlast-of-stderr\n");
@@ -245,7 +296,12 @@ async fn a_last_unterminated_line_arrives_after_the_drain() {
     let mut run = Runner::start("sb test", &shutdown, None, options);
     let _ = run
         .step(Labels::new("Running", "ran"), async |step| {
-            let _ = sh(SCRIPT).stream(step).await?.check()?;
+            let _ = sh(SCRIPT)
+                .arg("sh")
+                .shown_value(orphans.file())
+                .stream(step)
+                .await?
+                .check()?;
             Ok(())
         })
         .await;
