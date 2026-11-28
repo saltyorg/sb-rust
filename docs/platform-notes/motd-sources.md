@@ -76,9 +76,15 @@ QEMU user-mode.
   (`MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66`) and "Removed session"
   (`MESSAGE_ID=3354939424b4456d9802ca8333ed424a`) entries carry
   `SESSION_ID`, `LEADER` and `_BOOT_ID` on all three releases, and
-  `LEADER` is the PID sshd writes into the login's wtmp record, compared
-  for each login: the process that also writes sshd's `pam_unix` session
-  entries (`_PID`). sshd's
+  for a normal user's login `LEADER` is the PID sshd writes into the
+  login's wtmp record, compared for each login: the process that also
+  writes sshd's `pam_unix` session entries (`_PID`). For a root login on
+  22.04 (OpenSSH 8.9p1) and 24.04 (9.6p1) they differ: root's session has
+  no `[priv]` monitor of its own, and wtmp's PID is the session's child,
+  not logind's leader (each login's `loginctl show-session -p Leader`
+  beside `utmpdump`'s `USER_PROCESS` PID and `ps`'s `sshd:` processes, for
+  a root and a user login left open). On 26.04 (10.2p1) they are equal for
+  both. sshd's
   own entries (`SYSLOG_IDENTIFIER` `sshd` on 22.04 and 24.04,
   `sshd-session` on 26.04) carry that PID as `_PID`, its `session
   closed` entry in the session's scope, after one still in

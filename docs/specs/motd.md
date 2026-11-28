@@ -366,9 +366,11 @@ mount points.
        after the first one's time: the end, which reads as a logout at
        that time, `until HH:MM (duration)`.
 
-     sshd's wtmp `ut_pid` is logind's session leader on 22.04, 24.04 and
-     26.04: the process that writes sshd's `pam_unix` session entries
-     (the platform note). logind writes these entries for every class
+     sshd's wtmp `ut_pid` is logind's session leader for a normal user's
+     login on 22.04, 24.04 and 26.04, and for root's on 26.04: the
+     process that writes sshd's `pam_unix` session entries (the platform
+     note). For root on 22.04 and 24.04 it isn't, and the lookup finds
+     no end (Known limits). logind writes these entries for every class
      but `background` (a terminal login is `user`). Each lookup reads the newest 32 matching
      entries; the two run on the blocking pool within 5 s. No match, a
      journal that can't be opened, read errors that leave no match, or
@@ -1464,6 +1466,14 @@ Nothing touches a real host's state, and every fixture is synthetic.
   wtmp", 5): as far back as the journal keeps them, and at the session's
   removal, which is later than the logout when the user left a process
   running (a closing session has no end yet).
+- **A root login killed server-side on 22.04 or 24.04 has no end**
+  (2026-11-28). There wtmp's `ut_pid` for root is the session's child,
+  not logind's leader (OpenSSH 8.9p1 and 9.6p1: root has no `[priv]`
+  monitor of its own; the platform note), so the journal's lookup finds
+  nothing, and the line reads without `until`. A logout and a dropped
+  client have their wtmp logout, and a normal user's login matches, so
+  only that case is affected; no code changes for it (the maintainer,
+  2026-11-28).
 - **wtmp is rotated** (logrotate's monthly `wtmp` entry): right after a
   rotation it is empty, and Last login reads `No recent logins` until
   the next login, as `last` does. sb doesn't read `wtmp.1`.
