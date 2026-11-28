@@ -365,6 +365,20 @@ mount points.
        ("Removed session") and that `SESSION_ID` and `_BOOT_ID`, at or
        after the first one's time: the end, which reads as a logout at
        that time, `until HH:MM (duration)`.
+     - Both lookups also match `_SYSTEMD_UNIT=systemd-logind.service` and
+       `_UID=0`, journald's trusted fields, which it sets from the
+       writing process and no client can give (systemd.journal-fields(7),
+       "Trusted Journal Fields"; *2026-11-28, the maintainer's decision*):
+       `MESSAGE_ID`, `LEADER` and `SESSION_ID` are fields any local user
+       can write (`logger --journald`), and root's read takes in the
+       users' journals, so a forged "Removed session" would end the
+       session early, and 32 forged "New session" entries would hide the
+       real one. logind's entries carry both fields on 22.04, 24.04 and
+       26.04 (the platform note).
+     - The window's edges count (60 s either way, inclusive), and so
+       does a removal in the same second as the start. The nearest
+       entry decides: one without a `SESSION_ID` or a `_BOOT_ID` gives
+       no end, and no other entry is tried.
 
      sshd's wtmp `ut_pid` is logind's session leader for a normal user's
      login on 22.04, 24.04 and 26.04, and for root's on 26.04: the
@@ -378,10 +392,12 @@ mount points.
      never fails on the journal. The journal is the host's
      (`SB_JOURNAL_DIR`'s in the tests, as `sb logs`), read as the host's
      release reads it. In journalctl's terms, for sb-go: `journalctl -o
-     json -n 32 MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 LEADER=<pid>`,
-     then `journalctl -o json -n 32
-     MESSAGE_ID=3354939424b4456d9802ca8333ed424a SESSION_ID=<id>
-     _BOOT_ID=<boot>`, the times from `__REALTIME_TIMESTAMP`.
+     json -n 32 MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 LEADER=<pid>
+     _SYSTEMD_UNIT=systemd-logind.service _UID=0`, then `journalctl -o
+     json -n 32 MESSAGE_ID=3354939424b4456d9802ca8333ed424a
+     SESSION_ID=<id> _BOOT_ID=<boot> _SYSTEMD_UNIT=systemd-logind.service
+     _UID=0` (each match a different field, so journalctl ANDs them), the
+     times from `__REALTIME_TIMESTAMP`.
      Why logind's entries and not sshd's `session closed`: sshd writes
      none when its session process is killed, logind removes the session
      once its last process ends; and sshd's entry has no catalogue ID,

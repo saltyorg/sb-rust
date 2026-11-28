@@ -525,8 +525,12 @@ session" entry (`MESSAGE_ID=3354939424b4456d9802ca8333ed424a`) with its
 `src/login/logind-session.c`, `session_start` and `session_finalize`, at
 v249 and v259; logind writes both at `LOG_DEBUG` for a `background`
 session, absent at its default level, and the removal only for a session
-that started). Fields only, through sb-journal's queries; each lookup
-reads the newest 32 entries. `None` when either entry is missing.
+that started). Both lookups also match journald's trusted
+`_SYSTEMD_UNIT=systemd-logind.service` and `_UID=0`, which no client can
+forge (the users' `logger --journald` can write the rest). Fields only,
+through sb-journal's queries; each lookup reads the newest 32 entries.
+`None` when either entry is missing, or the nearest new-session entry
+lacks `SESSION_ID` or `_BOOT_ID`.
 
 ### Differences from sb-go (the complete list)
 

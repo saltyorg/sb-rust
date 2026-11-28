@@ -94,6 +94,14 @@ QEMU user-mode.
   was killed (`kill -9` of that PID), neither was written while the
   session's own processes ran: logind removes the session when its last
   process ends, sshd never.
+- **logind's entries are journald's to vouch for:** its "New session"
+  and "Removed session" entries carry `_SYSTEMD_UNIT=systemd-logind.service`
+  and `_UID=0` on 22.04, 24.04 and 26.04, fields journald sets from the
+  writing process. A user's `logger --journald` entry with the same
+  `MESSAGE_ID`, `SESSION_ID` and `LEADER` is stored, as the user's
+  (`_UID` the user's), and root's read shows it (the matrix: a forged removal of an
+  open session, the session killed over a minute later; sb took the
+  real removal).
 - **dbus stopped** (`dbus.socket` and `dbus.service`): the socket file
   stays and refuses the connection; `busctl` and `loginctl` both fail
   with `Failed to connect to bus: Connection refused` (259: `Failed to
