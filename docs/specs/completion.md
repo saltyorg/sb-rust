@@ -195,9 +195,48 @@ self-update runs `<new binary> completion install <shell>
 --allow-unavailable`, so a binary installed by an old updater must accept
 it).
 
-- **Names:** the real executable's base name plus every symlink to it in
-  `/usr/local/bin`, `/usr/bin`, `/bin` and its own directory, each
-  matching `^[A-Za-z0-9][A-Za-z0-9._-]*$` (completion.go:208-250).
+- **Names follow how sb is invoked** (the maintainer, 2026-11-28;
+  decision 6, difference 11): the name sb was invoked as, and every
+  symlink to sb's executable in `/usr/local/bin`, `/usr/bin` and `/bin`
+  (so an alias such as `saltbox -> /usr/local/bin/sb` keeps its file),
+  each matching sb-go's pattern `^[A-Za-z0-9][A-Za-z0-9._-]*$`
+  (completion.go:208-250; another name is an error, as sb-go's).
+  - **The invoked name** is argv[0]'s file name: `sb3` whether typed as
+    `sb3` or `/usr/local/bin/sb3`. A file name the pattern refuses is
+    `sb`. The root relaunch carries it (below).
+  - **A name is installed only where its first entry in those
+    directories, in that order, is sb's executable or a symlink to it**,
+    and its file calls that entry. With `/usr/local/bin/sb3 ->
+    /opt/x/target/release/sb` beside sb-go's `/usr/local/bin/sb`, `sb3
+    completion install` (and `sb3 update`, `sb3 setup`) writes `sb3`'s
+    files only, and sb-go's `sb` files stay byte for byte as they were.
+    The real file's own name (`sb` here) is no longer a name by itself.
+  - **The invoked name with no entry in those directories** calls sb's
+    executable by its own path: a run by a path outside them, such as
+    `./target/release/sb completion install`, installs `sb` calling
+    `<checkout>/target/release/sb` on a host with no `sb` there. Where
+    an `sb` there is another program (sb-go's), that run installs no
+    `sb` file; only the symlinks to it, if any, get files. With no name
+    left it fails: `no completion name for this sb: sb in
+    /usr/local/bin, /usr/bin or /bin is another program`.
+  - On Saltbox, `/usr/local/bin/sb` run as `sb` installs `sb` and its
+    `saltbox` symlink, as before; run as `saltbox`, it installs
+    `saltbox`'s files and leaves `sb`'s as they are.
+  - sb's own directory is no longer searched for symlinks (sb-go's is);
+    a retired name's live executable is still looked for there
+    (cleanup, below).
+  - **Across the root relaunch:** cli-core's relaunch runs sb's
+    executable as `current_exe` gives it, the symlink's target, whose
+    file name can differ (`sb` for `sb3`). When argv[0]'s file name
+    differs from it, the relaunch passes `--invoked-as=<name>` before
+    sb's arguments, a hidden option of sb's own, and the root run takes
+    the invoked name from it. sudo passes a command's arguments as given,
+    and a sudoers rule naming sb without arguments allows any
+    (sudoers(5), "Cmnd_List"). Why not a variable through
+    `--preserve-env`, or the symlink's path given to sudo: under a rule
+    naming sb's path without SETENV, sudo 1.9.9, 1.9.15p5 and sudo-rs
+    0.2.13 refuse both (docs/platform-notes/exec-processes.md). An
+    `sb update` run as `sb` passes nothing new.
 - **Shells** are looked for in `/usr/local/bin`, `/usr/bin` and `/bin`
   only (not `PATH`), as sb-go.
 - **Bash:** needs `/usr/share/bash-completion/bash_completion` (else
@@ -241,14 +280,29 @@ it).
 
 ### `sb completion generate <bash|zsh|fish>`
 
-Writes clap's registration stub for `sb` to stdout (`bin` and
-`completer` both `sb`, looked up on `PATH` at Tab time; zsh's last line
-guarded, verification item 1). No probe, no
-cache read, no root. A usage error for another shell (exit 2).
+Writes clap's registration stub for the name sb was invoked as (as
+`completion install`'s names: argv[0]'s file name, `sb` for one the
+pattern refuses) to stdout: `bin` and `completer` both that name,
+looked up on `PATH` at Tab time, and clap's function names made from it
+(`sb2 completion generate bash` registers `_clap_complete_sb2` for
+`sb2`, calling `sb2`); zsh's last line guarded, verification item 1. A
+run as `./target/release/sb` still prints `sb`'s. No probe, no cache
+read, no root. A usage error for another shell (exit 2).
+
+`SB_COMPLETE=<shell> <name>`, clap's own way to print a stub (`source
+<(SB_COMPLETE=bash sb2)`), registers the invoked name the same way,
+through `CompleteEnv::bin` and a tree named after it; its completer stays
+clap's default, argv[0], made absolute when it has a directory
+(https://docs.rs/clap_complete/4.6.11/clap_complete/env/struct.CompleteEnv.html#method.completer).
+Before this, both always registered `sb`, so a stub printed by `sb2`
+took over `sb<Tab>` (bash, zsh) or added a rule to it (fish) and left
+`sb2<Tab>` with nothing (difference 10).
 
 ### Refresh for `update` and `setup`
 
-`refresh(step, paths, executable)` is the install for every shell, as a
+`refresh(step, paths, name, executable)` is the install for every
+shell, for `name`, the invoked name (carried across the root relaunch,
+"Names"), as a
 term-ui step per shell (sb-go: "Refreshing <Shell> completion",
 completion.go:180-206), its result lines as the step's output; a failure
 is a warning, not the command's failure (sb-go's `runner.Warning`),
@@ -313,6 +367,19 @@ tests with a temporary root.
    names (ble.sh reads cobra's scripts through an adapter of its own,
    and a description given on `COMP_TYPE` 9 went into the line). The
    maintainer, 2026-11-20.
+10. `completion generate <shell>` and `SB_COMPLETE=<shell> <name>`
+    register the name sb was invoked as, with clap's function names made
+    from it (sb-go's `completion <shell>` always writes `sb`'s script).
+    So sb installed as `sb2` beside sb-go can print a stub that completes
+    `sb2` and leaves sb-go's `sb` alone. The maintainer, 2026-11-28.
+11. Install names follow how sb is invoked ("Names"): the invoked name
+    and the symlinks to sb in the bin directories, each only where its
+    first entry there is sb (sb-go's `binaryNamesForExecutable` names the
+    real file's own name and the symlinks in those directories and its
+    own, whatever else holds the name). So a symlink `sb3` to a build
+    whose file is named `sb` never rewrites sb-go's `sb` files, and
+    `saltbox` run on Saltbox refreshes `saltbox`'s files, not `sb`'s.
+    The maintainer, 2026-11-28.
 
 ### Scope
 
@@ -419,7 +486,16 @@ the test's directory.
   explicit-shell error and `--allow-unavailable`; migration from
   sb-go-written fixtures (current marker, the v1 marker, the older script
   text, an unmarked file kept, a live executable preserved); a symlink
-  name gets its own file calling its own path.
+  name gets its own file calling its own path. The names (decision 6):
+  a real `opt/x/sb` with a symlink `usr/local/bin/sb3`, invoked as `sb3`,
+  is `[sb3]`; a separate executable `usr/local/bin/sb` is never named; a
+  `saltbox` symlink to sb is; a run outside the bin directories names
+  itself only where its name is free there.
+- **Another name, through the binary:** the test build copied as `sb2`
+  (cli-core's `copy_program`): `generate bash`, `zsh` and `fish` and
+  `SB_COMPLETE=<shell> sb2` register `sb2` and call it; `completion
+  install` and `update`'s refresh run as `sb2`, and the relaunch's
+  arguments carry the name of a symlink.
 - **Real shells, in containers, by hand and capped** (`shells.sh`; one
   container at a time, `systemd-run --scope -p MemoryMax=... -p
   CPUQuota=...`): `ubuntu:22.04`, `24.04`, `26.04` with bash and
@@ -431,7 +507,8 @@ the test's directory.
   <Tab><Tab>`'s grid, ble.sh's plain names); zsh with a failing
   completer; hidden commands and flags on a prefix; no `--` inserted on an
   empty word with only flags; a missing, unexecutable and failing
-  `/usr/local/bin/sb`. This is where the verification items below are settled.
+  `/usr/local/bin/sb`; sb beside sb-go (verification item 7). This is
+  where the verification items below are settled.
 - Coverage and mutation as CONSTRAINTS.md.
 
 ## Verification items (facts to settle in slice 1, not questions)
@@ -472,6 +549,17 @@ the test's directory.
    absolute path, not `args_os()[0]` of the installing run.
 6. **Startup budget** with the cache read (about 300 tags) and the
    inventory read.
+7. **sb under another name beside sb-go** (*added 2026-11-28*, the
+   maintainer's naming decisions): sb as a copy `/usr/local/bin/sb2` and
+   as a symlink `/usr/local/bin/sb3` to a build whose file is named `sb`,
+   next to an invented stand-in for sb-go at `/usr/local/bin/sb` with
+   completion files of its own, in bash, zsh and fish on 22.04, 24.04 and
+   26.04: `sb2 vers<Tab>` and `sb3 vers<Tab>` complete `version`, `sb
+   vers<Tab>` still reaches the stand-in, whose files keep their SHA-256
+   after `completion install` as root and as a user through the root
+   relaunch, and after each shell's `SB_COMPLETE=<shell> sb2` sourced;
+   the stand-in never runs without its `__complete`. Each assertion is
+   shown to fail on the code before the change.
 
 ## Boundaries
 
@@ -503,7 +591,7 @@ the test's directory.
 5. `completion install <shell> --allow-unavailable` exits 0 for an
    unavailable shell; without the flag it exits 1; the bare forms skip.
 6. `completion generate <shell>` prints the stub without root.
-7. Verification items 1-6 settled, each with a test or a platform note in
+7. Verification items 1-7 settled, each with a test or a platform note in
    docs/platform-notes/ (versions and method, no host details).
 8. The contract test passes with the `completion` group added.
 
@@ -520,9 +608,15 @@ the test's directory.
    decision 3; cli-core spec, startup step 3.
 5. **`completion generate` writes clap's stub, not a full script.**
    Source: ADR-001 (one completer for every shell).
-6. **sb-go's installed paths, names, probes and migration**, with
-   sb-go's markers recognised. Source: map decision 1 (replace sb-go's
-   files in place; sb-go and sb-rust may alternate on a host).
+6. **sb-go's installed paths, probes and migration**, with sb-go's
+   markers recognised. Source: map decision 1 (replace sb-go's files in
+   place; sb-go and sb-rust may alternate on a host). *Amended
+   2026-11-28:* the names follow how sb is invoked, not sb-go's rule
+   ("Names"; differences 10 and 11), so sb installed under another name
+   beside sb-go never writes sb-go's `sb` files. Source: the maintainer,
+   2026-11-28, on the research into sb installed as `sb2`. No change to
+   clap's function names for names that differ only by `-` and `_`, or
+   for dotted names (the same decision).
 7. **Probes through exec `capture`** with `env_clear`, a fixed `PATH`
    and 5 s. Source: exec assumption 4.
 8. **The hidden `--allow-unavailable` stays.** Source: map decision 1
@@ -618,6 +712,11 @@ maintainer's approval.)
 2. **cli-core** ("Command tree" and startup): "`CompleteEnv` runs before
    startup step 1 when `SB_COMPLETE` is set (completion spec); such a run
    prints only candidates and is never logged."
+3. **cli-core** (startup step 3, *2026-11-28*): the relaunch passes
+   `--invoked-as=<name>` first when argv[0]'s file name differs from the
+   executable's ("Names").
+4. **ops** (`completion`'s interface, *2026-11-28*): `refresh(step,
+   paths, name, executable)`.
 
 ## Suggested slices for the plan
 

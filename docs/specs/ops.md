@@ -80,7 +80,9 @@ the announcement rules. The behaviour comes from sb-go (`cmd/setup.go`,
      (decision 21);
    - `config`: `saltbox_user()` (an amendment, below), and
      validate-config's checks for `update`;
-   - `completion` (approved 2026-11-13): `refresh(step, paths, executable)`.
+   - `completion` (approved 2026-11-13): `refresh(step, paths, name,
+     executable)`, `name` the name sb was invoked as (*amended
+     2026-11-28*, completion spec, "Names").
 5. **The Saltbox root** is `/srv/git/saltbox`, or `SB_SALTBOX_DIR` when
    set (config spec). Tests use it; sudo's relaunch drops it.
 6. **No consumer changes.** Saltbox's CI keeps calling `sb gha`, and

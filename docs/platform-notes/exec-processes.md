@@ -40,6 +40,32 @@ cargo-deny 0.20.2.
   NO_COLOR, SB_COLOR_PROFILE) can still trip such a rule when set, close
   to sb-go, which preserved VISUAL and EDITOR.
 
+## sudo: the command's argv[0] and extra arguments (2026-11-28)
+
+Checked for the completion spec's invoked name ("Names", across the
+root relaunch) with sudo 1.9.9-1ubuntu2 (22.04), 1.9.15p5 (24.04) and
+sudo-rs 0.2.13-0ubuntu1.2 (26.04), in throwaway `ubuntu:<release>`
+containers: a copy of a program at `/opt/x/real`, a symlink
+`/usr/local/bin/alias` to it, a user with a NOPASSWD rule, and the
+running command's `/proc/<pid>/cmdline` read.
+
+- **argv is passed as given:** `sudo -u root /usr/local/bin/alias ...`
+  runs it with argv[0] `/usr/local/bin/alias`, `sudo -u root alias ...`
+  with `alias`, and `sudo -u root /opt/x/real ...` with `/opt/x/real`.
+  So a relaunch through `current_exe` (`/proc/self/exe`, the symlink's
+  target) loses the name a symlink was run as.
+- **Under a rule naming the program's path without arguments or SETENV**
+  (`u ALL=(root) NOPASSWD: /opt/x/real`): the real path runs, with any
+  extra argument (sudoers(5), "Cmnd_List": a command given without
+  arguments may be run with any); the symlink's path is refused (C sudo
+  asks for a password, sudo-rs refuses), and so is a variable named in
+  `--preserve-env` that is set (`sorry, you are not allowed to set the
+  following environment variables`); one that isn't set is skipped.
+  With `ALL`, all three run.
+- **Consequence (completion spec, "Names"):** sb's relaunch carries the
+  invoked name as an argument of its own, `--invoked-as=<name>`, and
+  only when argv[0]'s file name differs from the executable's.
+
 ## sudo: `use_pty` and signals
 
 - **`use_pty` is on for every supported release:** sudo's default from

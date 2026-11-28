@@ -68,6 +68,14 @@ logged. *Amended 2026-11-13 by the completion spec.*
      guard). No marker is passed: an earlier `SB_RELAUNCHED` variable was
      refused by sudo under rules naming commands without SETENV (exec
      spec, decision 6; docs/platform-notes/exec-processes.md).
+   - **The invoked name** (*added 2026-11-28*, completion spec,
+     "Names"): `<exe>` is `current_exe`, a symlink's target, so when
+     argv[0]'s file name differs from `<exe>`'s, the relaunch passes
+     `--invoked-as=<name>` before `<args>`, a hidden option of sb's
+     whose value the root run takes as the name it was invoked as. An
+     argument, not a preserved variable or the symlink's path: sudo
+     refuses both under a rule naming sb without SETENV, and passes
+     arguments as given (docs/platform-notes/exec-processes.md).
    - **No core dumps:** after the relaunch check, sb makes itself not
      dumpable (every run; a root run holds secrets) (`PR_SET_DUMPABLE` 0, falling back to
      `RLIMIT_CORE` 0), so a crash can't write its memory, secrets
