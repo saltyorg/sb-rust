@@ -118,13 +118,20 @@ fn a_containers_log_follows_across_a_restart() {
             .filter(|p| p.contains("/containers/json"))
             .count()
     };
+    // The second listing done: sb's run log has its record (sb-docker's
+    // "containers listed", logged as the listing ends); the picker takes
+    // its answer whenever it comes, so `showing` below waits for it.
+    let listed = || world.log().matches("containers listed").count();
     let deadline = std::time::Instant::now() + logs_pty::WAIT;
-    while lists() < 2 && std::time::Instant::now() < deadline {
+    while listed() < 2 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    assert_eq!(lists(), 2);
-    // The list's answer reaches the picker's channel.
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(
+        (lists(), listed()),
+        (2, 2),
+        "the engine's container lists and sb's records of them\n{}",
+        world.log()
+    );
     pty.send(b"\x1b");
     assert!(pty.showing("Containers (3)"), "{}", pty.contents());
     assert!(pty.contents().contains("queue"));

@@ -37,6 +37,8 @@ async fn a_signal_decided_as_the_hold_starts_starts_no_child() {
         gate.held_a_delivery(),
         "the signal was decided before the hold: the second look wasn't the one that met it"
     );
-    std::thread::sleep(Duration::from_millis(200));
+    // The outcome is the event: `attached` returns a zero elapsed only
+    // when it started no child, and supervises a started one to its end,
+    // so nothing can still start after it.
     assert!(!file.exists(), "a child ran");
 }

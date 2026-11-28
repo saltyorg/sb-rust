@@ -469,13 +469,18 @@ fn an_interrupted_download_changes_nothing() {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let child = cmd.spawn().expect("run sb");
-    // Signalled once the download has started (the fake has seen it).
+    // Signalled mid-download: once its staged file is there (sb's
+    // `.sb-update-` file, made when the answer comes, which trickles in
+    // for seconds).
     let start = std::time::Instant::now();
-    while !setup.downloaded() {
-        assert!(start.elapsed() < Duration::from_secs(20), "no download");
+    while setup.leftovers().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "no staged download (the fake saw it: {})",
+            setup.downloaded()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
-    std::thread::sleep(Duration::from_millis(200));
     let pid = rustix::process::Pid::from_child(&child);
     rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("SIGINT");
     let out = child.wait_with_output().expect("sb");

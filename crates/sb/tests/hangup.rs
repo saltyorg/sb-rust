@@ -431,6 +431,8 @@ fn under_nohup_a_hangup_does_not_cancel() {
     let mut sb = KillOnDrop(cmd.spawn().expect("run nohup"), None);
     let stand_in = world.stand_in();
     signal(sb.0.id(), Signal::HUP);
+    // A known limit: an ignored hangup leaves no event to wait for; a
+    // while after it, sb and its stand-in must still run.
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         sb.0.try_wait().expect("try_wait").is_none(),

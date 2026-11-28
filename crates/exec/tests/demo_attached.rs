@@ -155,6 +155,8 @@ fn held_signals_with_a_surviving_child_wait() {
         child_pid(&demo, &file);
         for &signal in presses {
             press(&demo, signal);
+            // A known limit: sb waiting, not ending, leaves no event to
+            // wait for; a while after each press, it must still run.
             std::thread::sleep(Duration::from_millis(200));
         }
         assert!(
@@ -195,6 +197,8 @@ fn ctrl_backslash_ends_sb_by_sigquit_without_a_core() {
         let child = child_pid(&demo, &file);
         if ctrl_c_first {
             press(&demo, Signal::INT);
+            // A known limit: a child surviving leaves no event to wait
+            // for; a while after the press, it must still be there.
             std::thread::sleep(Duration::from_millis(300));
             assert!(alive(child), "{mode}: it survived Ctrl-C");
         }
@@ -229,6 +233,8 @@ fn sigint_to_sb_alone_stays_and_sigterm_is_forwarded() {
     let mut demo = start(&file, "dies", 5000, "attached");
     let child = child_pid(&demo, &file);
     kill_process(pid(demo.0.id()), Signal::INT).expect("SIGINT");
+    // A known limit: a signal not forwarded leaves no event to wait for;
+    // a while after it, the child and sb must still run.
     std::thread::sleep(Duration::from_millis(300));
     assert!(alive(child), "not forwarded");
     assert!(demo.0.try_wait().expect("try_wait").is_none(), "sb waits");

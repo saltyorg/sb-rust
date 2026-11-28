@@ -162,6 +162,18 @@ impl World {
         self.path(&format!("ran.{name}")).exists()
     }
 
+    /// What `name`'s playbook found as it started: a `backup.lock=yes|no`
+    /// line and an `ended.<holder>` line for each holding playbook that
+    /// had ended (the fake playbook's record).
+    fn started(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(&format!("started.{name}"))).unwrap_or_default()
+    }
+
+    /// Whether `name`'s playbook's start record has `line`.
+    fn started_with(&self, name: &str, line: &str) -> bool {
+        self.started(name).lines().any(|l| l == line)
+    }
+
     /// Lets the holding playbooks end.
     fn release(&self) {
         std::fs::write(self.path("release"), "").expect("release");
@@ -209,14 +221,19 @@ fn a_second_locking_command_waits_then_runs() {
     wait_for("the waiting line", || {
         second.stderr() == waiting(holder_pid)
     });
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!world.ran("second"), "the second ran under the holder");
     world.release();
     let (status, _, stderr) = holder.end();
     assert!(status.success(), "{stderr}");
     let (status, stdout, stderr) = second.end();
     assert!(status.success(), "{stdout}\n{stderr}");
     assert!(world.ran("second"));
+    // The order, recorded: the second's playbook started after the
+    // holder's had ended, never under it.
+    assert!(
+        world.started_with("second", "ended.first"),
+        "the second ran under the holder: {}",
+        world.started("second")
+    );
     assert_eq!(stderr, waiting(holder_pid), "printed once");
     let logged = world.logged();
     assert!(logged.contains("run lock taken"), "{logged}");
@@ -357,12 +374,17 @@ fn a_locking_command_waits_for_a_running_saltbox_backup() {
     let backup = Backup::new(&world, Duration::from_hours(3), true);
     let run = world.install("first", "");
     wait_for("the backup line", || backup_waiting(&run.stderr()));
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!world.ran("first"), "it ran under the backup");
     std::fs::remove_file(&backup.lock).expect("backup done");
     let (status, stdout, stderr) = run.end();
     assert!(status.success(), "{stdout}\n{stderr}");
     assert!(world.ran("first"));
+    // The order, recorded: its playbook started once the backup's lock
+    // was gone, never under it.
+    assert!(
+        world.started_with("first", "backup.lock=no"),
+        "it ran under the backup: {}",
+        world.started("first")
+    );
     assert_eq!(
         stderr.matches("a Saltbox backup is running").count(),
         1,
