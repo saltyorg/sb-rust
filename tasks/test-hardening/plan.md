@@ -1758,6 +1758,174 @@ For each, assert the guard reports the matching rule.
 
 **Dependencies:** none.
 
+### Added to batch 4 (the maintainer, 2026-11-27)
+
+Three tasks join the batch: 3.10's two cases left open, a rehearsal of
+release.yml's `containers` job, and the hand-back of root-written
+outputs in the four container suites 80a87143 left out. Decisions:
+
+- **3.10b** puts its seams in the sb binary's test build only, behind
+  the `testing` feature: sb's normal build keeps no testing feature,
+  which check.sh's `testing_feature_check` checks.
+- **4.10's rehearsal is opt-in**, not part of every `full`: it runs
+  before each release tag (the release spec's release steps say so),
+  and `check.sh full` runs it when `crates/*/tests/*.sh`,
+  `install/tests/` or release.yml's `containers` job changed. It takes
+  about 75 to 90 minutes. It is proven by planting each of the two
+  failures the real release runs hit, a binary built on a newer
+  release run in 22.04's container and root-owned leftovers, and by
+  the fixed tree passing.
+- **4.11's hand-back is 80a87143's:** a `docker exec … chown -R
+  uid:gid` of what the container wrote, whatever the inner run's
+  result, then the end-of-run check that the caller can remove
+  everything left, each proven with a non-root run.
+
+### Task 3.10b: hangup's doubled hangup and update's early Ctrl-C decide their race
+
+**Findings:** A6, the two cases 3.10 left open:
+- `crates/sb/tests/hangup.rs:231` (`for run in 1..=5`: bash's re-sent
+  SIGHUP and the kernel's hangup come under a millisecond apart, so
+  whether sb reads them as two, the copy the test is for, or as one is
+  luck);
+- `crates/sb/tests/update.rs:543-551` (it accepts either path: the XOFF
+  stopped sb's write, or the question showed and the Ctrl-C was a
+  key).
+
+**What:**
+- **hangup:** one session, no loop. bash runs its `EXIT` trap after it
+  re-sends SIGHUP to its jobs and before it dies (the kernel's hangup),
+  so the trap waits, bounded, for the run log's record that sb read the
+  first SIGHUP. The test build stretches the repeat window
+  (decision 9) through a `testing`-only variable, so the host's load
+  can't push the kernel's copy out of it. The test asserts the run
+  log's record of the copy.
+- **update:** a `testing`-only hold in the sb binary before the branch
+  question: sb marks the hold reached and waits, bounded, for the
+  test's release. The Ctrl-C comes during the hold, in canonical mode,
+  so it is the kernel's SIGINT; the test releases sb once the run log
+  records the SIGINT read. The XOFF and the either-or go.
+
+**Acceptance:**
+- [ ] Each test asserts it reached its case and fails against a plant
+  that forces the other path.
+- [ ] 10 runs of each pass under a 4% CPU quota.
+- [ ] `testing_feature_check` passes: the seams exist only with
+  `testing`.
+
+**Test-first:** the forced-other-path plants pass today's tests.
+
+**Verify:** `cargo test -p sb --test hangup --test update`, 10 runs
+under the quota; `check.sh fast`.
+
+**Reviews:** code-reviewer and library-reviewer (signals, terminal,
+process).
+
+**Floor guard:** **reported:** `assertion-removed`, where the
+either-or's alternative goes.
+
+**Files:**
+- `crates/sb/tests/hangup.rs`
+- `crates/sb/tests/update.rs`
+- the seams (cli-core's `cancel.rs`, the question's caller), `testing`
+  only
+
+**Scope:** M.
+
+**Dependencies:** 3.10 (exec's seam, done).
+
+### Task 4.10: the `containers` job rehearsal
+
+**Findings:** release.yml's `containers` job runs only on a tag push.
+The real release runs failed there twice on what no local run showed:
+a binary built on a newer release than 22.04, run in 22.04's
+container; and root-owned outputs the next suite run couldn't remove
+(80a87143).
+
+**What:**
+- `scripts/ci-rehearsal.sh` gains an opt-in mode that rehearses
+  release.yml's `containers` job on its runner image:
+  - a `docker:29-dind` sidecar, privileged, prefixed and removed with
+    its volumes, sharing `/home/runner/work` at the same path, so the
+    job's bind mounts name the same files in the daemon;
+  - a faked tag-push context (`refs/tags/<version>`, its `ref_name`,
+    `ref_type` tag);
+  - job.py driven by the workflow's and job's names, not ci.yml's
+    `task` alone.
+- It says what it can't reproduce: among them the GitHub token, so the
+  "A stable release exists" probe finds none and the install-script
+  containers are skipped as before a first release.
+- It runs before each release tag: the release spec's release steps
+  say so.
+- `check.sh full` runs it when a file matching `crates/*/tests/*.sh` or
+  under `install/tests/` changed, or release.yml's `containers` job
+  did. It is not part of every `full`. It takes about 75 to 90
+  minutes.
+
+**Acceptance:**
+- [ ] A binary built on a newer release, run in 22.04's container
+  (a plant), fails the rehearsal.
+- [ ] Root-owned leftovers (80a87143 reverted in one suite, a plant)
+  fail it.
+- [ ] The fixed tree passes.
+- [ ] `check.sh full` runs it on those triggers only, shown by
+  check.sh's own tests.
+
+**Test-first:** each plant is caught; neither is committed.
+
+**Verify:** the rehearsal on the plants and on the tree; the gate
+scripts' tests.
+
+**Reviews:** code-reviewer; security-auditor not asked (no new
+download in the gate beyond the rehearsal's containers).
+
+**Floor guard:** **reported:** the changed check.sh lines. A new
+CONSTRAINTS.md row adds a check, a tightening.
+
+**Files:**
+- `scripts/ci-rehearsal.sh`, `scripts/ci-rehearsal/job.py` and its
+  tests
+- `scripts/check.sh` and its tests
+- `CONSTRAINTS.md`
+- `docs/specs/release.md`
+
+**Scope:** L.
+
+**Dependencies:** 4.11 (the suites it runs hand their outputs back).
+
+### Task 4.11: the four hand-run suites hand their outputs back
+
+**Findings:** 80a87143 gave compat.sh and the install suites the
+hand-back of root-written outputs and the removability check, and left
+out the ansible, ops and python-env container suites, which no
+workflow runs and which ran as root.
+
+**What:** `crates/ansible/tests/container.sh`,
+`crates/ops/tests/gha-matrix.sh`, `crates/ops/tests/setup-matrix.sh`
+and `crates/python-env/tests/live.sh` each hand what their containers
+wrote back to the caller (`docker exec … chown -R uid:gid`), whatever
+the inner run's result, and end by checking that the caller can remove
+everything left, as 80a87143's suites do.
+
+**Acceptance:**
+- [ ] Each passes a run as a non-root user: an invented uid with
+  Docker's group, through `setpriv`, never a user made on the host.
+- [ ] Each fails that run with the hand-back removed (a plant).
+
+**Test-first:** the plant fails each non-root run's removability check.
+
+**Verify:** each suite, non-root, capped.
+
+**Reviews:** code-reviewer.
+
+**Floor guard:** none expected (`check-disabled` if an added line
+matches a disabler; avoided).
+
+**Files:** the four scripts.
+
+**Scope:** M.
+
+**Dependencies:** none.
+
 ### Checkpoint: batch 4
 
 - [ ] The amd64 rehearsal passes. The coverage step shows nextest's per-test end.

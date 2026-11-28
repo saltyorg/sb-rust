@@ -69,7 +69,7 @@ invented; no test reads the host's data.
 - [x] 3.8: errors are asserted by kind: journal corruption and
       cli-core's log refusals.
 - [x] 3.9: the 150 ms drain is checked by the child's own clock.
-- [ ] 3.10: tests that pass whichever way the race goes decide the race (exec's done; hangup's and update's open).
+- [x] 3.10: tests that pass whichever way the race goes decide the race (exec's; hangup's and update's are 3.10b, in batch 4).
 - [x] 3.11: weak assertions in sb's and completion's tests.
 - [x] 3.12: tests that restate the code (Q6: kept as change detectors).
 - [x] 3.13: the docker fakes surface their own failures.
@@ -95,6 +95,13 @@ invented; no test reads the host's data.
       release-build run.
 - [ ] 4.9: the journal matrix scripts wait for state and stop the right
       process.
+- [ ] 3.10b: hangup's doubled hangup and update's early Ctrl-C decide
+      their race, through seams in sb's test build (the maintainer,
+      2026-11-27).
+- [ ] 4.10: the `containers` job rehearsal, opt-in, before each release
+      tag and at `full` on its triggers (the maintainer, 2026-11-27).
+- [ ] 4.11: the four hand-run suites hand their outputs back (the
+      maintainer, 2026-11-27).
 - [ ] Checkpoint: the rehearsal, `full <batch start>`, the journal matrix
       and fuzz harness, no orphaned processes.
 
