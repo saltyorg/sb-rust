@@ -81,39 +81,125 @@ for file in sb.bash sb; do
 done
 rm -f "$bash_dir/sb" "$bash_dir/sb.bash"
 
-# A host sb-go completed on (sb-go-written files, tests/fixtures/sb-go):
-# its old scripts in the legacy directories, which bash-completion reads
-# at startup and which call `sb __complete`, and its current files.
+failures=0
+# drive SHELL LABEL CASE...: a fresh login shell, the cases in order (the
+# first Tab is the shell's first completion of sb: verification item 1).
+drive() {
+  local shell=$1 label=$2
+  shift 2
+  local n=0 i got want input
+  rm -f "$home/captured"
+  tmux kill-server 2>/dev/null || true
+  tmux new-session -d -s t -x 200 -y 50 "su - sbuser -s $shell"
+  sleep 3
+  for ((i = 0; i < $#; i += 2)); do
+    input=${*:i+1:1}
+    want=${*:i+2:1}
+    tmux send-keys -t t -l "$input"
+    tmux send-keys -t t Tab
+    sleep 1.5
+    tmux send-keys -t t C-x
+    n=$((n + 1))
+    for _ in $(seq 50); do
+      [ "$(wc -l <"$home/captured" 2>/dev/null || echo 0)" -ge "$n" ] && break
+      sleep 0.1
+    done
+    got=$(sed -n "${n}p" "$home/captured" 2>/dev/null | sed 's/[[:space:]]*$//')
+    if [ "$got" = "$want" ]; then
+      echo "PASS: $label: [$input] -> [$got]"
+    else
+      echo "FAIL: $label: [$input] -> [$got], want [$want]"
+      failures=$((failures + 1))
+    fi
+  done
+  tmux capture-pane -t t -p >"/out/screen-$label.txt"
+  tmux kill-server 2>/dev/null || true
+}
+
+
+# standin_sb: an invented stand-in for sb-go at /usr/local/bin/sb (never a
+# downloaded sb-go): it answers cobra's completion commands, `__complete`
+# and `__completeNoDesc` (which sb-go's own bash script calls), with a
+# candidate of its own and logs any other run to /tmp/standin-misuse.
+standin_sb() {
+  cat >/usr/local/bin/sb <<'EOF'
+#!/bin/sh
+# An invented stand-in for sb-go: cobra's completion protocol, one
+# candidate of its own, then cobra's directive line (4: no file names).
+case $1 in
+  __complete | __completeNoDesc) printf 'version-from-standin\n:4\n' ;;
+  *) printf '%s\n' "$*" >>/tmp/standin-misuse ;;
+esac
+EOF
+  chmod 0755 /usr/local/bin/sb
+  : >/tmp/standin-misuse
+  chmod 0666 /tmp/standin-misuse
+}
+
+# sb-rust replacing sb-go (completion spec, "Names" and verification item
+# 8): a host sb-go completed on, its sb the stand-in, with sb-go's own
+# files for sb (sb-go-written, tests/fixtures/sb-go): its old scripts in
+# the legacy directories, which bash-completion reads at startup and
+# which call `sb __complete`, and its current files; and its files for a
+# retired name, `retired-sb` (invented, no executable). The stand-in
+# answers `sb vers<Tab>` first. Then sb-rust replaces /usr/local/bin/sb
+# as install.sh does, and `sb completion install` as root writes sb's
+# files in place of sb-go's (verification items 2 and 5), removes its old
+# scripts (migration, M59) and the retired name's files; `sb vers<Tab>`
+# is then sb-rust's, in a new shell, a zsh dump from before included.
+standin_sb
 mkdir -p /etc/bash_completion.d /usr/share/zsh/vendor-completions "$zsh_dir" "$fish_dir"
 cp /check/sb-go/old/legacy-bash/sb /etc/bash_completion.d/sb
 cp /check/sb-go/old/legacy-zsh/_sb /usr/share/zsh/vendor-completions/_sb
 cp /check/sb-go/current/bash/sb.bash "$bash_dir/sb.bash"
 cp /check/sb-go/current/zsh/_sb "$zsh_dir/_sb"
 cp /check/sb-go/current/fish/sb.fish "$fish_dir/sb.fish"
-
-# `sb completion install` as root, with a second name, a symlink to sb:
-# every shell's file for each name, each calling its own path
-# (verification items 2 and 5); sb-go's files replaced in place and its
-# old scripts removed (migration, M59).
-ln -s sb /usr/local/bin/saltbox
+printf '# sb-go completion bash retired-sb\ncomplete -F _retired retired-sb\n' >"$bash_dir/retired-sb.bash"
+printf '#compdef retired-sb\n# sb-go completion zsh retired-sb\n' >"$zsh_dir/_retired-sb"
+printf '# sb-go completion fish retired-sb\ncomplete -c retired-sb\n' >"$fish_dir/retired-sb.fish"
+sha256sum "$bash_dir/sb.bash" "$zsh_dir/_sb" "$fish_dir/sb.fish" >/out/sb-go.sha256
+for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
+  drive "$shell" "sb-go-$(basename "$shell")" "sb vers" "sb version-from-standin"
+done
+install -m 0755 /check/sb /usr/local/bin/sb
 sb completion install >/out/install.txt 2>&1 || fail "completion install: $(cat /out/install.txt)"
 for old in /etc/bash_completion.d/sb /usr/share/zsh/vendor-completions/_sb; do
   [ ! -e "$old" ] || fail "$old is still there"
   grep -qx "Removed old completion: $old" /out/install.txt || fail "no line for removing $old"
 done
-for name in sb saltbox; do
-  for file in "$bash_dir/$name.bash" "$zsh_dir/_$name" "$fish_dir/$name.fish"; do
-    grep -qx "Installed .* completion: $file" /out/install.txt || fail "no line for $file"
-    [ "$(stat -c %a "$file")" = 644 ] || fail "$file is not 0644"
-    head -n 2 "$file" | grep -q "^# sb completion [a-z]* $name\$" || fail "$file has no marker"
-  done
-  grep -q "/usr/local/bin/$name" "$zsh_dir/_$name" || fail "_$name doesn't call /usr/local/bin/$name"
-  grep -q "/usr/local/bin/$name" "$fish_dir/$name.fish" || fail "$name.fish doesn't call /usr/local/bin/$name"
+for retired in "$bash_dir/retired-sb.bash" "$zsh_dir/_retired-sb" "$fish_dir/retired-sb.fish"; do
+  [ ! -e "$retired" ] || fail "$retired is still there"
+  grep -qx "Removed obsolete [a-z]* completion: $retired" /out/install.txt || fail "no line for removing $retired"
 done
-for name in sb saltbox; do
-  grep -q "_clap_complete_$name $name\$" "$bash_dir/sb.bash" || fail "sb.bash doesn't register $name"
+! sha256sum --quiet -c /out/sb-go.sha256 >/out/sb-go-check.txt 2>&1 || fail "sb-go's files are unchanged"
+for file in "$bash_dir/sb.bash" "$zsh_dir/_sb" "$fish_dir/sb.fish"; do
+  grep -qx "Installed .* completion: $file" /out/install.txt || fail "no line for $file"
+  [ "$(stat -c %a "$file")" = 644 ] || fail "$file is not 0644"
+  head -n 2 "$file" | grep -q "^# sb completion [a-z]* sb\$" || fail "$file has no marker"
+  grep -q /usr/local/bin/sb "$file" || fail "$file doesn't call /usr/local/bin/sb"
+  ! grep -q -e __complete -e sb-go "$file" || fail "$file still has sb-go's text"
 done
-note "completion install: $(wc -l </out/install.txt) lines, every file 0644 with its marker"
+grep -q "_clap_complete_sb sb\$" "$bash_dir/sb.bash" || fail "sb.bash doesn't register sb"
+note "completion install over sb-go: $(wc -l </out/install.txt) lines, sb-go's files replaced"
+for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
+  drive "$shell" "replaced-$(basename "$shell")" "sb vers" "sb version"
+done
+[ ! -s /tmp/standin-misuse ] || fail "the stand-in ran other than for completion: $(cat /tmp/standin-misuse)"
+
+# A second name, `invented-sb` (invented; no Saltbox host has one), a
+# symlink to sb run as itself: its own files, each calling its own path
+# (verification items 2 and 5); a run as sb doesn't write them.
+ln -s sb /usr/local/bin/invented-sb
+[ ! -e "$zsh_dir/_invented-sb" ] || fail "sb's install wrote invented-sb's file"
+invented-sb completion install >/out/install-invented.txt 2>&1 ||
+  fail "invented-sb completion install: $(cat /out/install-invented.txt)"
+for file in "$bash_dir/invented-sb.bash" "$zsh_dir/_invented-sb" "$fish_dir/invented-sb.fish"; do
+  grep -qx "Installed .* completion: $file" /out/install-invented.txt || fail "no line for $file"
+  [ "$(stat -c %a "$file")" = 644 ] || fail "$file is not 0644"
+  head -n 2 "$file" | grep -q "^# sb completion [a-z]* invented-sb\$" || fail "$file has no marker"
+  grep -q /usr/local/bin/invented-sb "$file" || fail "$file doesn't call /usr/local/bin/invented-sb"
+done
+note "completion install as invented-sb: $(wc -l </out/install-invented.txt) lines"
 
 # One login shell of the user's in tmux; type each case, press Tab once,
 # then Ctrl-X: ~/captured gets the line as completion left it.
@@ -150,41 +236,6 @@ for typed in "sb update " "sb version " "sb branch " "sb docker restart "; do
   add "$typed" "${typed% }"
 done
 
-failures=0
-# drive SHELL LABEL CASE...: a fresh login shell, the cases in order (the
-# first Tab is the shell's first completion of sb: verification item 1).
-drive() {
-  local shell=$1 label=$2
-  shift 2
-  local n=0 i got want input
-  rm -f "$home/captured"
-  tmux kill-server 2>/dev/null || true
-  tmux new-session -d -s t -x 200 -y 50 "su - sbuser -s $shell"
-  sleep 3
-  for ((i = 0; i < $#; i += 2)); do
-    input=${*:i+1:1}
-    want=${*:i+2:1}
-    tmux send-keys -t t -l "$input"
-    tmux send-keys -t t Tab
-    sleep 1.5
-    tmux send-keys -t t C-x
-    n=$((n + 1))
-    for _ in $(seq 50); do
-      [ "$(wc -l <"$home/captured" 2>/dev/null || echo 0)" -ge "$n" ] && break
-      sleep 0.1
-    done
-    got=$(sed -n "${n}p" "$home/captured" 2>/dev/null | sed 's/[[:space:]]*$//')
-    if [ "$got" = "$want" ]; then
-      echo "PASS: $label: [$input] -> [$got]"
-    else
-      echo "FAIL: $label: [$input] -> [$got], want [$want]"
-      failures=$((failures + 1))
-    fi
-  done
-  tmux capture-pane -t t -p >"/out/screen-$label.txt"
-  tmux kill-server 2>/dev/null || true
-}
-
 # An open quote: bash's readline takes the quote off the word, completes
 # it and closes the quote; zsh and fish pass the quote to sb, which
 # offers nothing (sb-go's rule for fish's unparsed quote).
@@ -204,9 +255,9 @@ for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
   drive "$shell" "$name" "${cases[@]}" "${open[@]}"
   # A fresh shell whose first Tab is a tag (item 1 for zsh's autoload).
   drive "$shell" "$name-first-tag" "sb install so" "sb install sonarr"
-  # The symlink's own file, its first Tab included (item 2).
-  drive "$shell" "$name-saltbox" "saltbox vers" "saltbox version" \
-    "saltbox install plex,so" "saltbox install plex,sonarr"
+  # The second name's own file, its first Tab included (item 2).
+  drive "$shell" "$name-invented" "invented-sb vers" "invented-sb version" \
+    "invented-sb install plex,so" "invented-sb install plex,sonarr"
 done
 
 # zsh's dump rebuilt after a completion (clap #6566): in one login shell,
@@ -417,16 +468,16 @@ install -m 0644 /out/cache.json /srv/git/saltbox/cache.json
 
 # A missing, unexecutable or failing completer prints nothing at Tab, and
 # fish never takes a failing one's stdout as a candidate (spec, "A failing
-# sb prints nothing at Tab"). The symlink name's files call
-# /usr/local/bin/saltbox, so that path is replaced; sb itself stays.
+# sb prints nothing at Tab"). The second name's files call
+# /usr/local/bin/invented-sb, so that path is replaced; sb itself stays.
 for kind in missing noexec failing; do
-  rm -f /usr/local/bin/saltbox
+  rm -f /usr/local/bin/invented-sb
   case $kind in
     missing) ;;
-    noexec) printf '#!/bin/sh\necho plex\n' >/usr/local/bin/saltbox; chmod 0644 /usr/local/bin/saltbox ;;
+    noexec) printf '#!/bin/sh\necho plex\n' >/usr/local/bin/invented-sb; chmod 0644 /usr/local/bin/invented-sb ;;
     failing)
-      printf '#!/bin/sh\necho "Error: something broke"\necho "stderr: broken" >&2\nexit 1\n' >/usr/local/bin/saltbox
-      chmod 0755 /usr/local/bin/saltbox ;;
+      printf '#!/bin/sh\necho "Error: something broke"\necho "stderr: broken" >&2\nexit 1\n' >/usr/local/bin/invented-sb
+      chmod 0755 /usr/local/bin/invented-sb ;;
   esac
   for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
     label=$(basename "$shell")-completer-$kind
@@ -439,8 +490,8 @@ for kind in missing noexec failing; do
     [ "$kind" != failing ] || word=so
     # An empty word: the failing completer's stdout ("Error: ...") was a
     # zsh candidate before sb's zsh stub checked the status (decision 14).
-    drive "$shell" "$label" "saltbox up" "saltbox up" "saltbox install $word" "saltbox install $word" \
-      "saltbox install " "saltbox install"
+    drive "$shell" "$label" "invented-sb up" "invented-sb up" "invented-sb install $word" \
+      "invented-sb install $word" "invented-sb install " "invented-sb install"
     # Each shell's wording: bash's and zsh's (any case), fish's, the
     # completer's own.
     if grep -Eiq 'no such file|permission denied|unknown command|not executable|stderr: broken|error' "/out/screen-$label.txt"; then
@@ -451,7 +502,7 @@ for kind in missing noexec failing; do
     fi
   done
 done
-ln -sf sb /usr/local/bin/saltbox
+ln -sf sb /usr/local/bin/invented-sb
 
 # sb under another name beside sb-go (completion spec, "Names" and
 # verification item 7): sb as a copy /usr/local/bin/sb2 and as a symlink
@@ -461,23 +512,11 @@ ln -sf sb /usr/local/bin/saltbox
 # `__complete` with a candidate of its own and logs any other run.
 another_name() {
   local file name shell
-  rm -f /usr/local/bin/saltbox
-  for file in sb saltbox; do
+  rm -f /usr/local/bin/invented-sb
+  for file in sb invented-sb; do
     rm -f "${bash_dir:?}/$file.bash" "${zsh_dir:?}/_$file" "${fish_dir:?}/$file.fish"
   done
-  cat >/usr/local/bin/sb <<'EOF'
-#!/bin/sh
-# An invented stand-in for sb-go: cobra's `__complete` protocol, one
-# candidate of its own, then cobra's directive line (4: no file names).
-if [ "$1" = __complete ]; then
-  printf 'version-from-standin\n:4\n'
-else
-  printf '%s\n' "$*" >>/tmp/standin-misuse
-fi
-EOF
-  chmod 0755 /usr/local/bin/sb
-  : >/tmp/standin-misuse
-  chmod 0666 /tmp/standin-misuse
+  standin_sb
   # Its files carry sb-go's marker, so sb's cleanup recognises them and
   # has to keep them for a live sb; each completes the current word only.
   cat >"$bash_dir/sb.bash" <<'EOF'
@@ -595,10 +634,10 @@ EOF
   cp "$home/config.fish.names" "$home/.config/fish/config.fish"
   kept sourced
   if [ -s /tmp/standin-misuse ]; then
-    echo "FAIL: names-misuse: the stand-in ran without __complete: $(tr '\n' '|' </tmp/standin-misuse)"
+    echo "FAIL: names-misuse: the stand-in ran other than for completion: $(tr '\n' '|' </tmp/standin-misuse)"
     failures=$((failures + 1))
   else
-    echo "PASS: names-misuse: the stand-in only ran with __complete"
+    echo "PASS: names-misuse: the stand-in only ran for completion"
   fi
 }
 another_name

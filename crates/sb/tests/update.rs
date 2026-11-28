@@ -15,6 +15,7 @@
 mod common;
 mod raw_pty;
 mod root_gate;
+mod sb_go_files;
 
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -1385,4 +1386,27 @@ fn the_refresh_writes_only_the_invoked_names_files() {
         own.contains(&at("usr/local/bin/sb3").display().to_string()),
         "{own}"
     );
+}
+
+/// sb-rust copied over sb-go's `usr/local/bin/sb`, as install.sh does:
+/// update's refresh writes sb's `sb` files in place of sb-go's in every
+/// shell, each calling `usr/local/bin/sb`, and cleans sb-go's old and
+/// retired ones (completion spec, "Names", replacing sb-go; verification
+/// item 8).
+#[test]
+fn the_refresh_replaces_sb_gos_files() {
+    if !root_gate::requested() {
+        return;
+    }
+    let world = World::new("master", "master");
+    let completion = tempfile::tempdir().expect("tempdir");
+    let sb_go = sb_go_files::SbGo::place(completion.path());
+    let sb = completion.path().join("usr/local/bin/sb");
+    std::fs::create_dir_all(sb.parent().expect("parent")).expect("bin");
+    sb_cli_core::testing::copy_program(Path::new(&test_build()), &sb);
+    let out = world.update_as(&sb, completion.path(), &["--skip-git"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Shell completions checked"), "{stderr}");
+    sb_go.assert_replaced(&sb, &stderr);
 }

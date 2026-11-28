@@ -8,6 +8,7 @@
 mod common;
 mod nobody;
 mod root_gate;
+mod sb_go_files;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -801,44 +802,63 @@ fn a_failed_shell_fails_the_run_after_the_others() {
     );
 }
 
-/// A symlink to sb in the bin directories gets its own file, calling the
-/// symlink; sb run as that symlink writes the symlink's file only.
+/// Only the name sb was started as gets a file (spec, "Names"): with an
+/// invented second name, a symlink to sb in the bin directories, sb run
+/// as itself writes `sb`'s file only, calling its own path; run as the
+/// symlink, the symlink's file only, calling the symlink.
 #[test]
-fn a_symlink_name_gets_its_own_file() {
+fn only_the_started_name_gets_a_file() {
     if !root_gate::requested() {
         return;
     }
     let _spawns = SPAWNS.lock();
-    let root = install_root(&["zsh"]);
-    let link = root.path().join("usr/local/bin/saltbox");
-    std::fs::create_dir_all(link.parent().expect("parent")).expect("dir");
     let sb = std::fs::canonicalize(test_build()).expect("sb");
-    std::os::unix::fs::symlink(&sb, &link).expect("link");
+    let with_link = || {
+        let root = install_root(&["zsh"]);
+        let link = root.path().join("usr/local/bin/invented-sb");
+        std::fs::create_dir_all(link.parent().expect("parent")).expect("dir");
+        std::os::unix::fs::symlink(&sb, &link).expect("link");
+        (root, link)
+    };
+    let (root, _link) = with_link();
     let output = completion_run(root.path(), &["completion", "zsh"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let file = root
-        .path()
-        .join("usr/local/share/zsh/site-functions/_saltbox");
-    let zsh = std::fs::read_to_string(&file).expect("saltbox's file");
-    assert!(
-        zsh.starts_with("#compdef saltbox\n# sb completion zsh saltbox\n"),
-        "{zsh}"
-    );
-    assert!(zsh.contains(&link.display().to_string()), "{zsh}");
-    let own = std::fs::read_to_string(root.path().join("usr/local/share/zsh/site-functions/_sb"))
-        .expect("sb's file");
+    let dir = root.path().join("usr/local/share/zsh/site-functions");
+    let own = std::fs::read_to_string(dir.join("_sb")).expect("sb's file");
     assert!(own.contains(&sb.display().to_string()), "{own}");
-    // Run as the alias, only the alias's file is written (spec, "Names"):
-    // the real file's own name is no name by itself.
-    let root = install_root(&["zsh"]);
-    let link = root.path().join("usr/local/bin/saltbox");
-    std::fs::create_dir_all(link.parent().expect("parent")).expect("dir");
-    std::os::unix::fs::symlink(&sb, &link).expect("link");
+    assert!(!dir.join("_invented-sb").exists(), "{output:?}");
+    let (root, link) = with_link();
     let output = completion_run_as(&link, root.path(), &["completion", "zsh"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let dir = root.path().join("usr/local/share/zsh/site-functions");
-    assert!(dir.join("_saltbox").exists(), "{output:?}");
+    let zsh = std::fs::read_to_string(dir.join("_invented-sb")).expect("the link's file");
+    assert!(
+        zsh.starts_with("#compdef invented-sb\n# sb completion zsh invented-sb\n"),
+        "{zsh}"
+    );
+    assert!(zsh.contains(&link.display().to_string()), "{zsh}");
     assert!(!dir.join("_sb").exists(), "{output:?}");
+}
+
+/// sb-rust copied over sb-go's `usr/local/bin/sb`, as install.sh does,
+/// with sb-go's own files there (`sb_go_files`): `sb completion install`
+/// writes sb's `sb` files in their place, each calling
+/// `usr/local/bin/sb`, and cleans sb-go's old and retired ones (spec,
+/// "Names", replacing sb-go; verification item 8).
+#[test]
+fn sb_over_sb_go_installs_in_place_of_its_files() {
+    if !root_gate::requested() {
+        return;
+    }
+    let _spawns = SPAWNS.lock();
+    let root = tempfile::tempdir().expect("temp dir");
+    let sb_go = sb_go_files::SbGo::place(root.path());
+    let sb = root.path().join("usr/local/bin/sb");
+    std::fs::create_dir_all(sb.parent().expect("parent")).expect("bin");
+    sb_cli_core::testing::copy_program(&test_build(), &sb);
+    let output = completion_run_as(&sb, root.path(), &["completion", "install"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    sb_go.assert_replaced(&sb, &text(&output.stdout));
 }
 
 /// `program` (sb, a copy or a symlink to it) with its install root at

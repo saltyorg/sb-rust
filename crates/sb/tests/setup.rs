@@ -18,6 +18,7 @@
 mod common;
 mod raw_pty;
 mod root_gate;
+mod sb_go_files;
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -100,6 +101,18 @@ impl World {
         let mut command = vec!["-w", sb.as_str(), "setup", "--color=never"];
         command.extend_from_slice(args);
         self.namespaced(Path::new("/usr/bin/setsid"), &command)
+            .output()
+            .expect("run sb setup")
+    }
+
+    /// [`World::setup`] run as `program` (a copy of the test build), its
+    /// completion refresh under `completion_root`.
+    fn setup_as(&self, program: &Path, completion_root: &Path, args: &[&str]) -> Output {
+        let sb = program.display().to_string();
+        let mut command = vec!["-w", sb.as_str(), "setup", "--color=never"];
+        command.extend_from_slice(args);
+        self.namespaced(Path::new("/usr/bin/setsid"), &command)
+            .env("SB_TEST_COMPLETION_ROOT", completion_root)
             .output()
             .expect("run sb setup")
     }
@@ -423,4 +436,27 @@ fn at_a_terminal_the_question_follows_the_current_branch() {
         "{text}"
     );
     assert_eq!(world.branch(), ("develop".to_owned(), "develop".to_owned()));
+}
+
+/// sb-rust copied over sb-go's `usr/local/bin/sb`, as install.sh does:
+/// setup's refresh writes sb's `sb` files in place of sb-go's in every
+/// shell, each calling `usr/local/bin/sb`, and cleans sb-go's old and
+/// retired ones (completion spec, "Names", replacing sb-go; verification
+/// item 8).
+#[test]
+fn the_refresh_replaces_sb_gos_files() {
+    if !root_gate::requested() {
+        return;
+    }
+    let world = World::new();
+    let completion = tempfile::tempdir().expect("tempdir");
+    let sb_go = sb_go_files::SbGo::place(completion.path());
+    let sb = completion.path().join("usr/local/bin/sb");
+    std::fs::create_dir_all(sb.parent().expect("parent")).expect("bin");
+    sb_cli_core::testing::copy_program(Path::new(&test_build()), &sb);
+    let out = world.setup_as(&sb, completion.path(), &["-b", "develop"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("Shell completions checked"), "{stderr}");
+    sb_go.assert_replaced(&sb, &stderr);
 }

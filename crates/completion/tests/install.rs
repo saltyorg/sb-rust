@@ -391,63 +391,63 @@ fn probes_run_clean() {
     );
 }
 
-/// Names: the invoked name (`sb`, the executable's own, outside the bin
-/// directories here), and each symlink to it in the bin directories (a
-/// dangling one and one to another file left out); each
-/// file calls its own name's path; bash's file holds every name.
+/// The name sb was started as, here an invented second name: a symlink
+/// to sb in the bin directories, and its file, calling that symlink, is
+/// the only one written; sb's other links (a dangling one and one to
+/// another file beside them) get none, nor does `sb` (spec, "Names").
 #[test]
-fn every_name_gets_a_file_calling_its_own_path() {
+fn the_started_name_gets_a_file_calling_its_own_path() {
     let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     std::fs::create_dir_all(root.at("usr/local/bin")).expect("dir");
-    std::os::unix::fs::symlink(root.executable(), root.at("usr/local/bin/saltbox")).expect("link");
+    let link = root.at("usr/local/bin/invented-sb");
+    std::os::unix::fs::symlink(root.executable(), &link).expect("link");
     std::os::unix::fs::symlink(root.executable(), root.at("usr/bin/sbx")).expect("link");
     std::os::unix::fs::symlink(root.at("missing"), root.at("usr/local/bin/broken")).expect("link");
     std::os::unix::fs::symlink(root.at("usr/bin/zsh"), root.at("usr/local/bin/other"))
         .expect("link");
-    let names: Vec<String> = root
-        .names()
-        .iter()
-        .map(|name| name.name().to_owned())
-        .collect();
-    assert_eq!(names, ["saltbox", "sb", "sbx"]);
-    // Run as the alias, the real file's own name isn't named (spec,
-    // "Names"): only the symlinks are.
-    let as_alias: Vec<String> = install::names(&root.paths(), "saltbox", &root.executable())
-        .expect("names")
-        .iter()
-        .map(|name| name.name().to_owned())
-        .collect();
-    assert_eq!(as_alias, ["saltbox", "sbx"]);
-    let report = root.install(&[Shell::Zsh, Shell::Bash]);
-    assert_eq!(report.lines.len(), 6, "{:?}", lines(&report));
-    let zsh = root.read("usr/local/share/zsh/site-functions/_saltbox");
+    let names = install::names(&root.paths(), "invented-sb", &root.executable()).expect("names");
+    let listed: Vec<&str> = names.iter().map(install::Name::name).collect();
+    assert_eq!(listed, ["invented-sb"]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let report = runtime.block_on(install::install(
+        &root.paths(),
+        &[Shell::Zsh, Shell::Bash],
+        &names,
+        &root.at("opt/sb"),
+        &CancellationToken::new(),
+    ));
+    assert_eq!(report.lines.len(), 2, "{:?}", lines(&report));
+    let zsh = root.read("usr/local/share/zsh/site-functions/_invented-sb");
     assert!(
-        zsh.starts_with("#compdef saltbox\n# sb completion zsh saltbox\n"),
+        zsh.starts_with("#compdef invented-sb\n# sb completion zsh invented-sb\n"),
         "{zsh}"
     );
-    let link = root.at("usr/local/bin/saltbox").display().to_string();
-    assert!(zsh.contains(&link), "{zsh}");
-    let bash = root.read("usr/local/share/bash-completion/completions/sbx.bash");
-    assert!(bash.starts_with("# sb completion bash sbx\n"), "{bash}");
-    for name in ["saltbox", "sb", "sbx"] {
-        assert!(bash.contains(&format!(" {name}\n")), "{name}: {bash}");
+    assert!(zsh.contains(&link.display().to_string()), "{zsh}");
+    let bash = root.read("usr/local/share/bash-completion/completions/invented-sb.bash");
+    assert!(bash.contains(" invented-sb\n"), "{bash}");
+    for other in [" sb\n", " sbx\n"] {
+        assert!(!bash.contains(other), "{other}: {bash}");
     }
-    assert!(
-        bash.contains(&root.at("usr/bin/sbx").display().to_string()),
-        "{bash}"
-    );
+    for file in ["_sb", "_sbx"] {
+        assert!(
+            !root
+                .at(&format!("usr/local/share/zsh/site-functions/{file}"))
+                .exists()
+        );
+    }
 }
 
 /// A name outside sb-go's pattern fails the whole install, as sb-go's.
 #[test]
 fn an_invalid_name_is_an_error() {
     let root = Root::new();
-    std::fs::create_dir_all(root.at("usr/local/bin")).expect("dir");
-    std::os::unix::fs::symlink(root.executable(), root.at("usr/local/bin/sb copy")).expect("link");
     assert_eq!(
-        install::names(&root.paths(), "sb", &root.executable()),
+        install::names(&root.paths(), "sb copy", &root.executable()),
         Err("invalid executable name \"sb copy\"".to_owned())
     );
     assert!(install::names(&root.paths(), "sb", &root.at("missing")).is_err());
@@ -505,8 +505,9 @@ const BASH_LEGACY: &str = "etc/bash_completion.d";
 const ZSH_LEGACY: &str = "usr/share/zsh/vendor-completions";
 
 /// A host sb-go completed on, under the root: sb-go's files for sb and for
-/// `saltbox`, an alias since removed, in the current and the legacy
-/// directories; others' files beside them; an sb file and an sb-go v1
+/// `saltbox`, a retired name (the made-up second name sb-go's own test
+/// gave its manager when these fixtures were written; no Saltbox host has
+/// it), in the current and the legacy directories; others' files beside them; an sb file and an sb-go v1
 /// file for other retired names.
 fn sb_go_host(root: &Root) {
     for (to, from) in [
@@ -707,33 +708,6 @@ fn a_skipped_shell_still_retires_old_files() {
     assert!(root.at(&format!("{FISH_DIR}/saltbox.fish")).exists());
 }
 
-/// Two names where one is the other's `.bash` (`saltbox`, `saltbox.bash`):
-/// the bare-name file `saltbox.bash` is `saltbox`'s own file, so it isn't
-/// removed as `saltbox.bash`'s old output.
-#[test]
-fn a_bare_name_that_is_another_names_file_stays() {
-    let _spawns = SPAWNS.lock();
-    let root = Root::new();
-    root.all_shells();
-    std::fs::create_dir_all(root.at("usr/local/bin")).expect("dir");
-    for name in ["saltbox", "saltbox.bash"] {
-        std::os::unix::fs::symlink(root.executable(), root.at(&format!("usr/local/bin/{name}")))
-            .expect("link");
-    }
-    let report = root.install(&[Shell::Bash]);
-    assert_eq!(report.failures, Vec::<String>::new());
-    assert!(
-        !lines(&report)
-            .iter()
-            .any(|line| line.starts_with("Removed")),
-        "{:#?}",
-        lines(&report)
-    );
-    let file = root.read(&format!("{BASH_DIR}/saltbox.bash"));
-    assert!(file.starts_with("# sb completion bash saltbox\n"), "{file}");
-    assert!(root.at(&format!("{BASH_DIR}/saltbox.bash.bash")).exists());
-}
-
 /// A name's old outputs go only after its new file is written (sb-go's
 /// `TestFailedReplacementKeepsActiveLegacyFile`): a write that fails keeps
 /// them, and fails that name.
@@ -830,10 +804,10 @@ fn a_directory_the_cleanup_cant_list_fails() {
     );
 }
 
-/// Run as an alias of a real `usr/local/bin/sb`, sb's own `sb` files are
-/// left as they are, with no line (spec, "Names": run as `saltbox`, sb
-/// leaves `sb`'s files as they are): they are this installation's, not a
-/// retired name's, so neither "Removed" nor "Preserved ... outside this
+/// Run as an invented second name, a symlink to a real
+/// `usr/local/bin/sb`, sb's own `sb` files are left as they are, with no
+/// line (spec, "Names"): they are this installation's, not a retired
+/// name's, so neither "Removed" nor "Preserved ... outside this
 /// installation" applies.
 #[test]
 fn an_alias_run_leaves_sbs_own_files_without_a_line() {
@@ -843,7 +817,7 @@ fn an_alias_run_leaves_sbs_own_files_without_a_line() {
     root.write("usr/local/bin/sb", "#!/bin/sh\n", 0o755);
     std::os::unix::fs::symlink(
         root.at("usr/local/bin/sb"),
-        root.at("usr/local/bin/saltbox"),
+        root.at("usr/local/bin/invented-sb"),
     )
     .expect("link");
     let exe = root.at("usr/local/bin/sb");
@@ -869,7 +843,7 @@ fn an_alias_run_leaves_sbs_own_files_without_a_line() {
         format!("{FISH_DIR}/sb.fish"),
     ];
     let before: Vec<String> = own.iter().map(|path| root.read(path)).collect();
-    let report = run("saltbox");
+    let report = run("invented-sb");
     assert_eq!(report.failures, Vec::<String>::new());
     assert_eq!(
         lines(&report)
@@ -880,4 +854,88 @@ fn an_alias_run_leaves_sbs_own_files_without_a_line() {
     );
     let after: Vec<String> = own.iter().map(|path| root.read(path)).collect();
     assert_eq!(after, before);
+}
+
+/// sb-rust over sb-go at `usr/local/bin/sb`, as install.sh puts it, run as
+/// `sb` (spec, "Names", replacing sb-go; verification item 8): sb's `sb`
+/// files in place of sb-go's in every shell, each calling
+/// `usr/local/bin/sb`, sb-go's old scripts and its retired name's files
+/// removed, others' kept; nothing left to do the second time.
+#[test]
+fn sb_over_sb_go_replaces_its_files_in_place() {
+    let _spawns = SPAWNS.lock();
+    let root = Root::new();
+    root.all_shells();
+    sb_go_host(&root);
+    root.write("usr/local/bin/sb", "#!/bin/sh\n", 0o755);
+    let exe = root.at("usr/local/bin/sb");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let run = || {
+        let names = install::names(&root.paths(), "sb", &exe).expect("names");
+        runtime.block_on(install::install(
+            &root.paths(),
+            &Shell::ALL,
+            &names,
+            &root.at("usr/local/bin"),
+            &CancellationToken::new(),
+        ))
+    };
+    let report = run();
+    assert_eq!(report.failures, Vec::<String>::new());
+    let got = lines(&report);
+    let at = |path: String| root.at(&path).display().to_string();
+    for line in [
+        format!(
+            "Installed bash completion: {}",
+            at(format!("{BASH_DIR}/sb.bash"))
+        ),
+        format!(
+            "Removed old completion: {}",
+            at(format!("{BASH_LEGACY}/sb"))
+        ),
+        format!("Removed old completion: {}", at(format!("{BASH_DIR}/sb"))),
+        format!(
+            "Removed obsolete bash completion: {}",
+            at(format!("{BASH_DIR}/saltbox.bash"))
+        ),
+        format!("Installed zsh completion: {}", at(format!("{ZSH_DIR}/_sb"))),
+        format!(
+            "Removed old completion: {}",
+            at(format!("{ZSH_LEGACY}/_sb"))
+        ),
+        format!(
+            "Removed obsolete zsh completion: {}",
+            at(format!("{ZSH_DIR}/_saltbox"))
+        ),
+        format!(
+            "Installed fish completion: {}",
+            at(format!("{FISH_DIR}/sb.fish"))
+        ),
+        format!(
+            "Removed obsolete fish completion: {}",
+            at(format!("{FISH_DIR}/saltbox.fish"))
+        ),
+    ] {
+        assert!(got.contains(&line), "{line}: {got:#?}");
+    }
+    for (file, first) in [
+        (format!("{BASH_DIR}/sb.bash"), "# sb completion bash sb\n"),
+        (
+            format!("{ZSH_DIR}/_sb"),
+            "#compdef sb\n# sb completion zsh sb\n",
+        ),
+        (format!("{FISH_DIR}/sb.fish"), "# sb completion fish sb\n"),
+    ] {
+        let text = root.read(&file);
+        assert!(text.starts_with(first), "{file}: {text}");
+        assert!(text.contains(&exe.display().to_string()), "{file}: {text}");
+        assert!(!text.contains("__complete"), "{file}: {text}");
+    }
+    for kept in [format!("{BASH_DIR}/other.bash"), format!("{ZSH_DIR}/_git")] {
+        assert!(root.at(&kept).exists(), "{kept} removed");
+    }
+    assert_eq!(lines(&run()).len(), 3);
 }

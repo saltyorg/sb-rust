@@ -463,10 +463,11 @@ mod tests {
     #[test]
     fn each_stub_is_claps_for_the_name_and_completer() {
         for shell in Shell::ALL {
-            let stub = String::from_utf8(shell.registration("saltbox", "/usr/bin/saltbox"))
+            // An invented name and path.
+            let stub = String::from_utf8(shell.registration("invented-sb", "/usr/bin/invented-sb"))
                 .expect("UTF-8");
-            assert!(stub.contains("saltbox"), "{shell:?}: {stub}");
-            assert!(stub.contains("/usr/bin/saltbox"), "{shell:?}: {stub}");
+            assert!(stub.contains("invented-sb"), "{shell:?}: {stub}");
+            assert!(stub.contains("/usr/bin/invented-sb"), "{shell:?}: {stub}");
             assert!(stub.contains("SB_COMPLETE"), "{shell:?}: {stub}");
             assert!(!stub.contains("COMPLETER"), "{shell:?}: {stub}");
         }
@@ -511,12 +512,13 @@ mod tests {
     }
 
     /// The guard replaces clap's last line for the names sb writes
-    /// (`generate`'s `sb`, a Saltbox alias, and the name pattern's other
+    /// (`generate`'s `sb`, an invented second name, and the pattern's other
     /// characters): a name whose `compdef` line didn't match would leave
     /// clap's unguarded stub.
     #[test]
     fn every_name_gets_the_guard() {
-        for name in ["sb", "saltbox", "sb.2", "sb_x-2"] {
+        // `sb`, and invented names with the pattern's other characters.
+        for name in ["sb", "invented-sb", "sb.2", "sb_x-2"] {
             let zsh = String::from_utf8(Shell::Zsh.registration(name, "/usr/local/bin/sb"))
                 .expect("UTF-8");
             let function = format!("_clap_dynamic_completer_{}", name.replace('-', "_"));
@@ -698,8 +700,8 @@ fi
         assert_eq!(invoked_name([os("/usr/local/bin/sb3")]), "sb3");
         assert_eq!(invoked_name([os("./target/release/sb")]), "sb");
         assert_eq!(
-            invoked_name([os("saltbox"), os("/usr/local/bin/sb")]),
-            "saltbox"
+            invoked_name([os("invented-sb"), os("/usr/local/bin/sb")]),
+            "invented-sb"
         );
         for refused in [
             os("sb copy"),

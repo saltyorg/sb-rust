@@ -31,8 +31,8 @@
 # and SBC_DOCKER_OPTS adds `docker run` options, such as `--cpuset-cpus`
 # to pin its cores. It needs the network for apt only; the host's trees
 # are never mounted but for sb itself, read-only, which the container
-# installs as /usr/local/bin/sb and, for the last phase, under other
-# names beside an invented sb-go (shells-inside.sh). Results go to
+# installs as /usr/local/bin/sb over an invented sb-go stand-in, and for
+# the last phase under other names beside it (shells-inside.sh). Results go to
 # target/completion-shells/<release>/, handed back to the caller by the
 # container's root (a caller that isn't root, such as a CI runner, can
 # then remove them, as the next run does); the last line per release is

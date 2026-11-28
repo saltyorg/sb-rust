@@ -162,66 +162,46 @@ impl Name {
     }
 }
 
-/// The names sb's files are installed for (spec, "Names"; the
-/// maintainer, 2026-11-28): `invoked`, the name sb was invoked as
-/// ([`crate::invoked_name`]), and each symlink to sb's executable in the
-/// bin directories, sorted, each once. A name is installed only where its
-/// first entry in the bin directories, in their order, is the executable
-/// or a symlink to it, and its file calls that entry; `invoked` with no
-/// entry there calls the executable itself (a run by a path outside
-/// them). So another program's name (sb-go's `/usr/local/bin/sb` beside
-/// a symlink `sb3` to a build whose file is named `sb`) is never named,
-/// and neither is the real file's own name by itself. sb-go's
-/// `binaryNamesForExecutable` names the real file's name and the
-/// symlinks in those directories and its own (spec, difference 11).
+/// The name sb's files are installed for (spec, "Names"; the
+/// maintainer, 2026-11-28): `invoked`, the name sb was started as
+/// ([`crate::invoked_name`]), alone; sb's other names, symlinks to it
+/// included, get no files. Its file calls the name's first entry in the
+/// bin directories, in their order, when that is the executable or a
+/// symlink to it, or the executable itself when they have no entry of
+/// that name (a run by a path outside them). The one refusal: that first
+/// entry is another program (sb-go's `/usr/local/bin/sb` beside a
+/// `./target/release/sb` run), whose `<name><Tab>` sb's file would take
+/// over. sb-go's `binaryNamesForExecutable` names the real file's name
+/// and every symlink to it (spec, difference 11). A list, as `install`
+/// takes one, of one name.
 ///
 /// # Errors
 ///
-/// When the executable can't be resolved, a directory that exists can't
-/// be read, a name isn't sb-go's pattern (`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-/// or a path the stubs can't carry, or no name is left.
+/// When the executable can't be resolved, an entry can't be looked at,
+/// the name isn't sb-go's pattern (`^[A-Za-z0-9][A-Za-z0-9._-]*$`) or
+/// its path one the stubs can carry, or the name is another program's.
 pub fn names(paths: &Paths, invoked: &str, executable: &Path) -> Result<Vec<Name>, String> {
     let real = std::fs::canonicalize(executable)
         .map_err(|err| format!("resolve completion executable: {err}"))?;
-    let resolves = |path: &Path| std::fs::canonicalize(path).is_ok_and(|target| target == real);
-    let dirs = bin_dirs_once(paths);
-    let mut candidates = std::collections::BTreeSet::from([invoked.to_owned()]);
-    for (_, canonical) in &dirs {
-        let entries = std::fs::read_dir(canonical).map_err(|err| {
-            format!(
-                "read completion executable directory {}: {err}",
-                canonical.display()
-            )
-        })?;
-        for entry in entries.flatten() {
-            let is_link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
-            if is_link && resolves(&entry.path()) {
-                candidates.insert(entry.file_name().to_string_lossy().into_owned());
-            }
+    let path = match first_entry(&bin_dirs_once(paths), invoked)? {
+        Some(path) if std::fs::canonicalize(&path).is_ok_and(|target| target == real) => path,
+        // Another program holds the name (or a dangling link does).
+        Some(_) => {
+            return Err(format!(
+                "no completion name for this sb: {invoked} in /usr/local/bin, /usr/bin or /bin is another program"
+            ));
         }
+        // Free there: the file calls the executable itself.
+        None => real,
+    };
+    if !NAME.is_match(invoked) {
+        return Err(format!("invalid executable name {invoked:?}"));
     }
-    let mut found = Vec::new();
-    for name in candidates {
-        let path = match first_entry(&dirs, &name)? {
-            Some(path) if resolves(&path) => path,
-            // Another program holds the name (or a dangling link does).
-            Some(_) => continue,
-            // Free there, so the invoked name (each symlink was found in
-            // one of them): it calls the executable itself.
-            None => real.clone(),
-        };
-        if !NAME.is_match(&name) {
-            return Err(format!("invalid executable name {name:?}"));
-        }
-        carried(&path)?;
-        found.push(Name { name, path });
-    }
-    if found.is_empty() {
-        return Err(format!(
-            "no completion name for this sb: {invoked} in /usr/local/bin, /usr/bin or /bin is another program"
-        ));
-    }
-    Ok(found)
+    carried(&path)?;
+    Ok(vec![Name {
+        name: invoked.to_owned(),
+        path,
+    }])
 }
 
 /// The bin directories, each once, as given and where it leads (`/bin`
@@ -429,8 +409,8 @@ pub async fn install(
 
 /// Write `shell`'s file for each of `names` in `dir`, then remove that
 /// name's old outputs (sb-go's `installOne`): the legacy directory's
-/// file, and for bash a bare-name file that isn't another name's
-/// `.bash` file. Each removal is a line after the file's.
+/// file, and for bash the bare-name file. Each removal is a line after
+/// the file's.
 fn install_shell(
     paths: &Paths,
     shell: Shell,
@@ -448,10 +428,7 @@ fn install_shell(
         // sb-go's `bashAliasNames` (refreshing a separate live executable
         // named `<name>.bash` with this one's files) is left out: spec,
         // difference 8.
-        let bare_is_another_names = names
-            .iter()
-            .any(|other| name.name.strip_suffix(".bash") == Some(other.name.as_str()));
-        if shell == Shell::Bash && !bare_is_another_names {
+        if shell == Shell::Bash {
             old.push(dir.join(&name.name));
         }
         let mut removed = Vec::new();
@@ -459,7 +436,7 @@ fn install_shell(
             Err("interrupted".to_owned())
         } else {
             ensure_dir(dir)
-                .and_then(|()| write_atomic(&path, &content(shell, name, names)))
+                .and_then(|()| write_atomic(&path, &content(shell, name)))
                 .map_err(|err| err.to_string())
                 .and_then(|()| {
                     old.into_iter().try_for_each(|old| {
@@ -537,7 +514,7 @@ fn retire(
     let mut errors = Vec::new();
     // sb's executable (every name's path leads to it), and a name whose
     // first entry in the bin directories is sb: such a name's file is this
-    // installation's, left as it is with no line (a run as `saltbox`
+    // installation's, left as it is with no line (a run as another name
     // leaves `sb`'s; spec, "Names").
     let ours = names
         .first()
@@ -703,15 +680,11 @@ fn marker(shell: Shell, name: &str) -> String {
 
 /// `name`'s file: clap's stub for it, calling its own path, with the
 /// marker first, or second after zsh's `#compdef` line, which compinit
-/// reads first (sb-go's `completionContent`). bash's holds every name's
-/// stub: bash-completion versions differ on whether they look up
-/// `<name>` or `<name>.bash` (sb-go's bash bundle, manager.go).
-fn content(shell: Shell, name: &Name, names: &[Name]) -> Vec<u8> {
-    let stub = |name: &Name| shell.registration(&name.name, &name.path.to_string_lossy());
-    let body = match shell {
-        Shell::Bash => names.iter().flat_map(stub).collect(),
-        Shell::Zsh | Shell::Fish => stub(name),
-    };
+/// reads first (sb-go's `completionContent`). One name a file: sb-go's
+/// bash bundle of every name (manager.go) went with its other names
+/// (spec, "Names").
+fn content(shell: Shell, name: &Name) -> Vec<u8> {
+    let body = shell.registration(&name.name, &name.path.to_string_lossy());
     let marker = marker(shell, &name.name);
     let mut out = Vec::with_capacity(marker.len() + body.len());
     let first_line = body
@@ -1160,8 +1133,8 @@ mod tests {
         assert_eq!(file_name(Shell::Zsh, "sb"), "_sb");
         assert_eq!(file_name(Shell::Fish, "sb"), "sb.fish");
         assert_eq!(
-            marker(Shell::Zsh, "saltbox"),
-            "# sb completion zsh saltbox\n"
+            marker(Shell::Zsh, "invented-sb"),
+            "# sb completion zsh invented-sb\n"
         );
     }
 
@@ -1214,81 +1187,86 @@ mod tests {
         );
     }
 
-    /// A separate executable `usr/local/bin/sb` (sb-go's) is never named,
-    /// whatever sb was invoked as: run as `sb3`, `sb3` only; run as the
-    /// build itself (`sb`), only the symlink to it.
+    /// sb-rust installed over sb-go at `usr/local/bin/sb`, as install.sh
+    /// does, and run as `sb`: `sb`, calling `usr/local/bin/sb`.
+    #[test]
+    fn sb_over_sb_go_is_named_sb() {
+        let root = names_root(&["usr/local/bin/sb"], &[]);
+        assert_eq!(
+            named(root.path(), "sb", "usr/local/bin/sb"),
+            Ok(pairs(&[("sb", "usr/local/bin/sb")]))
+        );
+    }
+
+    /// Only the name sb was started as: an invented second name, a
+    /// symlink to sb in the bin directories, gets no file from a run as
+    /// `sb`, and `sb` none from a run as the second name.
+    #[test]
+    fn only_the_started_name_is_named() {
+        let root = names_root(
+            &["usr/local/bin/sb"],
+            &[("usr/local/bin/invented-sb", "usr/local/bin/sb")],
+        );
+        assert_eq!(
+            named(root.path(), "sb", "usr/local/bin/sb"),
+            Ok(pairs(&[("sb", "usr/local/bin/sb")]))
+        );
+        assert_eq!(
+            named(root.path(), "invented-sb", "usr/local/bin/sb"),
+            Ok(pairs(&[("invented-sb", "usr/local/bin/invented-sb")]))
+        );
+    }
+
+    /// A separate executable `usr/local/bin/sb` (sb-go's) is never named:
+    /// run as `sb3`, `sb3`; run as the build itself (`sb`, from outside
+    /// the bin directories), the guard's one refusal, whatever links to
+    /// the build exist. The first entry in the directories' order
+    /// decides: a symlink to sb in /usr/bin behind sb-go's
+    /// /usr/local/bin/sb leaves `sb` sb-go's.
     #[test]
     fn another_programs_name_is_never_named() {
+        let refused = Err(
+            "no completion name for this sb: sb in /usr/local/bin, /usr/bin or /bin is another program"
+                .to_owned(),
+        );
         let root = names_root(
             &["opt/x/sb", "usr/local/bin/sb"],
             &[("usr/local/bin/sb3", "opt/x/sb")],
         );
-        for invoked in ["sb3", "sb"] {
-            assert_eq!(
-                named(root.path(), invoked, "opt/x/sb"),
-                Ok(pairs(&[("sb3", "usr/local/bin/sb3")])),
-                "{invoked}"
-            );
-        }
-        // The first entry in the bin directories' order decides: a
-        // symlink to sb in /usr/bin behind sb-go's /usr/local/bin/sb is
-        // shadowed, so `sb` is still sb-go's.
+        assert_eq!(
+            named(root.path(), "sb3", "opt/x/sb"),
+            Ok(pairs(&[("sb3", "usr/local/bin/sb3")]))
+        );
+        assert_eq!(named(root.path(), "sb", "opt/x/sb"), refused);
         let root = names_root(
             &["opt/x/sb", "usr/local/bin/sb"],
-            &[("usr/bin/sb", "opt/x/sb"), ("usr/bin/sb3", "opt/x/sb")],
+            &[("usr/bin/sb", "opt/x/sb")],
         );
-        assert_eq!(
-            named(root.path(), "sb", "opt/x/sb"),
-            Ok(pairs(&[("sb3", "usr/bin/sb3")]))
-        );
-    }
-
-    /// Saltbox's alias: a `saltbox` symlink to the invoked sb is named
-    /// with it; run as `saltbox`, the real `sb` isn't named.
-    #[test]
-    fn an_alias_symlink_is_named_with_the_invoked_name() {
-        let root = names_root(
-            &["usr/local/bin/sb"],
-            &[("usr/local/bin/saltbox", "usr/local/bin/sb")],
-        );
-        assert_eq!(
-            named(root.path(), "sb", "usr/local/bin/sb"),
-            Ok(pairs(&[
-                ("saltbox", "usr/local/bin/saltbox"),
-                ("sb", "usr/local/bin/sb"),
-            ]))
-        );
-        assert_eq!(
-            named(root.path(), "saltbox", "usr/local/bin/sb"),
-            Ok(pairs(&[("saltbox", "usr/local/bin/saltbox")]))
-        );
+        assert_eq!(named(root.path(), "sb", "opt/x/sb"), refused);
     }
 
     /// A run outside the bin directories (`./target/release/sb`) names
-    /// itself, calling its own path, only where no entry there holds its
-    /// name; a symlink in sb's own directory isn't searched; with no name
-    /// left, the error says why.
+    /// itself, calling its own path, where no entry there holds its name,
+    /// links to it there or in its own directory left alone; a dangling
+    /// entry holds the name; an entry that can't be looked at is an
+    /// error, not a free name.
     #[test]
     fn a_run_outside_the_bin_directories_names_itself_where_free() {
-        let root = names_root(&["opt/x/sb"], &[("opt/x/saltbox", "opt/x/sb")]);
+        let root = names_root(
+            &["opt/x/sb"],
+            &[
+                ("opt/x/invented-sb", "opt/x/sb"),
+                ("usr/local/bin/sb3", "opt/x/sb"),
+            ],
+        );
         let real = std::fs::canonicalize(root.path().join("opt/x/sb")).expect("real");
         let real = real.strip_prefix(root.path()).unwrap_or(&real);
         assert_eq!(
             named(root.path(), "sb", "opt/x/sb"),
             Ok(pairs(&[("sb", &real.display().to_string())]))
         );
-        let root = names_root(&["opt/x/sb", "usr/local/bin/sb"], &[]);
-        assert_eq!(
-            named(root.path(), "sb", "opt/x/sb"),
-            Err(
-                "no completion name for this sb: sb in /usr/local/bin, /usr/bin or /bin is another program"
-                    .to_owned()
-            )
-        );
-        // A dangling entry holds the name too.
         let root = names_root(&["opt/x/sb"], &[("bin/sb", "missing")]);
         assert!(named(root.path(), "sb", "opt/x/sb").is_err());
-        // An entry that can't be looked at is an error, not a free name.
         let long = "s".repeat(300);
         let err = named(root.path(), &long, "opt/x/sb").expect_err("too long");
         assert!(err.starts_with("inspect "), "{err}");
@@ -1302,40 +1280,31 @@ mod tests {
         }
     }
 
-    /// The marker first, or after zsh's `#compdef`; each name's stub calls
-    /// its own path; bash's file holds every name's stub.
+    /// The marker first, or after zsh's `#compdef`; the stub calls the
+    /// name's own path; bash's file registers that name only.
     #[test]
-    fn content_is_the_marker_and_claps_stubs() {
-        let names = [
-            name("saltbox", "/usr/bin/saltbox"),
-            name("sb", "/usr/local/bin/sb"),
-        ];
-        let text = |shell, index: usize| {
-            String::from_utf8(content(shell, &names[index], &names)).expect("UTF-8")
-        };
-        let zsh = text(Shell::Zsh, 0);
+    fn content_is_the_marker_and_claps_stub() {
+        let invented = name("invented-sb", "/usr/bin/invented-sb");
+        let sb = name("sb", "/usr/local/bin/sb");
+        let text = |shell, name| String::from_utf8(content(shell, name)).expect("UTF-8");
+        let zsh = text(Shell::Zsh, &invented);
         assert!(
-            zsh.starts_with("#compdef saltbox\n# sb completion zsh saltbox\n"),
+            zsh.starts_with("#compdef invented-sb\n# sb completion zsh invented-sb\n"),
             "{zsh}"
         );
-        assert!(zsh.contains("/usr/bin/saltbox"), "{zsh}");
-        assert!(!zsh.contains("/usr/local/bin/sb"), "{zsh}");
-        let fish = text(Shell::Fish, 1);
+        assert!(zsh.contains("/usr/bin/invented-sb"), "{zsh}");
+        let fish = text(Shell::Fish, &sb);
         assert!(
             fish.starts_with("# sb completion fish sb\ncomplete "),
             "{fish}"
         );
         assert!(fish.contains("/usr/local/bin/sb"), "{fish}");
-        let bash = text(Shell::Bash, 1);
+        let bash = text(Shell::Bash, &sb);
         assert!(bash.starts_with("# sb completion bash sb\n"), "{bash}");
         assert_eq!(bash.matches("# sb completion").count(), 1, "{bash}");
-        for (registered, path) in [("saltbox", "/usr/bin/saltbox"), ("sb", "/usr/local/bin/sb")] {
-            assert!(
-                bash.contains(&format!("_clap_complete_{registered} {registered}\n")),
-                "{bash}"
-            );
-            assert!(bash.contains(path), "{bash}");
-        }
+        assert_eq!(bash.matches("complete -o").count(), 2, "{bash}");
+        assert!(bash.contains("_clap_complete_sb sb\n"), "{bash}");
+        assert!(bash.contains("/usr/local/bin/sb"), "{bash}");
     }
 
     #[test]
