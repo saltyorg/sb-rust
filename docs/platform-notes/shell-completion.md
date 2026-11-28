@@ -14,13 +14,17 @@ shells from apt:
 | 26.04 | 5.3.9 | 2.16.0 | 5.9 | 4.2.1 | 3.6a |
 
 **Method:** `crates/completion/tests/shells.sh`, one throwaway container
-per release. `sb completion install` runs as root in it, with a second
-name, `/usr/local/bin/saltbox`, a symlink to sb; it writes
+per release. sb is copied over an invented sb-go stand-in at
+`/usr/local/bin/sb`, as install.sh replaces sb-go (result 6), and `sb
+completion install` runs as root; a second name, `invented-sb`
+(invented: no Saltbox host has a second name), a symlink to sb, runs
+its own install. Each writes
 `/usr/local/share/bash-completion/completions/<name>.bash`,
 `/usr/local/share/zsh/site-functions/_<name>` and
 `$__fish_sysconf_dir/completions/<name>.fish` (`/etc/fish/completions`)
-for both names (module build M58; before it, M57 put
-`sb completion generate`'s stub in the same places). A tag
+for its own name (module build M58, and the naming decisions of
+2026-11-28; before M58, M57 put `sb completion generate`'s stub in the
+same places). A tag
 cache at the default Saltbox root holds Saltbox's `plex`, `radarr`,
 `sonarr` and Sandbox's `plex`. A new user's login shell (bash, zsh, fish)
 runs in tmux; each case is typed, Tab pressed once, and a key bound in the
@@ -61,8 +65,8 @@ The same on all three releases.
    `sb.bash` and as `sb` in `/usr/local/share/bash-completion/completions`
    on 2.11 and 2.16; sb writes `sb.bash`, as sb-go. A login shell loads
    bash-completion through the user's `~/.bashrc` from `/etc/skel`. The
-   symlinked name completes in each shell from its own file, its first
-   Tab included (`saltbox vers`, `saltbox install plex,so`).
+   second name completes in each shell from its own file, its first
+   Tab included (`invented-sb vers`, `invented-sb install plex,so`).
 3. **fish (item 3):** fish 3.3.1, 3.7.0 and 4.2.1 load the file from
    `/etc/fish/completions`; the stub's quoting works; an open quote
    (`sb install 'plex, so`) reaches sb with its quote, gets nothing, and
@@ -79,16 +83,23 @@ The same on all three releases.
    user's home was never offered for `--extra-vars so`, `--skip-tags so`
    or a tag.
 5. **The completer path (item 5):** each name's zsh and fish file calls
-   that name's own path (`/usr/local/bin/saltbox` for the symlink, not
-   the installing run's `argv[0]`); each bash file registers every name,
-   each calling its own path. Every file is 0644 and carries its marker.
-6. **An upgrade from sb-go (module build M59):** with sb-go's own files
-   in place first (its scripts before 0.1.2 in `/etc/bash_completion.d`
-   and `/usr/share/zsh/vendor-completions`, which call `sb __complete`,
-   and its current files in the new directories;
-   crates/completion/tests/fixtures/sb-go), `sb completion install`
-   replaced the current ones in place and removed the old scripts, and
-   every Tab case above passed after it, on all three releases.
+   that name's own path (`/usr/local/bin/invented-sb` for the symlink,
+   not the installing run's `argv[0]`), and so does its bash file, which
+   registers that name only. Every file is 0644 and carries its marker.
+6. **An upgrade from sb-go (module build M59; verification item 8,
+   2026-11-28):** with the stand-in at `/usr/local/bin/sb` and sb-go's
+   own files in place first (its scripts before 0.1.2 in
+   `/etc/bash_completion.d` and `/usr/share/zsh/vendor-completions`,
+   which call `sb __complete`, and its current files in the new
+   directories; crates/completion/tests/fixtures/sb-go), and sb-go's
+   files for a retired, invented name: the stand-in answered `sb
+   vers<Tab>` in each shell. sb copied over `/usr/local/bin/sb` and its
+   `sb completion install` replaced the current files in place (sb's
+   marker, calling `/usr/local/bin/sb`, none of sb-go's text left),
+   removed the old scripts and the retired name's files, and `sb
+   vers<Tab>` then completed `sb version` from sb in a new shell, zsh's
+   dump from before included; every Tab case above passed after it, on
+   all three releases.
 7. **Startup budget (item 6):** a request for `sb install tag2` against a
    cache of 300 Saltbox and 100 Sandbox tags, release build,
    `hyperfine -N --warmup 5 --runs 50`: about 4 ms mean, as `sb version`
@@ -133,7 +144,7 @@ a cache of 251 Saltbox and 48 Sandbox tags.
 5. **Mixed lists:** `sb install <Tab><Tab>` (tags without help, flags
    with it) shows the grid of names.
 6. **zsh with a failing completer** (a script printing `Error: something
-   broke` and exiting 1 at the path a name's file calls): `saltbox
+   broke` and exiting 1 at the path a name's file calls): `invented-sb
    install <Tab>` leaves the line as it is; with clap's stub alone it
    inserted `Error`. zsh's `typeset` docs give the rule the patch uses:
    a declaration's status doesn't carry a command substitution's, a
