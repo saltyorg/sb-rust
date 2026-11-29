@@ -29,7 +29,7 @@ fn a_panic_is_recorded_then_the_previous_hook_runs() {
         let caught = std::panic::catch_unwind(|| {
             panic!("boom\n2026-11-12T00:00:00Z  INFO run{{run=0}}: sb: run finished");
         });
-        assert!(caught.is_err());
+        std::assert_matches!(caught, Err(_));
     });
     assert_eq!(before.load(Ordering::SeqCst), 1, "the previous hook ran");
     let text = std::fs::read_to_string(dir.path().join("sb.log")).expect("log");

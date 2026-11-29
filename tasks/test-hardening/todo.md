@@ -111,7 +111,7 @@ invented; no test reads the host's data.
 - [x] 5.1: exit-code asserts and `.status()` show the child's output.
 - [x] 5.2: wait loops show sb's state when they time out.
 - [x] 5.3: the tui PTY asserts say why.
-- [ ] 5.4: bare `is_ok`, `is_err`, `is_some` and `is_none` checks keep
+- [x] 5.4: bare `is_ok`, `is_err`, `is_some` and `is_none` checks keep
       their value.
 - [ ] 5.5: lost failure reasons in cli-core, term-ui and ops.
 - [ ] 5.6: the motd matrix fails with its cause.

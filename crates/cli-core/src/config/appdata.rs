@@ -322,7 +322,7 @@ mod tests {
         use std::fmt::Write as _;
         let mut reader = Reader::default();
         assert_eq!(reader.resolve_alias(7, at()), YamlOwned::BadValue);
-        assert!(reader.error.is_none());
+        std::assert_matches!(reader.error, None);
 
         let mut text = String::from("a: &m {");
         for i in 0..20_000 {

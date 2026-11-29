@@ -623,7 +623,7 @@ mod tests {
         std::fs::write(dir.path().join("sb.log.1"), "old run\n").expect("write");
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
             .expect("chmod");
-        assert!(RunLog::open(dir.path()).is_ok());
+        RunLog::open(dir.path()).expect("the run log opens");
         let mode = std::fs::metadata(dir.path())
             .expect("dir")
             .permissions()
@@ -641,7 +641,7 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
             .expect("chmod");
         std::fs::write(dir.path().join("someone-elses.txt"), "x").expect("write");
-        assert!(RunLog::open(dir.path()).is_err());
+        std::assert_matches!(RunLog::open(dir.path()).map(|(log, _)| log), Err(_));
         let mode = std::fs::metadata(dir.path())
             .expect("dir")
             .permissions()
@@ -655,7 +655,10 @@ mod tests {
     #[test]
     fn an_unusable_directory_fails_to_open() {
         let file = tempfile::NamedTempFile::new().expect("temp file");
-        assert!(RunLog::open(&file.path().join("sb")).is_err());
+        std::assert_matches!(
+            RunLog::open(&file.path().join("sb")).map(|(log, _)| log),
+            Err(_)
+        );
     }
 
     /// The pointer names the file the appender writes, and the run.
@@ -687,7 +690,7 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
             .expect("chmod");
         std::fs::write(dir.path().join("someone-elses.txt"), "x").expect("write");
-        assert!(RunLog::open(dir.path()).is_ok());
+        RunLog::open(dir.path()).expect("the run log opens");
         let mode = std::fs::metadata(dir.path())
             .expect("dir")
             .permissions()
@@ -796,7 +799,7 @@ mod tests {
         }
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
             .expect("chmod");
-        assert!(RunLog::open(dir.path()).is_ok());
+        RunLog::open(dir.path()).expect("the run log opens");
     }
 
     /// A name that only starts like sb's log isn't one.
@@ -806,7 +809,7 @@ mod tests {
         std::fs::write(dir.path().join("sb.logger"), "x").expect("write");
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
             .expect("chmod");
-        assert!(RunLog::open(dir.path()).is_err());
+        std::assert_matches!(RunLog::open(dir.path()).map(|(log, _)| log), Err(_));
     }
 
     #[test]

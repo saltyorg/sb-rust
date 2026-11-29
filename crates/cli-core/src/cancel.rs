@@ -1218,7 +1218,7 @@ mod tests {
                 .is_ok(),
             "running the hooks deadlocked"
         );
-        assert!(slot.lock().expect("lock").is_none());
+        std::assert_matches!(*slot.lock().expect("lock"), None);
     }
 
     /// The hooks run on their own thread before the ending: working ones

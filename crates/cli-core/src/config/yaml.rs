@@ -1873,7 +1873,7 @@ mod tests {
             refused("a: x\n...\n  # c\n \t# d\n"),
             "a tab in the indentation (YAML indents with spaces) at line 4, column 2"
         );
-        assert!(prepare("a: 1\n...\n  # c\n\n").is_ok());
+        std::assert_matches!(prepare("a: 1\n...\n  # c\n\n"), Ok(_));
         // A leading marker, a directive and comments start the first.
         assert_eq!(
             text("%YAML 1.2\n# c\n---\na: [\n]\n"),
@@ -2011,7 +2011,7 @@ mod tests {
             prepare("a: [\n]\n").expect("prepares").text,
             "a: [\n    ]\n"
         );
-        assert!(prepare("a: 1\n\t\nb: 2\n").is_err());
+        std::assert_matches!(prepare("a: 1\n\t\nb: 2\n"), Err(_));
     }
 
     /// The one pass over the text as written answers what the two passes
@@ -2138,7 +2138,7 @@ mod tests {
         assert!(prepared.total > PAD_BUDGET - 5002, "{}", prepared.total);
         assert_eq!(prepared.text.len(), input.len() + prepared.total);
         // The prepared text is then saphyr's to refuse.
-        assert!(prepare(&input).is_ok());
+        std::assert_matches!(prepare(&input), Ok(_));
     }
 
     /// The debug form shows no config text (it may hold secrets).
@@ -2652,8 +2652,8 @@ mod tests {
         let lone = "a document end marker (`...`) with no document before it";
         assert_eq!(refused("...\n"), format!("{lone} at line 1, column 1"));
         assert_eq!(refused("# c\n...\n"), format!("{lone} at line 2, column 1"));
-        assert!(prepare("").is_ok());
-        assert!(prepare("# c\n").is_ok());
+        std::assert_matches!(prepare(""), Ok(_));
+        std::assert_matches!(prepare("# c\n"), Ok(_));
     }
 
     /// NEL, LS and PS are line breaks to libyaml and not to saphyr: a file
@@ -2673,7 +2673,7 @@ mod tests {
         assert!(refused("# \u{2029}\n").ends_with("at line 1, column 3"));
         assert!(refused("a\rb\u{2029}\n").ends_with("at line 2, column 2"));
         // Escaped, it is text.
-        assert!(prepare("a: \"x\\u2028y\"\n").is_ok());
+        std::assert_matches!(prepare("a: \"x\\u2028y\"\n"), Ok(_));
     }
 
     /// A byte order mark past the stream's first character is refused
@@ -2702,8 +2702,8 @@ mod tests {
         );
         // The stream's own mark isn't a column for other refusals either.
         assert!(refused("\u{feff}a: \u{1}\n").ends_with("at line 1, column 4"));
-        assert!(prepare("\u{feff}a: 1\n").is_ok());
-        assert!(prepare("a: \"x\\ufeffy\"\n").is_ok());
+        std::assert_matches!(prepare("\u{feff}a: 1\n"), Ok(_));
+        std::assert_matches!(prepare("a: \"x\\ufeffy\"\n"), Ok(_));
     }
 
     /// Nesting is limited, never length: `MAX_DEPTH` collections are read,
@@ -2783,7 +2783,7 @@ mod tests {
         });
         assert_eq!(loaded.expect("runs"), 1);
         let caught = std::panic::catch_unwind(|| with_stack(SHALLOW + 1, || panic!("inside")));
-        assert!(caught.is_err());
+        std::assert_matches!(caught, Err(_));
     }
 
     /// Padding up to the budget exactly is allowed; one space more isn't.

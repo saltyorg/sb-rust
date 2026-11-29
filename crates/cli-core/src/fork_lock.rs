@@ -134,7 +134,7 @@ mod tests {
     fn a_panic_under_the_lock_leaves_it_usable() {
         let _one = one_at_a_time();
         let panicked = std::panic::catch_unwind(|| writing(|| panic!("write failed")));
-        assert!(panicked.is_err());
+        std::assert_matches!(panicked, Err(_));
         assert_eq!(forking(|| 4), 4);
         assert_eq!(writing(|| 5), 5);
     }

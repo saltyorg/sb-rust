@@ -668,7 +668,7 @@ mod tests {
             .create(&with_dir)
             .expect("dir");
         std::fs::create_dir(with_dir.join(FILE)).expect("dir");
-        assert!(take(&with_dir, "sb install", &token(), |_| {}).is_err());
+        std::assert_matches!(take(&with_dir, "sb install", &token(), |_| {}), Err(_));
     }
 
     /// The directory is made, but not its parent (`/run` isn't sb's to
@@ -776,7 +776,7 @@ mod tests {
         let path = dir.path().join(BACKUP_LOCK);
         std::fs::remove_file(&path).expect("rm");
         std::os::unix::fs::symlink("/nonexistent-target", &path).expect("link");
-        assert!(backup_running(dir.path(), || Some(7)).is_some());
+        std::assert_matches!(backup_running(dir.path(), || Some(7)), Some(_));
     }
 
     /// Saltbox's cron line, as the venv's Python runs it and as the
@@ -908,7 +908,7 @@ mod tests {
             return;
         }
         assert_eq!(found, Some(pid));
-        assert!(held.held.is_some());
+        std::assert_matches!(held.held, Some(_));
         // Ended: the held process says so, and no other is found.
         assert_eq!(held.alive(), None);
     }

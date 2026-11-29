@@ -835,9 +835,9 @@ mod tests {
         }
         assert!(by_the_loader(&bomb).is_err(), "the bomb trips the budget");
         // The budget's edge: 10 copies of 10,000 nodes read, 11 refuse.
-        assert!(by_the_loader(&budget("", false, 10)).is_ok());
-        assert!(by_the_loader(&budget("", false, 11)).is_err());
-        assert!(by_the_loader(&budget("!unsafe", false, 11)).is_err());
+        std::assert_matches!(by_the_loader(&budget("", false, 10)), Ok(_));
+        std::assert_matches!(by_the_loader(&budget("", false, 11)), Err(_));
+        std::assert_matches!(by_the_loader(&budget("!unsafe", false, 11)), Err(_));
     }
 
     /// Every case of sb-config's YAML corpus (`crates/config/tests/
@@ -1278,7 +1278,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let comment = format!("#{}\n", "x".repeat(MAX_FILE_BYTES - 1));
         assert_eq!(comment.len(), MAX_FILE_BYTES + 1);
-        assert!(load_theme(&file(dir.path(), "config.toml", &comment)).is_err());
+        std::assert_matches!(
+            load_theme(&file(dir.path(), "config.toml", &comment)),
+            Err(_)
+        );
     }
 
     /// Bytes that aren't UTF-8 say so, rather than reading like a
@@ -1298,7 +1301,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let comment = format!("#{}\n", "x".repeat(MAX_FILE_BYTES - 2));
         assert_eq!(comment.len(), MAX_FILE_BYTES);
-        assert!(load_theme(&file(dir.path(), "config.toml", &comment)).is_ok());
+        std::assert_matches!(
+            load_theme(&file(dir.path(), "config.toml", &comment)),
+            Ok(_)
+        );
     }
 
     /// The position is the line and column (1-based) where toml found the
@@ -1357,8 +1363,8 @@ mod tests {
             "localhost.yml",
             &format!("{long}server_appdata_path: /data\n"),
         );
-        assert!(read_inventory(&inventory).expect("read").is_some());
-        assert!(read_small(&inventory).is_err());
+        std::assert_matches!(read_inventory(&inventory).expect("read"), Some(_));
+        std::assert_matches!(read_small(&inventory), Err(_));
         assert_eq!(appdata_path(&inventory), PathBuf::from("/data"));
     }
 }

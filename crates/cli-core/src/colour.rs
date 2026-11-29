@@ -297,7 +297,7 @@ mod tests {
         let (name, version) = matches.subcommand().expect("a command");
         assert_eq!(name, "version");
         assert!(version.get_flag("json"));
-        assert!(read(&["version", "--help"]).matches.is_some());
+        std::assert_matches!(read(&["version", "--help"]).matches, Some(_));
         for args in [&["bogus"][..], &["version", "--bogus"], &[]] {
             assert!(read(args).matches.is_none(), "{args:?}");
         }
