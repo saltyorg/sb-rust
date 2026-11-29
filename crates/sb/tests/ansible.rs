@@ -926,7 +926,7 @@ fn install_help_lists_sb_gos_flags() {
         .args(["install", "--help"])
         .output()
         .expect("run sb");
-    assert!(output.status.success());
+    assert!(output.status.success(), "{}", stderr(&output));
     let text = console::strip_ansi_codes(&stdout(&output)).into_owned();
     for line in [
         "Extra variables to pass to Ansible",
@@ -948,7 +948,7 @@ fn install_long_help_is_on_help_only() {
             .args(["install", flag, "--color=never"])
             .output()
             .expect("run sb");
-        assert!(output.status.success());
+        assert!(output.status.success(), "{}", stderr(&output));
         stdout(&output)
     };
     let long = help("--help");
@@ -1555,7 +1555,7 @@ fn list_help_has_json() {
         .args(["list", "--help"])
         .output()
         .expect("run sb");
-    assert!(output.status.success());
+    assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains("--json"), "{}", stdout(&output));
 }
 
@@ -1670,7 +1670,7 @@ fn list_help_has_refresh() {
         .args(["list", "--help"])
         .output()
         .expect("run sb");
-    assert!(output.status.success());
+    assert!(output.status.success(), "{}", stderr(&output));
     let out = stdout(&output);
     assert!(out.contains("--refresh"), "{out}");
     assert!(

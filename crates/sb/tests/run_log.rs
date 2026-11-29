@@ -25,12 +25,16 @@ fn a_root_run_logs_its_command_and_outcome_but_no_arguments() {
         return;
     }
     let dir = tempfile::tempdir().expect("temp dir");
-    let status = common::sb()
+    let out = common::sb()
         .env("SB_LOG_DIR", dir.path())
         .args(["version", "--json"])
-        .status()
+        .output()
         .expect("run sb");
-    assert!(status.success());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = log_text(dir.path());
     assert!(text.contains("command=\"version\""), "{text}");
     // The logged version matches `sb version --json`. A consistency check:
@@ -72,7 +76,11 @@ fn startup_warnings_reach_the_run_log() {
         .arg("version")
         .output()
         .expect("run sb");
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = log_text(&logs);
     assert!(
         text.contains("WARN") && text.contains("isn't a #RRGGBB colour"),
@@ -135,7 +143,11 @@ fn an_unusable_log_directory_warns_and_runs_on() {
         .arg("version")
         .output()
         .expect("run sb");
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stderr).starts_with("warning: no run log this time ("));
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("Saltbox CLI version:"));
 }

@@ -24,9 +24,8 @@ fn an_unknown_command_keeps_clap_message_and_code() {
 #[test]
 fn a_failed_write_shows_the_error_block() {
     let full = std::fs::File::create("/dev/full").expect("/dev/full");
-    let out = sb().arg("version").stdout(full).output().expect("run sb");
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8(out.stderr).expect("utf-8");
+    let run = sb().arg("version").stdout(full).assert().code(1);
+    let stderr = String::from_utf8(run.get_output().stderr.clone()).expect("utf-8");
     assert_eq!(
         stderr.lines().next(),
         Some("✗ No space left on device (os error 28)")
@@ -49,14 +48,13 @@ fn control_characters_in_the_error_block_are_escaped() {
     let dir = tempfile::tempdir().expect("temp dir");
     let logs = dir.path().join("logs\x1b]0;owned\x07\rx\n✗ forged");
     let full = std::fs::File::create("/dev/full").expect("/dev/full");
-    let out = sb()
+    let run = sb()
         .env("SB_LOG_DIR", &logs)
         .arg("version")
         .stdout(full)
-        .output()
-        .expect("run sb");
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8(out.stderr).expect("utf-8");
+        .assert()
+        .code(1);
+    let stderr = String::from_utf8(run.get_output().stderr.clone()).expect("utf-8");
     assert!(
         !stderr.chars().any(|c| c.is_control() && c != '\n'),
         "{stderr:?}"
@@ -103,9 +101,11 @@ fn control_characters_in_a_warning_are_escaped() {
 fn a_closed_pipe_is_quiet() {
     let (reader, writer) = std::io::pipe().expect("pipe");
     drop(reader);
-    let out = sb().arg("version").stdout(writer).output().expect("run sb");
-    assert_eq!(out.status.code(), Some(141));
-    assert_eq!(String::from_utf8(out.stderr).expect("utf-8"), "");
+    sb().arg("version")
+        .stdout(writer)
+        .assert()
+        .code(141)
+        .stderr("");
 }
 
 /// Parse errors are drawn in sb-go's layout (cli-core spec: Help and parse
@@ -154,13 +154,8 @@ fn parse_errors_hint_order_and_wrap() {
     let out = sb().arg("instal").output().expect("run sb");
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("hint: did you mean 'install', "), "{text}");
-    let out = sb()
-        .arg("reinstal")
-        .env("COLUMNS", "40")
-        .output()
-        .expect("run sb");
-    assert_eq!(out.status.code(), Some(2));
-    let text = String::from_utf8_lossy(&out.stderr);
+    let run = sb().arg("reinstal").env("COLUMNS", "40").assert().code(2);
+    let text = String::from_utf8_lossy(&run.get_output().stderr);
     assert!(
         text.lines().all(|line| line.chars().count() <= 40),
         "{text}"

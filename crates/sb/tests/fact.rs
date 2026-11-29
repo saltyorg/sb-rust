@@ -299,7 +299,12 @@ fn without_a_terminal_it_refuses_before_opening_anything() {
     }
     let world = World::new();
     let output = world.sb().output().expect("run sb");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("sb fact requires an interactive terminal for input and output"),
@@ -372,7 +377,11 @@ fn the_help_is_sb_go_s_with_the_changes_panel() {
         .args(["fact", "--help"])
         .output()
         .expect("run sb");
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let text = String::from_utf8_lossy(&output.stdout);
     for line in [
         "Interactively browse and edit existing Saltbox configuration facts.",
@@ -572,7 +581,8 @@ fn the_facts_directory_is_under_the_inventory_s_appdata() {
     // The editor lock is in that directory while the page shows.
     assert!(Path::new(&world.facts().join(".fact-editor.lock")).exists());
     pty.send(b"q");
-    assert_eq!(pty.exit().exit_code(), 0);
+    let status = pty.exit();
+    assert_eq!(status.exit_code(), 0, "{status:?}\n{}", pty.contents());
 }
 
 /// An SGR mouse report: a left press and release at `column`, `row`

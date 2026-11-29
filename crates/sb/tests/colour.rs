@@ -47,7 +47,7 @@ fn sb_on_a_terminal(args: &str, env: &[(&str, &str)]) -> Output {
 #[test]
 fn help_is_coloured_on_a_terminal_by_default() {
     let out = sb_on_a_terminal("--help", &[]);
-    assert!(out.status.success());
+    assert!(out.status.success(), "{out:?}");
     assert!(
         has_escape(&out.stdout),
         "{:?}",
@@ -65,7 +65,7 @@ fn never_means_no_escapes_in_help_even_on_a_terminal() {
         "--color never help version",
     ] {
         let out = sb_on_a_terminal(args, &[]);
-        assert!(out.status.success(), "{args}");
+        assert!(out.status.success(), "{args}: {out:?}");
         assert!(
             !has_escape(&out.stdout),
             "{args}: {:?}",
@@ -79,7 +79,7 @@ fn never_means_no_escapes_in_help_even_on_a_terminal() {
 #[test]
 fn a_misplaced_flag_after_help_gives_a_plain_error() {
     let out = sb_on_a_terminal("help --color=never", &[]);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
     // script merges the pty's output streams into stdout.
     assert!(
         !has_escape(&out.stdout),
@@ -94,7 +94,7 @@ fn a_misplaced_flag_after_help_gives_a_plain_error() {
 fn parse_errors_are_coloured_on_a_terminal_by_default() {
     for args in ["version --bogus", "bogus"] {
         let out = sb_on_a_terminal(args, &[]);
-        assert_eq!(out.status.code(), Some(2), "{args}");
+        assert_eq!(out.status.code(), Some(2), "{args}: {out:?}");
         assert!(
             has_escape(&out.stdout),
             "{args}: {:?}",
@@ -113,7 +113,7 @@ fn never_means_no_escapes_in_parse_errors() {
         "bogus --color never",
     ] {
         let out = sb_on_a_terminal(args, &[]);
-        assert_eq!(out.status.code(), Some(2), "{args}");
+        assert_eq!(out.status.code(), Some(2), "{args}: {out:?}");
         assert!(
             !has_escape(&out.stdout),
             "{args}: {:?}",
@@ -125,7 +125,7 @@ fn never_means_no_escapes_in_parse_errors() {
 #[test]
 fn no_color_turns_help_colour_off_on_a_terminal() {
     let out = sb_on_a_terminal("--help", &[("NO_COLOR", "1")]);
-    assert!(out.status.success());
+    assert!(out.status.success(), "{out:?}");
     // Help was printed: a flag both help formats list.
     assert!(String::from_utf8_lossy(&out.stdout).contains("--color"));
     assert!(!has_escape(&out.stdout));

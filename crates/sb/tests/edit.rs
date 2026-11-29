@@ -287,7 +287,7 @@ fn the_fallback_list_is_tried_in_order() {
     let unrunnable = broken.bin().join("editor");
     sb_cli_core::testing::write_program(&unrunnable, "");
     let output = broken.sb("settings").output().expect("run sb");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
         stderr(&output).contains("find editor \"editor\": "),
         "{}",
@@ -297,7 +297,7 @@ fn the_fallback_list_is_tried_in_order() {
 
     let none = World::new();
     let output = none.sb("settings").output().expect("run sb");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
         stderr(&output).contains("no editor found; set VISUAL or EDITOR to an executable editor"),
         "{}",
@@ -318,7 +318,7 @@ fn a_named_editor_that_does_not_start_fails() {
         .env("EDITOR", &missing)
         .output()
         .expect("run sb");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
         stderr(&output).contains(&format!("find editor {missing:?}: ")),
         "{}",
@@ -338,7 +338,7 @@ fn an_invalid_variable_is_refused_without_its_value() {
         .env("VISUAL", format!("{} \"unclosed-not-shown", world.fake()))
         .output()
         .expect("run sb");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let text = stderr(&output);
     assert!(
         text.contains("invalid VISUAL environment variable"),
@@ -365,7 +365,7 @@ fn the_target_checks_refuse_what_is_not_a_regular_file() {
             .env("VISUAL", world.fake())
             .output()
             .expect("run sb");
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
         let text = stderr(&output);
         assert!(
             text.contains(&format!("{expected}: {}", settings.display())),
@@ -418,7 +418,7 @@ fn a_path_is_escaped_in_the_error() {
         .env("VISUAL", world.fake())
         .output()
         .expect("run sb");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let text = stderr(&output);
     assert!(
         text.contains("configuration file does not yet exist"),
@@ -440,7 +440,7 @@ fn an_editor_failing_is_an_error() {
         .env("FAKE_EXIT", "3")
         .output()
         .expect("run sb");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
         stderr(&output).contains("error opening editor: exited with code 3"),
         "{}",
@@ -1362,7 +1362,7 @@ fn the_help_is_sb_go_s_with_the_differences() {
         .args(["edit", "--help"])
         .output()
         .expect("run sb");
-    assert!(output.status.success());
+    assert!(output.status.success(), "{}", stderr(&output));
     let text = String::from_utf8_lossy(&output.stdout);
     for (sub, _) in FILES {
         assert!(text.contains(&format!("    {sub} ")), "{text}");
@@ -1938,7 +1938,8 @@ fn the_picker_lists_motd_only_when_it_exists() {
     assert!(shown.contains("Providers"), "{shown}");
     assert!(shown.contains("Inventory Settings"), "{shown}");
     pty.send(b"q");
-    assert_eq!(pty.exit().exit_code(), 0);
+    let status = pty.exit();
+    assert_eq!(status.exit_code(), 0, "{status:?}\n{}", pty.contents());
     std::fs::remove_file(world.root().join("motd.yml")).expect("remove motd.yml");
     let mut pty = picker(&world);
     let shown = pty.contents();
@@ -1947,5 +1948,6 @@ fn the_picker_lists_motd_only_when_it_exists() {
     assert!(!shown.contains("Motd Settings"), "{shown}");
     assert!(shown.contains("Accounts"), "{shown}");
     pty.send(b"q");
-    assert_eq!(pty.exit().exit_code(), 0);
+    let status = pty.exit();
+    assert_eq!(status.exit_code(), 0, "{status:?}\n{}", pty.contents());
 }

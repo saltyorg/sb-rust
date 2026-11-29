@@ -119,7 +119,10 @@ fn run_lock_dir() -> PathBuf {
 }
 
 /// The built `sb`, logging to [`test_log_dir`]. `assert_cmd`'s prelude adds
-/// `.assert()` to it. `SB_TEST_BINARY`, an absolute path to an existing
+/// `.assert()` to it, whose `code` and `success` show the command and both
+/// streams on a failure; a test that takes an `Output` (from `output()` or
+/// a file's own helper) and reads it with plain asserts gives its exit-code
+/// assert the stderr as the message instead. `SB_TEST_BINARY`, an absolute path to an existing
 /// file, runs another build of sb in every test that uses this (the
 /// production glibc binary, docker plan Task 9); a bare name would go
 /// through `PATH` and could find an installed sb, so it is refused.

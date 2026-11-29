@@ -253,7 +253,8 @@ fn no_services_and_no_docker_open_the_picker_with_the_unreachable_row() {
     assert!(pty.showing("Docker unreachable: "), "{}", pty.contents());
     pty.send(b"\r");
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
     pty.assert_restored();
     assert!(
         world.log().contains("Docker unreachable"),
@@ -484,7 +485,8 @@ fn the_open_files_limit_is_raised() {
         assert_ne!(soft, Some(1024));
     }
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
 }
 
 /// How a search for `hello` lights the app's first line on screen with
@@ -521,7 +523,8 @@ fn hello_lit(args: &[&str], extra: &[(&str, Option<&str>)]) -> (bool, bool, vt10
     // The column is a byte offset: right while the row's lead is ASCII.
     assert_eq!((hello.contents(), from.contents()), ("h", "f"));
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
     (hello.inverse(), from.inverse(), hello.bgcolor())
 }
 
@@ -579,7 +582,8 @@ fn a_dotted_service_name_opens_its_log() {
     pty.send(b"\r");
     assert!(pty.showing("dotted unit line"), "{}", pty.contents());
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
 }
 
 /// A service's change shows within a refresh, without input: the picker
@@ -619,7 +623,8 @@ fn a_service_change_shows_within_six_seconds() {
         pty.contents()
     );
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
     // The refresh that saw it wrote none of its read's records (tui spec,
     // "Verification notes": the refresh's run log): the list is logged
     // once, for the first load, with no systemctl child (the bus,
@@ -795,7 +800,8 @@ fn a_search_reaches_a_match_outside_the_loaded_lines() {
     pty.send(b"\x1b");
     assert!(pty.showing("/ search"), "{}", pty.contents());
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
     pty.assert_restored();
     let log = world.log();
     assert!(log.contains("journal search started"), "{log}");
@@ -829,6 +835,7 @@ fn home_and_end_reach_a_services_ends() {
     assert!(pty.showing("app[42]: line 2999"), "{}", pty.contents());
     assert!(pty.showing("following"), "{}", pty.contents());
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
     pty.assert_restored();
 }

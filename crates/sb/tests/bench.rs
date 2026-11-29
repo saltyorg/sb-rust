@@ -302,7 +302,12 @@ fn bench_has_its_own_help() {
         .args(["bench", "--help"])
         .output()
         .expect("run sb");
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains("Benchmarks this server's system, disk and network"),

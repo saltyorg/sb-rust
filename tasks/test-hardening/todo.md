@@ -108,7 +108,7 @@ invented; no test reads the host's data.
 
 ## Batch 5: blind failures and style
 
-- [ ] 5.1: exit-code asserts and `.status()` show the child's output.
+- [x] 5.1: exit-code asserts and `.status()` show the child's output.
 - [ ] 5.2: wait loops show sb's state when they time out.
 - [ ] 5.3: the tui PTY asserts say why.
 - [ ] 5.4: bare `is_ok`, `is_err`, `is_some` and `is_none` checks keep

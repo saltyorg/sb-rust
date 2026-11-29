@@ -187,7 +187,8 @@ fn sb_logs_lists_services_and_containers() {
     pty.send(b"jj\r");
     assert!(pty.showing("stdout: web ready"), "{}", pty.contents());
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
     pty.assert_restored();
 }
 
@@ -230,7 +231,8 @@ fn tab_shows_one_kind_at_a_time() {
         pty.contents()
     );
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
     pty.assert_restored();
 }
 
@@ -333,6 +335,7 @@ fn home_and_end_reach_a_containers_ends() {
     assert!(pty.showing("stdout: line 2999"), "{}", pty.contents());
     assert!(pty.showing("following"), "{}", pty.contents());
     pty.send(b"q");
-    assert!(pty.exit().success());
+    let status = pty.exit();
+    assert!(status.success(), "{status:?}\n{}", pty.contents());
     pty.assert_restored();
 }

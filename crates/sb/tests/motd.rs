@@ -71,7 +71,7 @@ fn clicolor_force_colours_piped_output_and_never_wins() {
     }
     let logs = temp();
     let forced = motd(&["--kernel"], logs.path(), &[("CLICOLOR_FORCE", "1")]);
-    assert_eq!(forced.status.code(), Some(0));
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced.stderr));
     // Without motd.yml the key takes motd's built-in label colour,
     // #58A6FF (decision 5, amended 2026-11-19).
     assert!(
@@ -84,7 +84,7 @@ fn clicolor_force_colours_piped_output_and_never_wins() {
         logs.path(),
         &[("CLICOLOR_FORCE", "1")],
     );
-    assert_eq!(never.status.code(), Some(0));
+    assert_eq!(never.status.code(), Some(0), "{}", text(&never.stderr));
     assert!(!never.stdout.contains(&0x1b), "{:?}", text(&never.stdout));
 }
 
@@ -126,7 +126,7 @@ fn system_sections_show_in_order_plain_unless_forced() {
     assert!(stdout.ends_with("\n\n"), "{stdout:?}");
 
     let forced = motd(&flags, logs.path(), &[("CLICOLOR_FORCE", "1")]);
-    assert_eq!(forced.status.code(), Some(0));
+    assert_eq!(forced.status.code(), Some(0), "{}", text(&forced.stderr));
     let forced = text(&forced.stdout);
     let processes = forced
         .lines()
@@ -162,7 +162,7 @@ fn nothing_selected_is_sb_gos_error() {
     }
     let logs = temp();
     let out = motd(&["--title", "x"], logs.path(), &[]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "");
     assert!(
         text(&out.stderr)
@@ -227,7 +227,7 @@ fn arguments_are_parse_errors_and_verbose_a_notice() {
     }
     let logs = temp();
     let out = motd(&["--all", "extra"], logs.path(), &[]);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "");
     let login = motd(&["--kernel"], logs.path(), &[]);
     assert_eq!(login.status.code(), Some(0), "{}", text(&login.stderr));
@@ -264,7 +264,7 @@ fn the_run_log_records_the_sections() {
     }
     let logs = temp();
     let out = motd(&["--distro", "--kernel"], logs.path(), &[]);
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let mut log = String::new();
     for entry in std::fs::read_dir(logs.path()).expect("log dir") {
         log.push_str(&std::fs::read_to_string(entry.expect("entry").path()).expect("log"));
@@ -329,7 +329,7 @@ fn generate_config_without_a_schema_fails() {
     }
     let logs = temp();
     let out = motd(&["--generate-config"], logs.path(), &[]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "");
     let stderr = text(&out.stderr);
     assert!(
@@ -625,7 +625,7 @@ fn a_banner_file_is_printed_or_drawn() {
     );
     let missing = tools.path().join("missing").display().to_string();
     let out = motd(&["--banner-file", &missing, "--kernel"], logs.path(), &[]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "");
     assert!(
         text(&out.stderr).contains(&format!("could not read banner file '{missing}': ")),
@@ -647,7 +647,7 @@ fn an_unknown_type_or_font_is_refused() {
         logs.path(),
         &[],
     );
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "");
     let stderr = text(&out.stderr);
     let lines: Vec<&str> = stderr.lines().collect();
@@ -670,7 +670,7 @@ fn an_unknown_type_or_font_is_refused() {
         logs.path(),
         &[],
     );
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     let stderr = text(&out.stderr);
     assert!(
         stderr.contains("invalid font specified: no-such-font"),
@@ -735,7 +735,7 @@ fn json_without_sections_or_with_generate_config_fails() {
     }
     let logs = temp();
     let none = motd(&["--json"], logs.path(), &[]);
-    assert_eq!(none.status.code(), Some(1));
+    assert_eq!(none.status.code(), Some(1), "{}", text(&none.stderr));
     assert_eq!(text(&none.stdout), "");
     assert!(
         text(&none.stderr).contains("no information selected to display"),

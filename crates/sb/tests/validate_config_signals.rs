@@ -11,13 +11,13 @@ mod common;
 mod dead_dns;
 mod root_gate;
 
-use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use dead_dns::DeadDns;
 use rustix::process::{Pid, Signal, kill_process};
+use sb_cli_core::testing::ChildOutput;
 use sb_config::testing::{Answer, Fake, saltbox_root};
 
 const ZONES: &str = r#"{"success":true,"result":[{"id":"z1","name":"example.com"}]}"#;
@@ -112,15 +112,20 @@ fn interrupted(signal: Signal, logs: &Path) -> (String, String) {
             "SB_DOCKERHUB_URL",
             format!("{}/v2/users/login/", fake.url()),
         )
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdin(Stdio::null());
+    // The terminal's text, for the checks, and script's and timeout's own
+    // errors.
+    let output = ChildOutput::new(pid_dir.path(), "script");
+    output.attach(&mut cmd);
     let mut child = KillOnDrop(cmd.spawn().expect("run script"), None);
     let deadline = Instant::now() + Duration::from_secs(10);
     while fake.seen().len() < 2 && Instant::now() < deadline {
+        if let Some(status) = child.0.try_wait().expect("check script") {
+            panic!("ended before both checks: {status:?}\n{output}");
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(fake.seen().len(), 2, "both checks open");
+    assert_eq!(fake.seen().len(), 2, "both checks open\n{output}");
     // Written before sb starts, so it is there; read until whole anyway.
     let pid = (0..100)
         .find_map(|_| {
@@ -132,25 +137,19 @@ fn interrupted(signal: Signal, logs: &Path) -> (String, String) {
             }
             pid
         })
-        .expect("sb's pid");
+        .unwrap_or_else(|| panic!("sb's pid\n{output}"));
     child.1 = Some(pid);
     kill_process(Pid::from_raw(pid).expect("pid"), signal).expect("kill");
     let sent = Instant::now();
-    // Read to the end: script closes its output when the shell is done.
-    let mut text = String::new();
-    child
-        .0
-        .stdout
-        .take()
-        .expect("script's output")
-        .read_to_string(&mut text)
-        .expect("read script's output");
+    // script ends when the shell is done, and timeout with it.
+    let status = child.0.wait().expect("wait for script");
+    let text = output.stdout_text();
     // The shell is done, so sb has exited and been reaped: its pid may be
     // reused, so it is no longer killed on a failure.
     child.1 = None;
     assert!(
         sent.elapsed() < ENDS_WITHIN,
-        "ended {:?} after the signal",
+        "ended {:?} after the signal ({status:?})\n{output}",
         sent.elapsed()
     );
     fake.release();
