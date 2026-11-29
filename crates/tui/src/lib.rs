@@ -631,7 +631,7 @@ mod tests {
                 .as_str(),
             "saltbox_managed_remote.example.service"
         );
-        assert!(unit_of("bad name").is_err());
+        std::assert_matches!(unit_of("bad name"), Err(_));
     }
 
     /// cli-L5: a restore that failed after Ctrl-C is still an error; the

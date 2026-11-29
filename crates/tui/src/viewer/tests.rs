@@ -1199,7 +1199,7 @@ fn esc_clears_the_search_then_goes_back() {
     assert!(h.screen().iter().any(|r| r.contains("Search: m1")));
     h.key(KeyCode::Esc);
     assert!(!h.header().contains("/m1"), "{}", h.header());
-    assert!(h.viewer.searching.is_none());
+    std::assert_matches!(h.viewer.searching, None);
     h.search("m1");
     h.key(KeyCode::Char('/'));
     h.key(KeyCode::Backspace);
@@ -3005,7 +3005,7 @@ fn back_at_the_end_a_search_reads_older_only() {
     h.requests();
     h.search("x");
     let (asked, _) = searches(&h.requests());
-    assert!(asked[0].newer.is_some());
+    std::assert_matches!(asked[0].newer, Some(_));
     h.send(tail(40..50, true));
     let (asked, stops) = searches(&h.requests());
     assert_eq!(stops, 1);

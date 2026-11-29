@@ -1590,7 +1590,7 @@ fn the_page_s_keys_wait_while_saving() {
     press(&mut f.page, KeyCode::Enter);
     f.wait_for_dialog();
     assert_eq!(press(&mut f.page, KeyCode::Char('q')), Flow::Redraw);
-    assert!(f.page.saving.is_some());
+    std::assert_matches!(f.page.saving, Some(_));
     f.page.saving.as_ref().expect("saving").stop();
     f.settle();
     drop(lock);
@@ -2205,7 +2205,7 @@ fn a_right_click_opens_the_row_s_menu() {
         .input(mouse_at(crossterm::event::MouseEventKind::Moved, delete));
     assert_eq!(f.page.menu.expect("open").lit, 2);
     left_click(&mut f.page, delete);
-    assert!(f.page.menu.is_none());
+    std::assert_matches!(f.page.menu, None);
     assert_eq!(
         f.page
             .pending
@@ -2215,13 +2215,13 @@ fn a_right_click_opens_the_row_s_menu() {
     // Another right click, then a click outside: the menu closes, nothing
     // happens.
     right_click(&mut f.page, at);
-    assert!(f.page.menu.is_some());
+    std::assert_matches!(f.page.menu, Some(_));
     left_click(&mut f.page, ratatui::layout::Position::new(0, 39));
-    assert!(f.page.menu.is_none());
+    std::assert_matches!(f.page.menu, None);
     assert_eq!(f.page.pending.len(), 1);
     // A right click below the rows opens nothing.
     right_click(&mut f.page, ratatui::layout::Position::new(5, 30));
-    assert!(f.page.menu.is_none());
+    std::assert_matches!(f.page.menu, None);
 }
 
 /// While the menu is open the wheel changes nothing (it would move the
@@ -2232,11 +2232,11 @@ fn the_open_menu_ignores_the_wheel_and_another_button_closes_it() {
     let mut f = Fixture::new(&roles());
     let at = find(&mut f.page, "database_password");
     right_click(&mut f.page, at);
-    assert!(f.page.menu.is_some());
+    std::assert_matches!(f.page.menu, Some(_));
     let selected = f.page.selected();
     let wheel = mouse_at(crossterm::event::MouseEventKind::ScrollDown, at);
     assert_eq!(f.page.input(wheel), Flow::Unchanged);
-    assert!(f.page.menu.is_some());
+    std::assert_matches!(f.page.menu, Some(_));
     assert_eq!(f.page.selected(), selected);
     let delete = find(&mut f.page, "Delete d");
     let middle = mouse_at(
@@ -2244,7 +2244,7 @@ fn the_open_menu_ignores_the_wheel_and_another_button_closes_it() {
         delete,
     );
     assert_eq!(f.page.input(middle), Flow::Redraw);
-    assert!(f.page.menu.is_none());
+    std::assert_matches!(f.page.menu, None);
     assert!(f.page.pending.is_empty());
     assert!(matches!(f.page.popup, Popup::None));
 }
@@ -2275,7 +2275,7 @@ fn m_opens_the_menu_from_the_keyboard() {
     );
     press(&mut f.page, KeyCode::Down);
     press(&mut f.page, KeyCode::Enter);
-    assert!(f.page.menu.is_none());
+    std::assert_matches!(f.page.menu, None);
     assert!(matches!(f.page.popup, Popup::Edit { .. }));
     type_into(&mut f.page, "er");
     press(&mut f.page, KeyCode::Enter);
@@ -2288,7 +2288,7 @@ fn m_opens_the_menu_from_the_keyboard() {
             .any(|(l, k, _)| l == "Undo change" && *k == 'u')
     );
     press(&mut f.page, KeyCode::Char('u'));
-    assert!(f.page.menu.is_none());
+    std::assert_matches!(f.page.menu, None);
     assert!(f.page.pending.is_empty());
     press(&mut f.page, KeyCode::Char('m'));
     press(&mut f.page, KeyCode::Up);
@@ -2296,7 +2296,7 @@ fn m_opens_the_menu_from_the_keyboard() {
     // A key that is no item's does nothing.
     assert_eq!(press(&mut f.page, KeyCode::Char('x')), Flow::Unchanged);
     press(&mut f.page, KeyCode::Esc);
-    assert!(f.page.menu.is_none());
+    std::assert_matches!(f.page.menu, None);
 }
 
 /// A copy's and an app's menu: Delete, or Keep once deleted.
@@ -2343,7 +2343,7 @@ fn the_save_waiting_and_outcome_buttons_click() {
     press(&mut f.page, KeyCode::Char('s'));
     let save = find(&mut f.page, "Save (y)");
     left_click(&mut f.page, save);
-    assert!(f.page.saving.is_some());
+    std::assert_matches!(f.page.saving, Some(_));
     f.wait_for_dialog();
     let cancel = find(&mut f.page, "Cancel (Esc)");
     left_click(&mut f.page, cancel);

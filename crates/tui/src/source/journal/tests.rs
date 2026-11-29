@@ -685,7 +685,10 @@ async fn a_unit_with_no_entries_yet_is_followed_from_its_empty_tail() {
     file.grow(0);
     let mut v = Viewer::on(file.journal(), every_entry(), small(10));
     let tail = v.page(Request::Tail).await;
-    assert!(tail.lines.is_empty() && tail.oldest.is_none() && tail.newest.is_none());
+    assert!(
+        tail.lines.is_empty() && tail.oldest.is_none() && tail.newest.is_none(),
+        "{tail:?}"
+    );
     assert!(!tail.more_older && !tail.more_newer, "{tail:?}");
     v.handle.send(Request::Follow(true));
     v.quiet().await;
@@ -835,7 +838,7 @@ async fn a_service_source_pages_its_units_entries_with_their_origin() {
     assert_eq!(messages(&lines), ["m0", "m2", "m3", "m4"]);
     let origins: Vec<&[u8]> = lines.iter().map(|l| l.origin.as_slice()).collect();
     assert_eq!(origins, [b"app[7]".as_slice(), b"app-bin[9]", b"id", b""]);
-    assert!(lines.iter().all(|l| l.time.is_some()));
+    assert!(lines.iter().all(|l| l.time.is_some()), "{lines:?}");
 }
 
 /// The viewer gone: the source ends at its next event.

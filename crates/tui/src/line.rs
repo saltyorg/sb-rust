@@ -783,7 +783,7 @@ mod tests {
     #[test]
     fn a_hit_is_the_themes_search_hit_background() {
         let f = format(Profile::TrueColor);
-        assert!(f.bg(Role::SearchHit).bg.is_some());
+        std::assert_matches!(f.bg(Role::SearchHit).bg, Some(_));
         assert_eq!(f.bg(Role::SearchHit).fg, None);
         assert_eq!(format(Profile::Ascii).bg(Role::SearchHit), Style::new());
     }

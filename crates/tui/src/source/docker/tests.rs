@@ -516,7 +516,7 @@ async fn a_failing_follow_says_why_after_its_lines() {
     assert!(adapter.stopped());
     assert!(adapter.started(NEW_ID.into()));
     assert_eq!(adapter.container.id, ID);
-    assert!(events.try_recv().is_err());
+    std::assert_matches!(events.try_recv(), Err(_));
 }
 
 /// The stream is the origin; the newline a line ends with (and a carriage

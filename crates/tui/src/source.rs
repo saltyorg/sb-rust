@@ -583,6 +583,6 @@ mod tests {
         drop(handle);
         // The sender inside the aborted task is dropped with it.
         let ended = tokio::time::timeout(std::time::Duration::from_secs(5), done_rx).await;
-        assert!(ended.expect("ended in time").is_err());
+        std::assert_matches!(ended.expect("ended in time"), Err(_));
     }
 }

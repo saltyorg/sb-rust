@@ -251,7 +251,7 @@ fn the_selected_row_is_one_solid_bar() {
     let terminal = drawn(&mut p, 80, 14);
     let buffer = terminal.backend().buffer();
     let want = Style::from(anstyle::Style::new().bg_color(theme.color(Role::SelectedBg))).bg;
-    assert!(want.is_some());
+    std::assert_matches!(want, Some(_));
     for x in 0..80 {
         assert_eq!(buffer[(x, 3)].bg, want.expect("a colour"), "column {x}");
     }
@@ -709,7 +709,7 @@ fn the_filter_lines_own_keys() {
     type_text(&mut p, "j");
     assert_eq!(names(&p), Vec::<String>::new());
     assert_eq!(press(&mut p, KeyCode::Esc), Flow::Redraw);
-    assert!(p.editing.is_none());
+    std::assert_matches!(p.editing, None);
     assert_eq!(names(&p).len(), 11);
     press(&mut p, KeyCode::Char('/'));
     type_text(&mut p, "ock");
@@ -720,7 +720,7 @@ fn the_filter_lines_own_keys() {
         key_with(&mut p, KeyCode::Char('m'), KeyModifiers::CONTROL),
         Flow::Redraw
     );
-    assert!(p.editing.is_none());
+    std::assert_matches!(p.editing, None);
     assert_eq!(p.query, "ock");
     press(&mut p, KeyCode::Char('/'));
     assert_eq!(press(&mut p, KeyCode::F(5)), Flow::Redraw);
@@ -731,7 +731,7 @@ fn the_filter_lines_own_keys() {
         key_with(&mut p, KeyCode::Char('/'), KeyModifiers::ALT),
         Flow::Unchanged
     );
-    assert!(p.editing.is_none());
+    std::assert_matches!(p.editing, None);
 }
 
 /// The kind filters' empty lists say so.
@@ -804,7 +804,7 @@ fn a_click_that_opens_closes_the_filter_line() {
     drawn(&mut p, 80, 18);
     let down = MouseEventKind::Down(MouseButton::Left);
     assert_eq!(click(&mut p, down, 10, 3), Flow::Quit);
-    assert!(p.editing.is_none());
+    std::assert_matches!(p.editing, None);
     assert_eq!(p.query, "web");
 }
 
@@ -901,7 +901,10 @@ async fn a_read_that_ended_without_a_result_is_tried_again() {
     p.tick();
     tokio::task::yield_now().await;
     assert_eq!(p.wake(), Flow::Unchanged);
-    assert!(p.refresh.as_ref().is_some_and(|r| r.pending.is_none()));
+    assert!(
+        p.refresh.as_ref().is_some_and(|r| r.pending.is_none()),
+        "no refresh, or one still pending"
+    );
     tokio::time::advance(Duration::from_secs(5)).await;
     p.tick();
     assert!(
@@ -1030,7 +1033,7 @@ fn a_paste_goes_into_the_filter_line_whole() {
     press(&mut p, KeyCode::Char('/'));
     assert_eq!(p.input(Input::Paste("rad\n".into())), Flow::Redraw);
     assert_eq!(p.query, "rad");
-    assert!(p.editing.is_some());
+    std::assert_matches!(p.editing, Some(_));
     assert_eq!(names(&p), ["radarr", "radarr"]);
 }
 
@@ -1185,7 +1188,7 @@ fn shift_tab_in_the_filter_line_goes_back_a_kind() {
     let back = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
     assert_eq!(p.input(Input::Key(back)), Flow::Redraw);
     assert_eq!(p.filter, Filter::Containers);
-    assert!(p.editing.is_some());
+    std::assert_matches!(p.editing, Some(_));
     assert_eq!(p.query, "");
 }
 

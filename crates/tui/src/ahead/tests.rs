@@ -59,9 +59,9 @@ fn lines_asked_for_come_back_with_their_places() {
     });
     // No longer wanted: dropped.
     ahead.want(&[(3, true)], &f, None, |id| lines.get(&id));
-    assert!(ahead.take(1, &f, "").0.is_none());
-    assert!(ahead.take(2, &f, "").0.is_none());
-    assert!(ahead.take(3, &f, "").0.is_some());
+    std::assert_matches!(ahead.take(1, &f, "").0, None);
+    std::assert_matches!(ahead.take(2, &f, "").0, None);
+    std::assert_matches!(ahead.take(3, &f, "").0, Some(_));
     ahead.want(&[], &f, None, |id| lines.get(&id));
     assert_eq!(ahead.bytes(), 0);
 }
@@ -79,11 +79,11 @@ fn texts_are_made_for_the_window_and_used_only_for_it() {
     ahead.settle();
     let (places, text) = ahead.take(1, &f, "");
     let far = text.expect("line 1's text");
-    assert!(places.is_some());
+    std::assert_matches!(places, Some(_));
     assert!(far.from <= 3970 && far.columns >= 4300, "{far:?}");
     // Another search: the text isn't for it.
     let (places, text) = ahead.take(2, &f, "ipsum");
-    assert!(places.is_some() && text.is_none());
+    std::assert_matches!((&places, &text), (Some(_), None));
     // A new window: the kept places are sent again for its text, and the
     // old text isn't used.
     ahead.want(&[(1, true), (2, true)], &f, Some(window(&f, "")), |id| {
@@ -122,7 +122,7 @@ fn whats_made_stays_within_its_bound_and_isnt_asked_for_again() {
     ahead.want(&[(1, true)], &f, None, |id| lines.get(&id));
     ahead.settle();
     assert_eq!(ahead.bytes(), 0);
-    assert!(ahead.take(1, &f, "").0.is_none());
+    std::assert_matches!(ahead.take(1, &f, "").0, None);
     ahead.want(&[(1, true)], &f, None, |_| {
         panic!("refused, so not asked again")
     });
@@ -183,7 +183,7 @@ fn a_late_result_keeps_the_text_that_serves_now() {
         resumes: None,
         window: Some(Arc::clone(&search)),
     });
-    assert!(made.text.is_some());
+    std::assert_matches!(made.text, Some(_));
     ahead.keep(Done {
         id: 1,
         window: Some(search),
@@ -228,7 +228,7 @@ fn a_taken_lines_places_stay_kept() {
     ahead.settle();
     assert_eq!(ahead.fresh(), 2);
     let (places, text) = ahead.take(1, &f, "");
-    assert!(places.is_some() && text.is_some());
+    std::assert_matches!((&places, &text), (Some(_), Some(_)));
     assert!(ahead.take(2, &f, "").0.is_some(), "places only, still kept");
     let mut moved = window(&f, "");
     moved.left = 1970;
@@ -240,7 +240,7 @@ fn a_taken_lines_places_stay_kept() {
     assert_eq!(ahead.pending(), 1, "line 1's text for the new window");
     ahead.settle();
     assert_eq!(ahead.fresh(), 2, "from the places kept");
-    assert!(ahead.take(1, &f, "").1.is_some());
+    std::assert_matches!(ahead.take(1, &f, "").1, Some(_));
 }
 
 /// At most [`ASK_AT_ONCE`] lines are asked for at once; the rest when

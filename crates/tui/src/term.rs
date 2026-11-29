@@ -1872,7 +1872,7 @@ mod tests {
         let task = tokio::spawn(read_events(stream::pending(), tx, Arc::default()));
         tokio::time::sleep(Duration::from_secs(10)).await;
         task.abort();
-        assert!(rx.try_recv().is_err());
+        std::assert_matches!(rx.try_recv(), Err(_));
     }
 
     #[tokio::test(start_paused = true)]

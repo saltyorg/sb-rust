@@ -457,7 +457,7 @@ fn the_menu_moves_and_loads() {
     assert_eq!(key(&mut h, KeyCode::Down), Flow::Unchanged, "at the end");
     key(&mut h, KeyCode::Up);
     assert_eq!(h.screen.menu.selected(), Some(1));
-    assert!(h.screen.pane.is_none());
+    assert!(h.screen.pane.is_none(), "a pane is still open");
     key(&mut h, KeyCode::Char('k'));
     key(&mut h, KeyCode::Char('j'));
     assert_eq!(h.screen.menu.selected(), Some(1));
@@ -701,7 +701,7 @@ fn the_focus_leaves_a_file_that_is_gone() {
     assert_eq!(h.screen.focus_on, Focus::File);
     let menu = h.screen.menu_area;
     wheel(&mut h, MouseEventKind::ScrollDown, menu.x + 1, menu.y + 1);
-    assert!(h.screen.pane.is_none());
+    assert!(h.screen.pane.is_none(), "a pane is still open");
     assert_eq!(h.screen.focus_on, Focus::Menu, "no content to focus");
     assert_eq!(key(&mut h, KeyCode::Up), Flow::Redraw);
     // Esc in the content goes back even with none to show.
@@ -725,10 +725,10 @@ fn editing_a_given_password_starts_it_afresh() {
     key(&mut h, KeyCode::Tab);
     // Moving the cursor is no edit: the fill stays.
     key(&mut h, KeyCode::Left);
-    assert!(h.screen.given.is_some());
+    std::assert_matches!(h.screen.given, Some(_));
     assert_ne!(h.screen.fields[1].lines().join(""), "");
     key(&mut h, KeyCode::Char('n'));
-    assert!(h.screen.given.is_none());
+    std::assert_matches!(h.screen.given, None);
     assert_eq!(h.screen.fields[1].lines(), ["n"]);
     assert_eq!(h.screen.fields[2].lines().join(""), "");
     typed(&mut h, "ew");
@@ -922,7 +922,7 @@ fn loading_keeps_a_focus_off_the_file() {
     h.screen.focus_on = Focus::Continue;
     h.screen.menu.select(Some(1));
     h.screen.load();
-    assert!(h.screen.pane.is_none());
+    assert!(h.screen.pane.is_none(), "a pane is still open");
     assert_eq!(h.screen.focus_on, Focus::Continue);
 }
 
