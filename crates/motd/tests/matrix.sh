@@ -135,25 +135,40 @@ chown -R sbuser: /home/sbuser/.ssh
 chmod 700 /home/sbuser/.ssh
 systemctl start ssh.socket >/dev/null 2>&1 || true
 systemctl start ssh >/dev/null 2>&1 || true
-o="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/var/tmp/known_hosts -o LogLevel=ERROR"
-wait_for() { for _ in $(seq 1 40); do [ -s "/var/tmp/sbm-at-login.$1" ] && return 0; sleep 0.25; done; }
+o="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/var/tmp/known_hosts -o LogLevel=ERROR -o ConnectTimeout=10"
+# Each ssh's stdout (the login's terminal) and stderr go to
+# /var/tmp/ssh.<source's last octet>.out and .err, the container's own;
+# a failed login says so, and a run that failed ends with them and
+# sshd's journal.
+ssh_said() {
+  for f in /var/tmp/ssh.*.err /var/tmp/ssh.*.out; do [ -s "$f" ] && sed "s|^|        ${f#/var/tmp/}: |" "$f"; done
+  journalctl -u 'ssh*' --no-pager -o cat -n 20 2>&1 | sed 's/^/        sshd: /'
+}
+trap '[ "$fail" = 0 ] || { echo "  what ssh and sshd said:"; ssh_said; }' EXIT
+ssh_failed() { # source's last octet, ssh's status
+  echo "  FAIL  the login from 127.0.0.$1: ssh exited $2"; fail=1
+}
+wait_for() { # the login's motd run (0 the first)
+  for _ in $(seq 1 40); do [ -s "/var/tmp/sbm-at-login.$1" ] && return 0; sleep 0.25; done
+  echo "  FAIL  login $(($1 + 1)) ran no motd"; fail=1
+}
 # 1: the user, logged out. 2: the user, logged out with a process left
 # running (its session stays, closing). 3: root, logged out. 4: the
 # user, still logged in. 5: the user, a command without a terminal.
 # shellcheck disable=SC2086
-ssh -tt -b 127.0.0.1 $o sbuser@127.0.0.1 "sleep 1" </dev/null >/dev/null 2>&1
+ssh -tt -b 127.0.0.1 $o sbuser@127.0.0.1 "sleep 1" </dev/null >/var/tmp/ssh.1.out 2>/var/tmp/ssh.1.err || ssh_failed 1 $?
 wait_for 0; sleep 2
 # shellcheck disable=SC2086
-ssh -tt -b 127.0.0.2 $o sbuser@127.0.0.1 "nohup sleep 600 >/dev/null 2>&1 & sleep 1" </dev/null >/dev/null 2>&1
+ssh -tt -b 127.0.0.2 $o sbuser@127.0.0.1 "nohup sleep 600 >/dev/null 2>&1 & sleep 1" </dev/null >/var/tmp/ssh.2.out 2>/var/tmp/ssh.2.err || ssh_failed 2 $?
 wait_for 1; sleep 1
 # shellcheck disable=SC2086
-ssh -tt -b 127.0.0.3 $o root@127.0.0.1 "sleep 1" </dev/null >/dev/null 2>&1
+ssh -tt -b 127.0.0.3 $o root@127.0.0.1 "sleep 1" </dev/null >/var/tmp/ssh.3.out 2>/var/tmp/ssh.3.err || ssh_failed 3 $?
 wait_for 2; sleep 2
 # shellcheck disable=SC2086
-(setsid ssh -tt -b 127.0.0.4 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
+(setsid ssh -tt -b 127.0.0.4 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/var/tmp/ssh.4.out 2>/var/tmp/ssh.4.err &)
 wait_for 3; sleep 1
 # shellcheck disable=SC2086
-(setsid ssh -b 127.0.0.5 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
+(setsid ssh -b 127.0.0.5 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/var/tmp/ssh.5.out 2>/var/tmp/ssh.5.err &)
 wait_for 4; sleep 2
 
 # Under pam_motd, each login's Last login is the login before it.
@@ -222,7 +237,7 @@ newest_ended() { # source, how it ended
   check "last login after $2" "$(sb --login | shape)" "$(ended sbuser "$1")"
 }
 # shellcheck disable=SC2086
-ssh -tt -b 127.0.0.6 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &
+ssh -tt -b 127.0.0.6 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/var/tmp/ssh.6.out 2>/var/tmp/ssh.6.err &
 client=$!
 sleep 3
 dropped=$(session_from 127.0.0.6)
@@ -233,7 +248,7 @@ newest_ended 127.0.0.6 "a dropped client"
 # The killed session: its leader and every process in it, as an OOM kill
 # or an administrator's kill would end it; logind then removes it.
 # shellcheck disable=SC2086
-(setsid ssh -tt -b 127.0.0.7 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
+(setsid ssh -tt -b 127.0.0.7 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/var/tmp/ssh.7.out 2>/var/tmp/ssh.7.err &)
 sleep 3
 killed=$(session_from 127.0.0.7)
 loginctl kill-session "$killed" --signal=KILL
@@ -248,7 +263,7 @@ trusted=$(journalctl -o json MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 _SYSTEM
 if [ "$trusted" -ge 1 ]; then echo "  ok    logind's new-session entries carry _SYSTEMD_UNIT and _UID ($trusted)"; else
   echo "  FAIL  no logind new-session entry with _SYSTEMD_UNIT=systemd-logind.service _UID=0"; fail=1; fi
 # shellcheck disable=SC2086
-(setsid ssh -tt -b 127.0.0.8 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/dev/null 2>&1 &)
+(setsid ssh -tt -b 127.0.0.8 $o sbuser@127.0.0.1 "sleep 600" </dev/null >/var/tmp/ssh.8.out 2>/var/tmp/ssh.8.err &)
 sleep 3
 victim=$(session_from 127.0.0.8)
 leader=$(loginctl show-session -p Leader --value "$victim")
@@ -364,10 +379,20 @@ for rel in "${releases[@]}"; do
   docker run -d --rm --name "$name" --cpus 2 --memory 3g ${SBM_DOCKER_OPTS:-} \
     --cgroupns=private --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
     --tmpfs /run --tmpfs /run/lock -v /sbm-volume "ubuntu:$rel" sh -c "$boot" >/dev/null
+  booted=no
   for _ in $(seq 1 600); do
-    docker exec "$name" sh -c '[ -e /var/tmp/installed ] && [ "$(ps -o comm= -p 1)" = systemd ]' 2>/dev/null && break
+    docker exec "$name" sh -c '[ -e /var/tmp/installed ] && [ "$(ps -o comm= -p 1)" = systemd ]' 2>/dev/null && { booted=yes; break; }
     sleep 1
   done
+  if [ "$booted" = no ]; then
+    echo "$rel: FAIL  systemd did not boot within 600 s"
+    # What there is to show: a container that is gone has neither.
+    docker exec "$name" tail -5 /var/tmp/install.log 2>&1 | sed 's/^/        install: /' || true
+    docker logs --tail 20 "$name" 2>&1 | sed 's/^/        container: /' || true
+    status=1
+    docker rm -fv "$name" >/dev/null 2>&1 || true
+    continue
+  fi
   docker cp "$bin" "$name:/sb" >/dev/null
   docker exec "$name" bash -c "$(inner)" inner "$rel" || status=1
   docker rm -fv "$name" >/dev/null 2>&1 || true

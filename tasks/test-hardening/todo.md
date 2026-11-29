@@ -114,7 +114,7 @@ invented; no test reads the host's data.
 - [x] 5.4: bare `is_ok`, `is_err`, `is_some` and `is_none` checks keep
       their value.
 - [x] 5.5: lost failure reasons in cli-core, term-ui and ops.
-- [ ] 5.6: the motd matrix fails with its cause.
+- [x] 5.6: the motd matrix fails with its cause.
 - [ ] 5.7: style in sb's tests.
 - [ ] 5.8: style in the crates.
 - [ ] 5.9: the gate takes one view of what changed.
