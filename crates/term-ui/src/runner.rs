@@ -2463,7 +2463,7 @@ mod tests {
                 }
             })
             .await;
-        assert!(result.is_err());
+        std::assert_matches!(result, Err(_));
         run.finish();
         insta::assert_snapshot!(term.contents(), @r"
         sb list
@@ -2486,7 +2486,7 @@ mod tests {
             },
         );
         let timed_out = tokio::time::timeout(Duration::from_secs(1), step).await;
-        assert!(timed_out.is_err());
+        std::assert_matches!(timed_out, Err(_));
         run.finish();
         insta::assert_snapshot!(term.contents(), @r"
         sb list
@@ -2794,10 +2794,9 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(5)).await;
             Ok(())
         });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), slow)
-                .await
-                .is_err()
+        std::assert_matches!(
+            tokio::time::timeout(Duration::from_millis(20), slow).await,
+            Err(_)
         );
         run.step(Labels::new("Next", "next done"), async |_| Ok(()))
             .await
@@ -2832,7 +2831,7 @@ mod tests {
                 .await
             })
             .await;
-        assert!(joined.is_err_and(|e| e.is_panic()));
+        std::assert_matches!(joined, Err(e) if e.is_panic());
     }
 
     /// The frame task moves the spinner while a step runs.
@@ -3421,7 +3420,7 @@ mod tests {
                 .await;
         })
         .await;
-        assert!(joined.is_err_and(|e| e.is_panic()));
+        std::assert_matches!(joined, Err(e) if e.is_panic());
         let after = stopped_after.lock().expect("lock").expect("stopped");
         assert!(after < Duration::from_secs(2), "stopped after {after:?}");
     }
@@ -3451,7 +3450,7 @@ mod tests {
                 .await;
         })
         .await;
-        assert!(joined.is_err_and(|e| e.is_panic()));
+        std::assert_matches!(joined, Err(e) if e.is_panic());
         assert_eq!(
             lock(&shared).tree.statuses(),
             [Status::Failed, Status::Failed]
@@ -3883,7 +3882,7 @@ mod tests {
         let before = term.contents();
         run.pause_over();
         assert!(run.live.is_none(), "not live while paused");
-        assert!(run.frames.is_none());
+        std::assert_matches!(run.frames, None);
         run.info("Saltbox: Kept branch 'develop' (your answer)");
         // Nothing drawn or printed while paused.
         assert_eq!(term.contents(), before);

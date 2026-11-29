@@ -273,7 +273,7 @@ mod tests {
         let theme = Theme::resolve(&Palette::default(), Profile::TrueColor);
         for role in Role::ALL {
             assert_eq!(paint(&theme, role, false, "x"), "x");
-            assert!(table_colour(&theme, role, false).is_none());
+            std::assert_matches!(table_colour(&theme, role, false), None);
         }
     }
 

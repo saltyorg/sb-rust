@@ -692,7 +692,7 @@ mod tests {
                 anyhow::bail!("interrupted")
             })
             .await;
-        assert!(result.is_err());
+        std::assert_matches!(result, Err(_));
         drop(run);
         assert_eq!(
             screen.rows()[..3],
@@ -717,7 +717,7 @@ mod tests {
                 async |_| anyhow::bail!("/proc/meminfo unreadable"),
             )
             .await;
-        assert!(result.is_err());
+        std::assert_matches!(result, Err(_));
         run.finish();
         let rows = screen.rows();
         assert_eq!(rows[0], "sb demo", "{rows:#?}");
@@ -879,7 +879,7 @@ mod tests {
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             area.suspend(|| panic!("in the closure"));
         }));
-        assert!(panicked.is_err());
+        std::assert_matches!(panicked, Err(_));
         let written = String::from_utf8(screen.block_written()).expect("utf-8");
         // DEC 2026's begin and end, as crossterm writes them.
         let (_, after) = written.rsplit_once("\x1b[?2026h").expect("a begin");

@@ -923,10 +923,10 @@ mod tests {
     #[test]
     fn a_signal_before_the_question_interrupts_it() {
         let shutdown = Shutdown::new();
-        assert!(unasked_if_interrupted(&shutdown).is_ok());
+        std::assert_matches!(unasked_if_interrupted(&shutdown), Ok(()));
         let requested = Shutdown::new();
         let _ = requested.request(3);
-        assert!(unasked_if_interrupted(&requested).is_ok());
+        std::assert_matches!(unasked_if_interrupted(&requested), Ok(()));
         for signal in [rustix::process::Signal::INT, rustix::process::Signal::TERM] {
             let signalled = Shutdown::new();
             signalled.signalled(signal.as_raw());
@@ -1106,8 +1106,8 @@ mod tests {
             .expect("drawn while open");
         gate.flush().expect("flushed while open");
         abandon(&gate.open, &file);
-        assert!(gate.write_all(b"y").is_err());
-        assert!(gate.flush().is_err());
+        std::assert_matches!(gate.write_all(b"y"), Err(_));
+        std::assert_matches!(gate.flush(), Err(_));
         let mut text = String::new();
         let mut read = file;
         std::io::Seek::rewind(&mut read).expect("rewind");

@@ -957,7 +957,7 @@ mod tests {
     fn cells_convert_from_text() {
         for cell in [Cell::from("a"), Cell::from(String::from("a"))] {
             assert_eq!(cell.text, "a");
-            assert!(cell.role.is_none());
+            std::assert_matches!(cell.role, None);
         }
     }
 
