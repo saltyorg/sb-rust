@@ -308,7 +308,7 @@ impl Pty {
             assert!(
                 Instant::now() < deadline,
                 "the child didn't exit:\n{}",
-                self.parser.screen().contents()
+                self.describe()
             );
             if let Ok(bytes) = self.output.recv_timeout(Duration::from_millis(10)) {
                 self.process(&bytes);
@@ -319,32 +319,39 @@ impl Pty {
     /// The screen is up: the alternate screen, mouse capture and bracketed
     /// paste on.
     fn assert_up(&mut self) {
-        assert!(
-            self.showing("keys 0"),
-            "{}",
-            self.parser.screen().contents()
-        );
+        assert!(self.showing("keys 0"), "{}", self.describe());
         let screen = self.parser.screen();
-        assert!(screen.alternate_screen());
-        assert_ne!(screen.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+        assert!(screen.alternate_screen(), "{}", self.describe());
+        assert_ne!(
+            screen.mouse_protocol_mode(),
+            vt100::MouseProtocolMode::None,
+            "{}",
+            self.describe()
+        );
         // A paste comes as one event, not as keys.
-        assert!(screen.bracketed_paste());
+        assert!(screen.bracketed_paste(), "{}", self.describe());
     }
 
     /// The terminal is restored: the alternate screen left, mouse capture
     /// and bracketed paste off, the cursor shown, and the PTY back in canonical mode with echo.
     fn assert_restored(&self) {
         let screen = self.parser.screen();
-        assert!(!screen.alternate_screen(), "{}", screen.contents());
-        assert_eq!(screen.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
-        assert!(!screen.bracketed_paste(), "{}", screen.contents());
-        assert!(!screen.hide_cursor());
+        assert!(!screen.alternate_screen(), "{}", self.describe());
+        assert_eq!(
+            screen.mouse_protocol_mode(),
+            vt100::MouseProtocolMode::None,
+            "{}",
+            self.describe()
+        );
+        assert!(!screen.bracketed_paste(), "{}", self.describe());
+        assert!(!screen.hide_cursor(), "{}", self.describe());
         // NOCTTY: the test process never takes the PTY as its terminal.
         let tty = open(&self.tty, OFlags::RDONLY | OFlags::NOCTTY, Mode::empty()).expect("tty");
         let modes = tcgetattr(&tty).expect("termios").local_modes;
         assert!(
             modes.contains(LocalModes::ICANON | LocalModes::ECHO),
-            "{modes:?}"
+            "{modes:?}\n{}",
+            self.describe()
         );
     }
 
@@ -388,7 +395,7 @@ impl Pty {
             0,
             "queued for the shell: {:?}\n{}",
             String::from_utf8_lossy(&bytes),
-            self.parser.screen().contents()
+            self.describe()
         );
     }
 
@@ -405,6 +412,25 @@ impl Pty {
 
     fn run_log(&self) -> String {
         std::fs::read_to_string(self.log.path().join("log/sb.log")).unwrap_or_default()
+    }
+
+    /// The screen, every byte the child wrote, its run log and, on the
+    /// tty, its stdout file, for a failure's message.
+    fn describe(&self) -> String {
+        format!(
+            "the screen:\n{}\nthe bytes: {:?}\nthe run log:\n{}\nthe stdout file (on the tty):\n{}",
+            self.parser.screen().contents(),
+            String::from_utf8_lossy(&self.raw),
+            self.run_log(),
+            self.stdout()
+        )
+    }
+
+    /// Wait for the child to exit; a failure unless it succeeded, with
+    /// its status and [`Pty::describe`].
+    fn assert_success(&mut self) {
+        let status = self.exit();
+        assert!(status.success(), "{status}\n{}", self.describe());
     }
 
     /// The `millis=` of the run log's last record holding `message`: how
@@ -436,11 +462,14 @@ fn q_leaves_the_screen_and_restores_the_terminal() {
     let mut pty = Pty::spawn("screen");
     pty.assert_up();
     pty.send(b"x");
-    assert!(pty.showing("keys 1"));
+    assert!(pty.showing("keys 1"), "{}", pty.describe());
     pty.send(b"q");
-    let status = pty.exit();
-    assert!(status.success(), "{status:?}");
-    assert!(pty.parser.screen().contents().contains("ending Ok(Quit)"));
+    pty.assert_success();
+    assert!(
+        pty.parser.screen().contents().contains("ending Ok(Quit)"),
+        "{}",
+        pty.describe()
+    );
     pty.assert_restored();
     assert_cleared_before_leaving(&pty.raw);
 }
@@ -473,7 +502,7 @@ fn q_leaves_the_screen_once_and_mouse_codes_after_it_never_reach_the_shell() {
         // Already restored (raw mode goes off before the screen is left):
         // the codes may have come after the drain.
         let late = pty.wrote_now(b"\x1b[?1049l");
-        assert!(pty.exit().success());
+        pty.assert_success();
         pty.assert_restored();
         let raw = String::from_utf8_lossy(&pty.raw).into_owned();
         assert_eq!(raw.matches("\x1b[?1049l").count(), 1, "{raw:?}");
@@ -502,10 +531,10 @@ fn the_exit_drain_ends_at_the_terminals_answer_and_nothing_reaches_the_shell() {
     let mut pty = Pty::spawn("screen");
     pty.assert_up();
     pty.send(b"q");
-    assert!(pty.wrote(QUERY), "{:?}", String::from_utf8_lossy(&pty.raw));
+    assert!(pty.wrote(QUERY), "{}", pty.describe());
     pty.send(MOUSE_MOVE);
     pty.send(ANSWER);
-    assert!(pty.exit().success());
+    pty.assert_success();
     pty.assert_restored();
     let raw = String::from_utf8_lossy(&pty.raw).into_owned();
     let after = &raw[raw.find("\x1b[c").expect("the query")..];
@@ -529,12 +558,12 @@ fn a_slow_links_answer_ends_the_drain_and_nothing_reaches_the_shell() {
         let mut pty = Pty::spawn("screen");
         pty.assert_up();
         pty.send(b"q");
-        assert!(pty.wrote(QUERY), "{:?}", String::from_utf8_lossy(&pty.raw));
+        assert!(pty.wrote(QUERY), "{}", pty.describe());
         std::thread::sleep(Duration::from_millis(round_trip / 2));
         pty.send(MOUSE_MOVE);
         std::thread::sleep(Duration::from_millis(round_trip / 2));
         pty.send(ANSWER);
-        assert!(pty.exit().success());
+        pty.assert_success();
         pty.assert_restored();
         assert!(
             pty.run_log().contains("answered=true"),
@@ -562,14 +591,14 @@ fn a_terminal_that_never_answers_drains_for_the_whole_second() {
     let mut pty = Pty::spawn("screen");
     pty.assert_up();
     pty.send(b"q");
-    assert!(pty.wrote(QUERY), "{:?}", String::from_utf8_lossy(&pty.raw));
+    assert!(pty.wrote(QUERY), "{}", pty.describe());
     let asked = Instant::now();
     for after in [0, 100, 400] {
         std::thread::sleep(Duration::from_millis(after));
         pty.send(MOUSE_MOVE);
     }
-    assert!(pty.wrote(b"\x1b[?1049l"));
-    assert!(pty.exit().success());
+    assert!(pty.wrote(b"\x1b[?1049l"), "{}", pty.describe());
+    pty.assert_success();
     pty.assert_restored();
     assert!(
         pty.run_log().contains("answered=false"),
@@ -600,9 +629,9 @@ fn with_the_mouse_in_use_the_exit_drains_the_whole_150_ms_without_a_query() {
     pty.send(MOUSE_MOVE);
     std::thread::sleep(Duration::from_millis(50));
     pty.send(b"q");
-    assert!(pty.wrote(MOUSE_OFF));
+    assert!(pty.wrote(MOUSE_OFF), "{}", pty.describe());
     pty.send(MOUSE_MOVE);
-    assert!(pty.exit().success());
+    pty.assert_success();
     pty.assert_restored();
     let raw = String::from_utf8_lossy(&pty.raw).into_owned();
     assert!(!raw.contains("\x1b[c"), "{raw:?}");
@@ -625,9 +654,9 @@ fn on_the_tty_the_exit_drain_ends_at_the_answer() {
     let mut pty = Pty::spawn_on_tty("screen");
     pty.assert_up();
     pty.send(b"q");
-    assert!(pty.wrote(QUERY), "{:?}", String::from_utf8_lossy(&pty.raw));
+    assert!(pty.wrote(QUERY), "{}", pty.describe());
     pty.send(ANSWER);
-    assert!(pty.exit().success());
+    pty.assert_success();
     pty.assert_restored();
     pty.assert_stdout_clean();
     pty.assert_nothing_queued();
@@ -639,8 +668,12 @@ fn dropping_the_screen_restores_the_terminal() {
     let mut pty = Pty::spawn("dropped");
     pty.assert_up();
     pty.send(b"q");
-    assert!(pty.exit().success());
-    assert!(pty.parser.screen().contents().contains("ending Ok(Quit)"));
+    pty.assert_success();
+    assert!(
+        pty.parser.screen().contents().contains("ending Ok(Quit)"),
+        "{}",
+        pty.describe()
+    );
     pty.assert_restored();
     assert_cleared_before_leaving(&pty.raw);
 }
@@ -650,13 +683,14 @@ fn ctrl_c_ends_the_screen_as_interrupted() {
     let mut pty = Pty::spawn("screen");
     pty.assert_up();
     pty.send(b"\x03");
-    let status = pty.exit();
-    assert!(status.success(), "{status:?}");
+    pty.assert_success();
     assert!(
         pty.parser
             .screen()
             .contents()
-            .contains("ending Ok(Interrupted)")
+            .contains("ending Ok(Interrupted)"),
+        "{}",
+        pty.describe()
     );
     pty.assert_restored();
 }
@@ -669,13 +703,16 @@ fn sigterm_restores_the_terminal_then_ends_by_the_signal() {
     let status = pty.exit();
     assert!(
         status.signal().is_some_and(|s| s.contains("Terminated")),
-        "{status:?}"
+        "{status:?}\n{}",
+        pty.describe()
     );
     assert!(
         pty.parser
             .screen()
             .contents()
-            .contains("ending Ok(Cancelled)")
+            .contains("ending Ok(Cancelled)"),
+        "{}",
+        pty.describe()
     );
     pty.assert_restored();
     assert_cleared_before_leaving(&pty.raw);
@@ -687,7 +724,7 @@ fn a_panic_restores_the_terminal_and_reaches_the_run_log() {
     pty.assert_up();
     pty.send(b"p");
     let status = pty.exit();
-    assert_eq!(status.exit_code(), 101, "{status:?}");
+    assert_eq!(status.exit_code(), 101, "{status:?}\n{}", pty.describe());
     pty.assert_restored();
     // Restored once, before std's message: nothing after the message
     // moves the cursor back over it.
@@ -696,7 +733,11 @@ fn a_panic_restores_the_terminal_and_reaches_the_run_log() {
     let message = raw.find("a planned panic").expect("the message");
     // (ratatui's `Terminal`, dropped later, only shows the cursor.)
     assert!(!raw[message..].contains("\x1b[?1049l"), "{raw:?}");
-    assert!(pty.parser.screen().contents().contains("a planned panic"));
+    assert!(
+        pty.parser.screen().contents().contains("a planned panic"),
+        "{}",
+        pty.describe()
+    );
     assert!(
         pty.run_log().contains("panicked: a planned panic"),
         "{}",
@@ -710,7 +751,7 @@ fn a_panic_on_another_thread_restores_the_terminal_through_the_hooks() {
     pty.assert_up();
     pty.send(b"t");
     let status = pty.exit();
-    assert_eq!(status.exit_code(), 3, "{status:?}");
+    assert_eq!(status.exit_code(), 3, "{status:?}\n{}", pty.describe());
     pty.assert_restored();
     assert!(
         pty.run_log().contains("panicked: a thread's panic"),
@@ -726,7 +767,7 @@ fn a_second_signal_on_a_stuck_screen_restores_the_terminal_through_the_hook() {
     // The app blocks the runtime's only thread, so the loop never sees the
     // first signal's cancellation.
     pty.send(b"s");
-    assert!(pty.showing("stuck"));
+    assert!(pty.showing("stuck"), "{}", pty.describe());
     // The first SIGTERM, then more until it ends: each is past cli-core's
     // repeat window as the harness counts, and a late read of one by the
     // signals thread only makes it a copy, so the next one counts.
@@ -741,9 +782,14 @@ fn a_second_signal_on_a_stuck_screen_restores_the_terminal_through_the_hook() {
     pty.exit();
     assert!(
         status.signal().is_some_and(|s| s.contains("Terminated")),
-        "{status:?}"
+        "{status:?}\n{}",
+        pty.describe()
     );
-    assert!(!pty.parser.screen().contents().contains("ending"));
+    assert!(
+        !pty.parser.screen().contents().contains("ending"),
+        "{}",
+        pty.describe()
+    );
     pty.assert_restored();
     assert_cleared_before_leaving(&pty.raw);
 }
@@ -753,9 +799,9 @@ fn on_the_tty_q_leaves_the_screen_and_restores_the_terminal() {
     let mut pty = Pty::spawn_on_tty("screen");
     pty.assert_up();
     pty.send(b"x");
-    assert!(pty.showing("keys 1"));
+    assert!(pty.showing("keys 1"), "{}", pty.describe());
     pty.send(b"q");
-    assert!(pty.exit().success());
+    pty.assert_success();
     pty.assert_restored();
     assert!(pty.stdout().contains("ending Ok(Quit)"), "{}", pty.stdout());
     pty.assert_stdout_clean();
@@ -767,7 +813,7 @@ fn on_the_tty_dropping_the_screen_restores_the_terminal() {
     let mut pty = Pty::spawn_on_tty("dropped");
     pty.assert_up();
     pty.send(b"q");
-    assert!(pty.exit().success());
+    pty.assert_success();
     pty.assert_restored();
     assert!(pty.stdout().contains("ending Ok(Quit)"), "{}", pty.stdout());
     pty.assert_stdout_clean();
@@ -780,7 +826,7 @@ fn on_the_tty_a_panic_restores_the_terminal_once() {
     pty.assert_up();
     pty.send(b"p");
     let status = pty.exit();
-    assert_eq!(status.exit_code(), 101, "{status:?}");
+    assert_eq!(status.exit_code(), 101, "{status:?}\n{}", pty.describe());
     pty.assert_restored();
     let raw = String::from_utf8_lossy(&pty.raw);
     assert_eq!(raw.matches("\x1b[?1049l").count(), 1, "{raw:?}");
@@ -801,7 +847,7 @@ fn on_the_tty_a_panic_on_another_thread_restores_the_terminal() {
     pty.assert_up();
     pty.send(b"t");
     let status = pty.exit();
-    assert_eq!(status.exit_code(), 3, "{status:?}");
+    assert_eq!(status.exit_code(), 3, "{status:?}\n{}", pty.describe());
     pty.assert_restored();
     pty.assert_stdout_clean();
 }
@@ -828,7 +874,8 @@ fn on_the_tty_a_second_signal_on_a_stuck_screen_restores_the_terminal() {
     pty.exit();
     assert!(
         status.signal().is_some_and(|s| s.contains("Terminated")),
-        "{status:?}"
+        "{status:?}\n{}",
+        pty.describe()
     );
     pty.assert_restored();
     pty.assert_stdout_clean();
@@ -865,16 +912,16 @@ fn median_latency(pty: &mut Pty, count: usize) -> Duration {
 #[test]
 fn input_reaches_the_screen_within_a_few_frames() {
     let mut baseline = Pty::spawn("baseline");
-    assert!(baseline.showing("keys 0"));
+    assert!(baseline.showing("keys 0"), "{}", baseline.describe());
     let base = median_latency(&mut baseline, 30);
     baseline.send(b"q");
-    assert!(baseline.exit().success());
+    baseline.assert_success();
 
     let mut pty = Pty::spawn("screen");
     pty.assert_up();
     let screen = median_latency(&mut pty, 30);
     pty.send(b"q");
-    assert!(pty.exit().success());
+    pty.assert_success();
 
     let added = screen.saturating_sub(base);
     eprintln!("input latency: median {screen:?} on the screen, {base:?} baseline, {added:?} added");
