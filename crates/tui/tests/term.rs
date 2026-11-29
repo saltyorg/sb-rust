@@ -4,32 +4,25 @@
 //! off read back from the PTY's termios), and the input latency of the
 //! event loop on the current-thread runtime.
 //!
-//! Each test re-runs this test binary as the child on the PTY (filtered to
-//! `pty_child`, with `SB_TUI_CHILD` set), as cli-core's signal tests do,
-//! and reads its screen through vt100. The `/dev/tty` screen of the inline
+//! Each test runs sb-tui's `tui-pty-child` binary (`src/bin/pty_child.rs`)
+//! as the child on the PTY, as term-ui's tests run its `demo`, and reads
+//! its screen through vt100. The `/dev/tty` screen of the inline
 //! fallback (`Tui::on_tty`) runs the same ways out with the child's stdout
 //! a file, which must get none of the screen's codes.
 
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode};
 use portable_pty::{
     Child, CommandBuilder, ExitStatus, MasterPty, PtySize, SlavePty, native_pty_system,
 };
-use ratatui::Frame;
-use ratatui::widgets::Paragraph;
 use rustix::fs::{Mode, OFlags, open};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
-use sb_cli_core::cancel::Shutdown;
-use sb_cli_core::exit::finish_run;
-use sb_cli_core::log::RunLog;
-use sb_tui::{App, Flow, Tui};
 
-/// The child's mode: `screen` (the screen below), `dropped` (the same,
+/// The child's mode: `screen` (the child's screen), `dropped` (the same,
 /// dropped instead of left) or `baseline` (raw mode and a plain read
 /// loop, the harness's own latency).
 const CHILD: &str = "SB_TUI_CHILD";
@@ -41,112 +34,6 @@ const WAIT: Duration = Duration::from_secs(20);
 /// Longer than cli-core's 250 ms repeat window: a second SIGTERM this long
 /// after the first is a second signal, not a copy.
 const PAST_THE_WINDOW: Duration = Duration::from_millis(400);
-
-/// Counts keys and shows the count; `q` quits, `p` panics, `t` panics on
-/// another thread and exits, `s` blocks the runtime's thread (a stuck
-/// screen, for the forced exit).
-struct Keys(usize);
-
-impl App for Keys {
-    fn input(&mut self, input: Event) -> Flow {
-        let Event::Key(key) = input else {
-            return Flow::Unchanged;
-        };
-        match key.code {
-            KeyCode::Char('q') => Flow::Quit,
-            KeyCode::Char('p') => panic!("a planned panic"),
-            // A panic on another thread, then an exit that drops nothing:
-            // only the panic hooks restore the terminal.
-            KeyCode::Char('t') => {
-                let _ = std::thread::spawn(|| panic!("a thread's panic")).join();
-                std::process::exit(3)
-            }
-            KeyCode::Char('s') => {
-                let mut out = std::io::stdout();
-                write!(out, "stuck").expect("write");
-                out.flush().expect("flush");
-                std::thread::sleep(Duration::from_secs(60));
-                Flow::Unchanged
-            }
-            _ => {
-                self.0 += 1;
-                Flow::Redraw
-            }
-        }
-    }
-
-    fn draw(&mut self, frame: &mut Frame<'_>) {
-        frame.render_widget(Paragraph::new(format!("keys {}", self.0)), frame.area());
-    }
-}
-
-/// The child: a run log with cli-core's panic record, the signals thread,
-/// then the screen on a current-thread runtime, as sb runs.
-#[test]
-fn pty_child() {
-    let Ok(mode) = std::env::var(CHILD) else {
-        return;
-    };
-    if mode == "baseline" {
-        baseline();
-        return;
-    }
-    let dir = std::env::var_os(LOG_DIR).expect("log dir");
-    let (log, subscriber) = RunLog::open(Path::new(&dir)).expect("run log");
-    tracing::subscriber::set_global_default(subscriber).expect("subscriber");
-    log.record_panics();
-    let shutdown = Shutdown::new();
-    shutdown.listen_for_signals().expect("signals");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    let on_tty = std::env::var_os(ON_TTY).is_some();
-    let ending = runtime.block_on(async {
-        let mut tui = if on_tty {
-            let tty = std::fs::File::options()
-                .read(true)
-                .write(true)
-                .open("/dev/tty")?;
-            Tui::on_tty(&shutdown, tty)?
-        } else {
-            Tui::enter(&shutdown)?
-        };
-        let ending = tui.run(&mut Keys(0)).await;
-        // `dropped`: the screen goes without `leave`, as on an early `?`.
-        if mode == "dropped" {
-            drop(tui);
-        } else {
-            tui.leave().await?;
-        }
-        ending
-    });
-    println!("ending {ending:?}");
-    // As sb's main ends a run: by the signal after a SIGTERM.
-    let _ = std::process::Termination::report(finish_run(
-        &shutdown.snapshot(),
-        None,
-        None,
-        &mut std::io::stderr(),
-    ));
-}
-
-/// The harness's baseline: raw mode, then each byte read shows the count
-/// at once.
-fn baseline() {
-    crossterm::terminal::enable_raw_mode().expect("raw mode");
-    let mut out = std::io::stdout();
-    let mut count = 0;
-    write!(out, "\r\nkeys {count}").expect("write");
-    out.flush().expect("flush");
-    let mut byte = [0];
-    while std::io::stdin().read(&mut byte).expect("read") == 1 && byte[0] != b'q' {
-        count += 1;
-        write!(out, "\r\nkeys {count}").expect("write");
-        out.flush().expect("flush");
-    }
-    crossterm::terminal::disable_raw_mode().expect("cooked mode");
-}
 
 /// The child on a PTY, its screen parsed as it arrives.
 struct Pty {
@@ -186,22 +73,18 @@ impl Pty {
             })
             .expect("pty");
         let log = tempfile::tempdir().expect("log dir");
-        let exe = std::env::current_exe().expect("test binary");
-        let child_args = ["pty_child", "--exact", "--nocapture", "--test-threads=1"];
+        let exe = env!("CARGO_BIN_EXE_tui-pty-child");
         let mut cmd = if on_tty {
             let mut cmd = CommandBuilder::new("/bin/sh");
             let script = r#"exec "$0" "$@" > "$STDOUT""#;
             cmd.arg("-c");
             cmd.arg(script);
-            cmd.arg(&exe);
-            cmd.args(child_args);
+            cmd.arg(exe);
             cmd.env("STDOUT", log.path().join("stdout"));
             cmd.env(ON_TTY, "1");
             cmd
         } else {
-            let mut cmd = CommandBuilder::new(&exe);
-            cmd.args(child_args);
-            cmd
+            CommandBuilder::new(exe)
         };
         cmd.cwd(std::env::current_dir().expect("cwd"));
         cmd.env(CHILD, mode);
