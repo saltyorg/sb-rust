@@ -416,7 +416,7 @@ fn only_a_regular_file_is_read() {
     std::fs::write(&real, login(1, "pts/0", "sbuser", "", AT)).unwrap();
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    assert!(wtmp::open(&link).is_err());
+    std::assert_matches!(wtmp::open(&link), Err(_));
     let fifo = dir.path().join("fifo");
     rustix::fs::mknodat(
         rustix::fs::CWD,
@@ -428,7 +428,7 @@ fn only_a_regular_file_is_read() {
     .unwrap();
     let error = wtmp::open(&fifo).unwrap_err();
     assert_eq!(error.to_string(), "not a regular file");
-    assert!(wtmp::open(dir.path()).is_err());
+    std::assert_matches!(wtmp::open(dir.path()), Err(_));
     // A hard link: two names for one file, one of them not wtmp's.
     let linked = dir.path().join("linked");
     std::fs::hard_link(&real, &linked).unwrap();
@@ -437,7 +437,7 @@ fn only_a_regular_file_is_read() {
         "a file with other links"
     );
     std::fs::remove_file(&linked).unwrap();
-    assert!(wtmp::open(&dir.path().join("none")).is_err());
+    std::assert_matches!(wtmp::open(&dir.path().join("none")), Err(_));
     assert_eq!(wtmp::open(&real).unwrap().count(), 1);
 }
 

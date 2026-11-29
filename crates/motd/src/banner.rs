@@ -801,12 +801,12 @@ mod tests {
             title: String::new(),
             ..titled("nope")
         };
-        assert!(check(&untitled, &host.tools).is_ok());
+        std::assert_matches!(check(&untitled, &host.tools), Ok(()));
         let from_file = Banner {
             file: "x".into(),
             ..titled("nope")
         };
-        assert!(check(&from_file, &host.tools).is_ok());
+        std::assert_matches!(check(&from_file, &host.tools), Ok(()));
     }
 
     #[test]
@@ -823,8 +823,8 @@ mod tests {
             assert!(check(&font(name, true), &host.tools).is_ok(), "{name}");
         }
         // Not given, or empty: not checked, as in sb-go.
-        assert!(check(&font("nope", false), &host.tools).is_ok());
-        assert!(check(&font("", true), &host.tools).is_ok());
+        std::assert_matches!(check(&font("nope", false), &host.tools), Ok(()));
+        std::assert_matches!(check(&font("", true), &host.tools), Ok(()));
         for name in ["nope", "notes"] {
             assert_eq!(
                 check(&font(name, true), &host.tools).unwrap_err(),
@@ -836,7 +836,7 @@ mod tests {
             );
         }
         let absolute = host.tools.here.join("local").display().to_string();
-        assert!(check(&font(&absolute, true), &host.tools).is_ok());
+        std::assert_matches!(check(&font(&absolute, true), &host.tools), Ok(()));
     }
 
     #[test]

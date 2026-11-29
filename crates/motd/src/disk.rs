@@ -574,7 +574,7 @@ mod tests {
         let path = dir.path().join("mountinfo");
         std::fs::write(&path, b"abc").unwrap();
         assert_eq!(read_capped(&path).unwrap(), b"abc");
-        assert!(read_capped(&dir.path().join("missing")).is_err());
+        std::assert_matches!(read_capped(&dir.path().join("missing")), Err(_));
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(MOUNTINFO_CAP + 10).unwrap();
         assert_eq!(

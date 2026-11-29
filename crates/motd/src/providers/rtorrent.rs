@@ -474,7 +474,12 @@ mod tests {
         assert!(
             fake.seen()
                 .iter()
-                .all(|call| call.header("authorization").is_none())
+                .all(|call| call.header("authorization").is_none()),
+            "authorization headers sent: {:?}",
+            fake.seen()
+                .iter()
+                .filter_map(|call| call.header("authorization"))
+                .collect::<Vec<_>>()
         );
         fake.script(
             "/b",

@@ -920,8 +920,8 @@ mod tests {
         // nothing asked.
         let mut broken = settings(&engine, api.url());
         broken.proxy = Proxy::Via("not a proxy url \u{0}".into());
-        assert!(traefik_client(&broken.proxy, true).is_err());
-        assert!(traefik_client(&broken.proxy, false).is_err());
+        std::assert_matches!(traefik_client(&broken.proxy, true), Err(_));
+        std::assert_matches!(traefik_client(&broken.proxy, false), Err(_));
         assert_eq!(
             traefik(&Containers::new(broken), &Paint::plain())
                 .await

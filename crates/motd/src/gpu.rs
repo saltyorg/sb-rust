@@ -659,7 +659,7 @@ mod tests {
         let directory = dir.path().join("dir");
         std::fs::create_dir(&directory).unwrap();
         assert_eq!(gpu(&sources(&d, directory.clone())), by_number);
-        assert!(read_ids(&directory, IDS_CAP).is_err());
+        std::assert_matches!(read_ids(&directory, IDS_CAP), Err(_));
 
         let size = std::fs::metadata(fixture()).unwrap().len();
         let capped = Sources {
@@ -669,7 +669,7 @@ mod tests {
         assert_eq!(gpu(&capped), by_number);
         let err = read_ids(&fixture(), size - 1).unwrap_err();
         assert_eq!(err.to_string(), format!("over {} bytes", size - 1));
-        assert!(read_ids(&fixture(), size).is_ok());
+        std::assert_matches!(read_ids(&fixture(), size), Ok(_));
     }
 
     #[test]

@@ -68,7 +68,7 @@ fn the_sections_chosen_and_each_outcome_are_logged() {
         colours,
         sb_motd::config::Loaded::default,
     ));
-    assert!(report.is_ok());
+    std::assert_matches!(report, Ok(_));
     assert!(
         text.contains("motd sections chosen sections=\"distro,kernel\""),
         "{text}"

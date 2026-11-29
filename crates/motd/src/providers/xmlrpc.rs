@@ -575,7 +575,7 @@ mod tests {
         );
         assert!(matches!(results[2], Err(Error::Unexpected(_))));
         assert_eq!(results[3], Ok(Vec::new()));
-        assert!(multicall_results(Value::Int(0)).is_err());
+        std::assert_matches!(multicall_results(Value::Int(0)), Err(_));
     }
 
     /// int, i4, i8, string (typed, untyped, empty, escaped), and an array
