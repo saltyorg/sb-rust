@@ -122,7 +122,7 @@ async fn a_failing_part_ends_gha_with_its_words() {
     let _ = tree.healthy();
     host.fail("apt-get");
     let (ok, screen) = run(&host, &tree, None).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(screen.contains("error updating apt cache"), "{screen}");
     assert!(!host.calls().iter().any(|c| c.starts_with("locale")));
 
@@ -131,7 +131,7 @@ async fn a_failing_part_ends_gha_with_its_words() {
     let _ = tree.healthy();
     host.fail("locale-gen");
     let (ok, screen) = run(&host, &tree, None).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(screen.contains("error generating locale"), "{screen}");
     assert!(!screen.contains("Checking saltbox.fact"), "{screen}");
 
@@ -140,7 +140,7 @@ async fn a_failing_part_ends_gha_with_its_words() {
     let (host, tree) = world();
     tree.fail("pip-sync");
     let (ok, screen) = run(&host, &tree, None).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(
         screen.contains("uv: pip-sync failed (stand-in)"),
         "{screen}"
@@ -153,7 +153,7 @@ async fn a_failing_part_ends_gha_with_its_words() {
     tree.activate(&generation.venv);
     tree.fact(&fact_binary(FACT_TAG.trim_start_matches('v')));
     let (ok, screen) = run(&host, &tree, None).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(
         screen.contains("✗ Checking saltbox.fact") && screen.contains("returned HTTP 404"),
         "{screen}"
@@ -169,7 +169,7 @@ async fn a_failing_part_ends_gha_with_its_words() {
     std::os::unix::fs::symlink(&elsewhere, tree.layout.checkout.join("accounts.yml"))
         .expect("link");
     let (ok, screen) = run(&host, &tree, None).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     // term-ui shows the chain a cause a line: gha's words, then the
     // refusal.
     assert!(
@@ -184,7 +184,7 @@ async fn a_failing_part_ends_gha_with_its_words() {
     let _ = tree.healthy();
     host.fail("bash");
     let (ok, screen) = run(&host, &tree, None).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(screen.contains("error activating Git hooks"), "{screen}");
 }
 

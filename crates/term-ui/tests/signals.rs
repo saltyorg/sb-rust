@@ -21,7 +21,9 @@ fn demo() -> PathBuf {
 
 /// Run `shell` (with `$DEMO` set) on a terminal, in `/bin/sh` whatever
 /// the developer's `SHELL` (`script` runs `$SHELL -c`, script(1),
-/// ENVIRONMENT); returns all it printed.
+/// ENVIRONMENT); returns all it printed, after a first line with
+/// `timeout`'s status and `script`'s and `timeout`'s own stderr, so a
+/// failure shows why the run went wrong (that line holds no `EXIT=`).
 fn on_a_terminal(shell: &str, log_dir: &Path) -> String {
     let out = Command::new("timeout")
         .args([
@@ -37,7 +39,12 @@ fn on_a_terminal(shell: &str, log_dir: &Path) -> String {
         .env("SHELL", "/bin/sh")
         .output()
         .expect("run script");
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    format!(
+        "[timeout/script: {}; stderr: {:?}]\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    )
 }
 
 /// The exit code `echo EXIT=$?` printed.
@@ -107,7 +114,9 @@ fn a_second_sigint_still_restores_the_terminal() {
         dir.path(),
     );
     assert_eq!(exit_code(&text), Some(130), "{text:?}");
-    let mid_run = text.split("EXIT=").next().unwrap_or_default();
+    // After the first line, which is the run's own status.
+    let terminal = text.split_once('\n').map_or(&*text, |(_, rest)| rest);
+    let mid_run = terminal.split("EXIT=").next().unwrap_or_default();
     let mid_run_has = |mode: &str| mid_run.split_whitespace().any(|m| m == mode);
     assert!(
         mid_run_has("-echoctl"),

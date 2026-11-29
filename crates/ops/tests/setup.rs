@@ -561,7 +561,7 @@ async fn a_failing_phase_ends_setup_with_its_words() {
     let (ok, screen) = world
         .run(&fresh, || sb_host::setup_check("ubuntu", Some("22.04")))
         .await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(screen.contains("Checking system compatibility"), "{screen}");
     assert!(screen.contains("22.04"), "{screen}");
     // A failed setup ends before the completion refresh.
@@ -572,7 +572,7 @@ async fn a_failing_phase_ends_setup_with_its_words() {
     let world = World::new();
     let _ = world.host.stand_in("systemd-detect-virt", "echo lxc");
     let (ok, screen) = world.run(&fresh, supported).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(
         screen.contains("Running in an LXC container is not supported"),
         "{screen}"
@@ -583,7 +583,7 @@ async fn a_failing_phase_ends_setup_with_its_words() {
     let world = World::new();
     let _ = world.host.stand_in("dpkg-query", "printf ii");
     let (ok, screen) = world.run(&fresh, supported).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(
         screen.contains("Only Ubuntu Server is supported"),
         "{screen}"
@@ -594,7 +594,7 @@ async fn a_failing_phase_ends_setup_with_its_words() {
     let world = World::new();
     world.host.fail("apt-get");
     let (ok, screen) = world.run(&fresh, supported).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(screen.contains("error updating apt cache"), "{screen}");
     assert!(!world.host.calls().iter().any(|c| c.starts_with("locale")));
 
@@ -602,7 +602,7 @@ async fn a_failing_phase_ends_setup_with_its_words() {
     let world = World::new();
     world.host.fail("locale-gen");
     let (ok, screen) = world.run(&fresh, supported).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(screen.contains("error generating locale"), "{screen}");
     assert!(!screen.contains("Cloning Saltbox repository"), "{screen}");
 
@@ -613,7 +613,7 @@ async fn a_failing_phase_ends_setup_with_its_words() {
         ..fresh.clone()
     };
     let (ok, screen) = world.run(&missing, supported).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(
         screen.contains("failed to clone Saltbox repository"),
         "{screen}"
@@ -625,7 +625,7 @@ async fn a_failing_phase_ends_setup_with_its_words() {
     let world = World::new();
     world.host.fail("bash");
     let (ok, screen) = world.run(&fresh, supported).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     assert!(screen.contains("error activating Git hooks"), "{screen}");
     assert!(!screen.contains("Installing Python runtime"), "{screen}");
 
@@ -636,7 +636,7 @@ async fn a_failing_phase_ends_setup_with_its_words() {
         .remote
         .commit("defaults/accounts.yml.default", "other: 1\n");
     let (ok, screen) = world.run(&fresh, supported).await;
-    assert!(!ok);
+    assert!(!ok, "{screen}");
     // The runner shows the chain a cause a line.
     assert!(
         screen.contains("get Saltbox user\n")

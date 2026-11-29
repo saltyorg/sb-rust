@@ -37,7 +37,7 @@ fn relaunch_execs_sudo_with_the_same_arguments() {
         dir.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let status = Command::new(std::env::current_exe().expect("test binary"))
+    let out = Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "relaunch_execs_sudo_with_the_same_arguments",
             "--exact",
@@ -47,11 +47,19 @@ fn relaunch_execs_sudo_with_the_same_arguments() {
         // Hermetic: the record must show sb sets no relaunch marker.
         .env_remove("SB_RELAUNCHED")
         .env("PATH", path)
-        .status()
+        .output()
         .expect("run child");
-    assert_eq!(status.code(), Some(7), "exit code is sudo's own");
+    // Read first: when exec fails the child writes its error there.
+    let recorded =
+        std::fs::read_to_string(&record).unwrap_or_else(|e| format!("<nothing recorded: {e}>"));
     assert_eq!(
-        std::fs::read_to_string(&record).expect("args recorded"),
+        out.status.code(),
+        Some(7),
+        // libtest reports a child's panic on its stdout.
+        "exit code is sudo's own; the record: {recorded}\nthe child: {out:?}"
+    );
+    assert_eq!(
+        recorded,
         "-u\nroot\n--preserve-env=VISUAL,EDITOR,SB_COLOR_PROFILE,NO_COLOR\n/usr/local/bin/sb\nupdate\n--yes\nSB_RELAUNCHED=\n"
     );
 }

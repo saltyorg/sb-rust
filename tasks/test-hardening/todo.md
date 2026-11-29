@@ -113,7 +113,7 @@ invented; no test reads the host's data.
 - [x] 5.3: the tui PTY asserts say why.
 - [x] 5.4: bare `is_ok`, `is_err`, `is_some` and `is_none` checks keep
       their value.
-- [ ] 5.5: lost failure reasons in cli-core, term-ui and ops.
+- [x] 5.5: lost failure reasons in cli-core, term-ui and ops.
 - [ ] 5.6: the motd matrix fails with its cause.
 - [ ] 5.7: style in sb's tests.
 - [ ] 5.8: style in the crates.
