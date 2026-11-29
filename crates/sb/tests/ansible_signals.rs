@@ -141,14 +141,28 @@ fn start_in(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = cmd.spawn().expect("run sb");
-    let group = Group {
+    let mut group = Group {
         pid: pid(child.id()).expect("pid"),
         child: Some(child),
     };
     let pid_file = dir.join("argv.pid");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !pid_file.exists() {
-        assert!(Instant::now() < deadline, "the fake didn't start");
+        let child = group.child.as_mut().expect("running");
+        let ended = child.try_wait().expect("check sb").is_some();
+        if ended || Instant::now() >= deadline {
+            // The group goes first, so no fake holds sb's pipes open.
+            let _ = kill_process_group(group.pid, Signal::KILL);
+            let output = group.child.take().expect("running").wait_with_output();
+            let output = output.expect("sb's output");
+            panic!(
+                "the fake didn't start ({}): {}\nsb's stdout:\n{}\nsb's stderr:\n{}",
+                if ended { "sb ended first" } else { "timed out" },
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
     group

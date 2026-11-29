@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process, waitid};
+use sb_cli_core::testing::ChildOutput;
 
 const PLAYBOOK: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -39,8 +40,7 @@ struct World {
 /// One run of sb, killed if the test fails before it ends.
 struct Run {
     child: Option<Child>,
-    stdout: PathBuf,
-    stderr: PathBuf,
+    output: ChildOutput,
 }
 
 impl Drop for Run {
@@ -58,12 +58,26 @@ impl Run {
     }
 
     fn signal(&self, signal: Signal) {
-        let pid = i32::try_from(self.pid()).ok().and_then(Pid::from_raw);
-        kill_process(pid.expect("pid"), signal).expect("signal");
+        kill_process(self.process(), signal).expect("signal");
+    }
+
+    fn process(&self) -> Pid {
+        Pid::from_child(self.child.as_ref().expect("running"))
     }
 
     fn stderr(&self) -> String {
-        std::fs::read_to_string(&self.stderr).unwrap_or_default()
+        self.output.stderr_text()
+    }
+
+    /// Its status once it has ended, read through `&self` with `waitid`'s
+    /// `NOWAIT` (std's `try_wait` takes `&mut self`, and [`wait_for`]'s
+    /// check reads the same runs), leaving it for [`Run::end`] to reap.
+    fn ended(&self) -> Option<WaitIdStatus> {
+        waitid(
+            WaitId::Pid(self.process()),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        )
+        .expect("waitid")
     }
 
     /// Its end within 20 s, with what it printed.
@@ -77,12 +91,11 @@ impl Run {
             if Instant::now() > deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("sb didn't end: {}", self.stderr());
+                panic!("sb didn't end:\n{}", self.output);
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let stdout = std::fs::read_to_string(&self.stdout).unwrap_or_default();
-        (status, stdout, self.stderr())
+        (status, self.output.stdout_text(), self.stderr())
     }
 }
 
@@ -112,8 +125,7 @@ impl World {
     }
 
     fn run(&self, mut cmd: std::process::Command, name: &str, mode: &str, args: &[&str]) -> Run {
-        let stdout = self.path(&format!("stdout.{name}"));
-        let stderr = self.path(&format!("stderr.{name}"));
+        let output = ChildOutput::new(self.dir.path(), name);
         let sb = assert_cmd::cargo::cargo_bin("sb");
         cmd.args(args)
             .env("PATH", {
@@ -132,13 +144,11 @@ impl World {
             .env("RUN_LOCK_MODE", mode)
             .env("RUN_LOCK_SB", sb)
             .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(File::create(&stdout).expect("stdout"))
-            .stderr(File::create(&stderr).expect("stderr"));
+            .stdin(Stdio::null());
+        output.attach(&mut cmd);
         Run {
             child: Some(cmd.spawn().expect("run sb")),
-            stdout,
-            stderr,
+            output,
         }
     }
 
@@ -191,11 +201,24 @@ impl World {
     }
 }
 
-/// Waits up to 10 s for `done`.
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+/// Waits up to 10 s for `done`, while each of `runs` goes on: one that
+/// ends first, or the timeout, fails with what each printed.
+fn wait_for(what: &str, runs: &[&Run], mut done: impl FnMut() -> bool) {
+    let printed = || {
+        runs.iter()
+            .map(|run| run.output.to_string())
+            .collect::<String>()
+    };
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        if let Some((run, status)) = runs.iter().find_map(|run| run.ended().map(|s| (run, s))) {
+            panic!("a run ended before {what}: {status:?}\n{}", run.output);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}\n{}",
+            printed()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -215,10 +238,10 @@ fn a_second_locking_command_waits_then_runs() {
     }
     let world = World::new();
     let holder = world.install("first", "hold");
-    wait_for("the holder's playbook", || world.ran("first"));
+    wait_for("the holder's playbook", &[&holder], || world.ran("first"));
     let second = world.install("second", "");
     let holder_pid = holder.pid();
-    wait_for("the waiting line", || {
+    wait_for("the waiting line", &[&holder, &second], || {
         second.stderr() == waiting(holder_pid)
     });
     world.release();
@@ -248,7 +271,7 @@ fn a_read_only_command_is_never_blocked() {
     }
     let world = World::new();
     let holder = world.install("first", "hold");
-    wait_for("the holder's playbook", || world.ran("first"));
+    wait_for("the holder's playbook", &[&holder], || world.ran("first"));
     // validate-config fails, as the world has no Saltbox configuration
     // (1); version and diag succeed (0): none of them waits.
     for (args, code) in [
@@ -278,7 +301,7 @@ fn a_preview_waits_only_when_it_runs_migrations() {
     }
     let world = World::new();
     let holder = world.install("first", "hold");
-    wait_for("the holder's playbook", || world.ran("first"));
+    wait_for("the holder's playbook", &[&holder], || world.ran("first"));
     let holder_pid = holder.pid();
     // Saltbox's checkout only (never the host's Sandbox one), and git
     // stopped at the test's directory, so no repository above it counts.
@@ -293,7 +316,7 @@ fn a_preview_waits_only_when_it_runs_migrations() {
         "{stdout}\n{stderr}"
     );
     let running = preview("running", &["--run-migrations"]);
-    wait_for("the waiting line", || {
+    wait_for("the waiting line", &[&holder, &running], || {
         running.stderr() == waiting(holder_pid)
     });
     world.release();
@@ -373,7 +396,7 @@ fn a_locking_command_waits_for_a_running_saltbox_backup() {
     let world = World::new();
     let backup = Backup::new(&world, Duration::from_hours(3), true);
     let run = world.install("first", "");
-    wait_for("the backup line", || backup_waiting(&run.stderr()));
+    wait_for("the backup line", &[&run], || backup_waiting(&run.stderr()));
     std::fs::remove_file(&backup.lock).expect("backup done");
     let (status, stdout, stderr) = run.end();
     assert!(status.success(), "{stdout}\n{stderr}");
@@ -404,7 +427,7 @@ fn a_dead_backups_lock_ends_the_wait() {
     let world = World::new();
     let mut backup = Backup::new(&world, Duration::from_secs(60), true);
     let run = world.install("first", "");
-    wait_for("the backup line", || backup_waiting(&run.stderr()));
+    wait_for("the backup line", &[&run], || backup_waiting(&run.stderr()));
     backup.kill();
     let (status, stdout, stderr) = run.end();
     assert!(status.success(), "{stdout}\n{stderr}");
@@ -436,7 +459,7 @@ fn a_nested_sb_doesnt_wait_for_a_backup() {
     }
     let world = World::new();
     let outer = world.install("outer", "nested-after");
-    wait_for("the outer playbook", || world.ran("outer"));
+    wait_for("the outer playbook", &[&outer], || world.ran("outer"));
     let _backup = Backup::new(&world, Duration::from_secs(60), true);
     std::fs::write(world.path("go"), "").expect("go");
     let (status, stdout, stderr) = outer.end();
@@ -481,7 +504,7 @@ fn ctrl_c_while_waiting_for_a_backup_ends_by_sigint() {
     let world = World::new();
     let backup = Backup::new(&world, Duration::from_secs(60), true);
     let run = world.install("first", "");
-    wait_for("the backup line", || backup_waiting(&run.stderr()));
+    wait_for("the backup line", &[&run], || backup_waiting(&run.stderr()));
     run.signal(Signal::INT);
     let (status, _, stderr) = run.end();
     assert_eq!(status.signal(), Some(2), "{status:?} {stderr}");
@@ -498,10 +521,10 @@ fn ctrl_c_while_waiting_ends_by_sigint_with_nothing_run() {
     }
     let world = World::new();
     let holder = world.install("first", "hold");
-    wait_for("the holder's playbook", || world.ran("first"));
+    wait_for("the holder's playbook", &[&holder], || world.ran("first"));
     let second = world.install("second", "");
     let holder_pid = holder.pid();
-    wait_for("the waiting line", || {
+    wait_for("the waiting line", &[&holder, &second], || {
         second.stderr() == waiting(holder_pid)
     });
     second.signal(Signal::INT);
@@ -524,10 +547,10 @@ fn a_killed_holder_releases_the_lock() {
     }
     let world = World::new();
     let holder = world.install("first", "hold");
-    wait_for("the holder's playbook", || world.ran("first"));
+    wait_for("the holder's playbook", &[&holder], || world.ran("first"));
     let second = world.install("second", "");
     let holder_pid = holder.pid();
-    wait_for("the waiting line", || {
+    wait_for("the waiting line", &[&holder, &second], || {
         second.stderr() == waiting(holder_pid)
     });
     holder.signal(Signal::KILL);
