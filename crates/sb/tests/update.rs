@@ -134,9 +134,7 @@ impl World {
 /// `SB_TEST_COMPLETION_ROOT`; any other writes the host's shell
 /// directories (as completion.rs's `test_build`).
 fn test_build() -> String {
-    assert_cmd::cargo::cargo_bin("sb")
-        .to_string_lossy()
-        .into_owned()
+    env!("CARGO_BIN_EXE_sb").to_owned()
 }
 
 /// The lines' positions in `text`, which must rise.

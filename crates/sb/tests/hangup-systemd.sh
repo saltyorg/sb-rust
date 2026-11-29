@@ -22,7 +22,7 @@
 # systemd starts; /run, /run/lock and /tmp are tmpfs. Found by trying each
 # grant (2026-11-17, Docker 29.6, cgroup v2; the security audit's way).
 # The repository's target/ is mounted read-only at its own path (the test
-# finds sb there, assert_cmd's CARGO_BIN_EXE_sb), with a tmpfs over its
+# finds sb there, at the CARGO_BIN_EXE_sb its build was given), with a tmpfs over its
 # tmp/ (the test's temp directories, CARGO_TARGET_TMPDIR). The tmpfs the
 # test writes to allow exec: Docker's default is noexec, and the test's
 # stand-in systemctl is a script there, which sb must be able to run.
@@ -113,8 +113,7 @@ running | degraded) ;;
 esac
 
 status=0
-# CARGO_BIN_EXE_sb as cargo test sets it for a run (assert_cmd reads it then).
-docker exec -e SB_TEST_ROOT=1 -e SB_LOG_DIR=/tmp/sb-logs -e CARGO_BIN_EXE_sb="$root/target/debug/sb" "$name" \
+docker exec -e SB_TEST_ROOT=1 -e SB_LOG_DIR=/tmp/sb-logs "$name" \
   "$bin" --exact a_session_scope_stop_takes_the_grace --nocapture --test-threads 1 || status=$?
 if ((status == 0)); then
   echo "RESULT: a_session_scope_stop_takes_the_grace passed on systemd $(docker exec "$name" systemctl --version | head -1 | cut -d' ' -f2)"

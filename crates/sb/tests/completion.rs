@@ -660,7 +660,7 @@ fn install_root(shells: &[&str]) -> tempfile::TempDir {
 /// sb-completion's `testing` feature installs under the test's root; any
 /// other writes the host's shell directories.
 fn test_build() -> PathBuf {
-    assert_cmd::cargo::cargo_bin("sb")
+    PathBuf::from(env!("CARGO_BIN_EXE_sb"))
 }
 
 /// The test build of sb, with its install root at `root`, under a 0077

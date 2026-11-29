@@ -113,7 +113,7 @@ impl World {
     /// `sb <args>` on this test build, its playbook (when it gets that
     /// far) named `name` and in `mode`.
     fn start(&self, name: &str, mode: &str, args: &[&str]) -> Run {
-        let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("sb"));
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_sb"));
         common::apply_sb_env(&mut cmd);
         self.run(cmd, name, mode, args)
     }
@@ -126,7 +126,7 @@ impl World {
 
     fn run(&self, mut cmd: std::process::Command, name: &str, mode: &str, args: &[&str]) -> Run {
         let output = ChildOutput::new(self.dir.path(), name);
-        let sb = assert_cmd::cargo::cargo_bin("sb");
+        let sb = env!("CARGO_BIN_EXE_sb");
         cmd.args(args)
             .env("PATH", {
                 let own = std::env::var_os("PATH").unwrap_or_default();
@@ -156,7 +156,7 @@ impl World {
     /// the test's directory (`GIT_CEILING_DIRECTORIES`), so the Saltbox
     /// root is no repository at all.
     fn start_in_ceiling(&self, name: &str, args: &[&str]) -> Run {
-        let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("sb"));
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_sb"));
         common::apply_sb_env(&mut cmd);
         cmd.env("GIT_CEILING_DIRECTORIES", self.dir.path());
         self.run(cmd, name, "", args)

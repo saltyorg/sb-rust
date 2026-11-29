@@ -301,6 +301,7 @@ mod tests {
     use sb_term_ui::{Options, Target};
 
     use super::*;
+    use crate::control::client::FAILED_POLLS_IN_A_ROW;
     use crate::control::{SPAWNS, systemctl};
     use crate::testing::controller::{Answer, FakeController};
 
@@ -836,6 +837,20 @@ mod tests {
                 ),
                 "{how}\n{screen}"
             );
+            // FAILED_POLLS_IN_A_ROW failed polls in a row end the wait,
+            // and the last one's error is shown.
+            if how == "failed polls" {
+                let polls = fake
+                    .seen()
+                    .iter()
+                    .filter(|s| s.path == "/job_status/job-s")
+                    .count();
+                assert_eq!(polls, FAILED_POLLS_IN_A_ROW as usize, "{:?}", fake.seen());
+                assert!(
+                    screen.contains("job status check failed with status code: 502"),
+                    "{screen}"
+                );
+            }
         }
     }
 

@@ -109,7 +109,7 @@ impl Files {
     /// stand-in as the playbook and on `PATH`, the run log in `logs` if
     /// given.
     fn run_logged(&self, args: &[&str], logs: Option<&Path>) -> Output {
-        let sb = assert_cmd::cargo::cargo_bin("sb");
+        let sb = env!("CARGO_BIN_EXE_sb");
         let mut cmd = Command::new("setsid");
         common::apply_sb_env(&mut cmd);
         cmd.env("SB_ANSIBLE_PLAYBOOK", self.path("ansible-playbook"));

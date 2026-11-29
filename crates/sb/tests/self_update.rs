@@ -61,7 +61,7 @@ fn setup_on(channel: Channel, tag: &str, body: &[u8], answer: Answer) -> Setup {
     fake.script(&path, answer);
     let dir = tempfile::tempdir().expect("dir");
     let sb = dir.path().join("sb");
-    sb_cli_core::testing::copy_program(&assert_cmd::cargo::cargo_bin("sb"), &sb);
+    sb_cli_core::testing::copy_program(std::path::Path::new(env!("CARGO_BIN_EXE_sb")), &sb);
     let bases = dir.path().join("bases.json");
     fake.write_bases(&bases).expect("bases");
     Setup {

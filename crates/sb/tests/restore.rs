@@ -96,7 +96,7 @@ impl World {
             cmd.env_remove(var);
         }
         cmd.arg("-w")
-            .arg(assert_cmd::cargo::cargo_bin("sb"))
+            .arg(env!("CARGO_BIN_EXE_sb"))
             .arg("restore")
             .args(args)
             .arg("--color=never")
@@ -272,7 +272,7 @@ fn a_first_signal_mid_fetch_stops_the_restore() {
     }
     let world = World::new();
     world.serve("adv_settings.yml", Reply::Stall);
-    let mut cmd = Command::new(assert_cmd::cargo::cargo_bin("sb"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sb"));
     common::apply_sb_env(&mut cmd);
     for (k, v) in world.envs() {
         cmd.env(k, v);
@@ -343,7 +343,7 @@ fn a_service_that_cant_be_reached_fails_with_its_cause_in_the_log() {
     let out = cmd
         .env("SB_RESTORE_URL", "http://localhost:0")
         .arg("-w")
-        .arg(assert_cmd::cargo::cargo_bin("sb"))
+        .arg(env!("CARGO_BIN_EXE_sb"))
         .args(["restore", "--user", USER, "--password-file"])
         .arg(&password_file)
         .arg("--color=never")

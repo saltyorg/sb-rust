@@ -142,7 +142,9 @@ pub fn sb() -> std::process::Command {
                 path.display()
             );
         })
-        .unwrap_or_else(|| assert_cmd::cargo::cargo_bin("sb"));
+        // The test build's sb, its path fixed when the test is built
+        // (https://doc.rust-lang.org/cargo/reference/environment-variables.html#environment-variables-cargo-sets-for-crates).
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_sb")));
     let mut cmd = std::process::Command::new(program);
     apply_sb_env(&mut cmd);
     cmd
