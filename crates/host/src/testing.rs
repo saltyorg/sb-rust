@@ -5,11 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over, so no other test's fork holds the program's
-/// write descriptor when it runs (exec fails with ETXTBSY otherwise).
-pub(crate) static SPAWNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// What a step left: its body's error chain, if any, and the screen.
 pub(crate) struct Ran {
     pub(crate) error: Option<String>,

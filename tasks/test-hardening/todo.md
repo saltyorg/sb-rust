@@ -116,7 +116,7 @@ invented; no test reads the host's data.
 - [x] 5.5: lost failure reasons in cli-core, term-ui and ops.
 - [x] 5.6: the motd matrix fails with its cause.
 - [x] 5.7: style in sb's tests.
-- [ ] 5.8: style in the crates.
+- [x] 5.8: style in the crates.
 - [ ] 5.9: the gate takes one view of what changed.
 - [ ] Checkpoint: complete (the plan's last checkpoint), and the plan
       archived.

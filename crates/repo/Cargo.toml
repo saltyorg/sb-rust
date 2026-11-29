@@ -36,7 +36,7 @@ sb-term-ui = { workspace = true, features = ["testing"] }
 # written by a child (`testing::write_program`).
 sb-cli-core = { workspace = true, features = ["testing"] }
 indicatif.workspace = true
-tokio = { workspace = true, features = ["macros", "sync"] }
+tokio = { workspace = true, features = ["macros"] }
 tempfile.workspace = true
 # The tests' snapshot of a checkout's tree, as sb-host's tests walk theirs.
 walkdir.workspace = true

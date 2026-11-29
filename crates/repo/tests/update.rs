@@ -224,11 +224,6 @@ async fn in_step(body: impl AsyncFnOnce(&mut Step) -> anyhow::Result<()>) -> Ran
     }
 }
 
-/// Tests that write a stand-in git and run it hold this from writing it
-/// until its run is over, so no other test's fork holds its write
-/// descriptor when it runs (exec fails with ETXTBSY otherwise).
-static SPAWNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// A git in `dir` that records `LC_ALL` and `GIT_TERMINAL_PROMPT` in
 /// `env.log`, then runs the real git allowing `file://` submodules (git
 /// 2.38.1 and later refuse them by default; `-c` reaches git's own
@@ -351,7 +346,6 @@ async fn a_git_that_cant_start_is_named_by_each_read() {
 /// git's words, and nothing is added.
 #[tokio::test]
 async fn a_failed_refspec_read_adds_nothing() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     let path = bin.path().join("git-bad-config");
@@ -726,7 +720,6 @@ async fn a_failed_fetch_is_exec_s_error() {
 
 #[tokio::test]
 async fn git_runs_with_lc_all_c_and_no_terminal_prompt() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     let repo = fixture.repo().with_git(recording_git(bin.path()));
@@ -738,7 +731,6 @@ async fn git_runs_with_lc_all_c_and_no_terminal_prompt() {
 
 #[tokio::test]
 async fn a_submodule_added_upstream_is_initialised() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     // A repository to use as a submodule, added to master upstream.
     let module = fixture.dir.path().join("module");
@@ -777,7 +769,6 @@ async fn a_submodule_added_upstream_is_initialised() {
 
 #[tokio::test]
 async fn without_a_gitmodules_the_submodule_update_is_not_run() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let moved = fixture.advance("master", "next.txt");
     let bin = tempfile::tempdir().expect("bin");
@@ -854,7 +845,6 @@ fn calls(dir: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn a_credentials_prompt_is_retried_once_over_http_1_1() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     let program = flaky_git(bin.path(), ASKED, "shift 2; exec git \"$@\"");
@@ -877,7 +867,6 @@ async fn a_credentials_prompt_is_retried_once_over_http_1_1() {
 
 #[tokio::test]
 async fn a_retry_asked_again_is_sb_gos_public_repository_error() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     let program = flaky_git(
@@ -899,7 +888,6 @@ async fn a_retry_asked_again_is_sb_gos_public_repository_error() {
 
 #[tokio::test]
 async fn a_retry_failing_otherwise_is_exec_s_error() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     let program = flaky_git(bin.path(), ASKED, "echo 'fatal: other' >&2; exit 2");
@@ -915,7 +903,6 @@ async fn a_retry_failing_otherwise_is_exec_s_error() {
 
 #[tokio::test]
 async fn another_failure_is_not_retried() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     let program = flaky_git(bin.path(), "fatal: repository not found", "exit 0");
@@ -932,7 +919,6 @@ async fn another_failure_is_not_retried() {
 
 #[tokio::test]
 async fn ssh_never_waits_on_a_terminal() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     // A stand-in ssh that records what decides whether ssh may prompt,
@@ -968,7 +954,6 @@ async fn ssh_never_waits_on_a_terminal() {
 
 #[tokio::test]
 async fn a_credentials_line_in_a_run_that_succeeds_is_not_retried() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     // git's own retries (a submodule clone) can print the line and still
@@ -979,7 +964,7 @@ async fn a_credentials_line_in_a_run_that_succeeds_is_not_retried() {
         &format!("echo \"{ASKED}\" >&2; exit 128"),
         &format!("echo \"{ASKED}\" >&2; exec git \"$@\""),
     );
-    std::fs::write(&path, script).expect("write");
+    sb_cli_core::testing::write_program(&path, script);
     let ran = update(&fixture.repo().with_git(program), "master").await;
     assert_eq!(ran.error, None, "{}", ran.screen);
     assert_eq!(calls(bin.path()), ["fetch --progress"]);
@@ -987,7 +972,6 @@ async fn a_credentials_line_in_a_run_that_succeeds_is_not_retried() {
 
 #[tokio::test]
 async fn a_retry_that_succeeds_with_the_line_is_done() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     let program = flaky_git(
@@ -1179,7 +1163,6 @@ async fn clone_into_a_missing_directory_is_a_shallow_checkout_of_the_branch() {
 
 #[tokio::test]
 async fn clone_initialises_the_submodules() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let _module = fixture.add_submodule();
     let bin = tempfile::tempdir().expect("bin");
@@ -1243,7 +1226,6 @@ async fn clone_checks_the_branch_name_before_git_runs() {
 
 #[tokio::test]
 async fn a_failed_submodule_update_after_a_clone_leaves_the_checkout() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let module = fixture.add_submodule();
     std::fs::remove_dir_all(&module).expect("remove the module's repository");
@@ -1314,7 +1296,6 @@ async fn init_from_remote_over_a_directory_keeps_its_ignored_files() {
 
 #[tokio::test]
 async fn init_from_remote_initialises_the_submodules() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let _module = fixture.add_submodule();
     let root = fixture.dir.path().join("saltbox");
@@ -1435,7 +1416,6 @@ fn failing_git(dir: &Path, subcommand: &str) -> PathBuf {
 
 #[tokio::test]
 async fn a_failed_git_init_leaves_no_git_directory() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let root = fixture.dir.path().join("saltbox");
     std::fs::create_dir(&root).expect("mkdir");
@@ -1456,7 +1436,6 @@ async fn a_failed_git_init_leaves_no_git_directory() {
 
 #[tokio::test]
 async fn a_failed_init_reset_leaves_the_branch_it_made() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let root = fixture.dir.path().join("saltbox");
     std::fs::create_dir(&root).expect("mkdir");
@@ -1480,7 +1459,6 @@ async fn a_failed_init_reset_leaves_the_branch_it_made() {
 
 #[tokio::test]
 async fn a_clone_asked_for_credentials_is_retried_with_its_values() {
-    let _spawns = SPAWNS.lock().await;
     let fixture = Fixture::new();
     let bin = tempfile::tempdir().expect("bin");
     let program = bin.path().join("git");

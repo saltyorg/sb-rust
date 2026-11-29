@@ -202,7 +202,7 @@ fn machine() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{SPAWNS, stand_in};
+    use crate::testing::stand_in;
 
     fn on(machine: fn() -> String) -> Result<(), SetupError> {
         Setup::new().with_machine(machine).check_architecture()
@@ -243,19 +243,16 @@ mod tests {
 
     #[tokio::test]
     async fn no_container_passes() {
-        let _spawns = SPAWNS.lock().await;
         assert!(lxc("echo none; exit 1").await.is_ok());
     }
 
     #[tokio::test]
     async fn another_container_passes() {
-        let _spawns = SPAWNS.lock().await;
         assert!(lxc("echo docker").await.is_ok());
     }
 
     #[tokio::test]
     async fn lxc_is_refused_in_any_case() {
-        let _spawns = SPAWNS.lock().await;
         for answer in ["lxc", "LXC"] {
             let error = lxc(&format!("echo {answer}")).await.expect_err(answer);
             assert_eq!(
@@ -267,19 +264,16 @@ mod tests {
 
     #[tokio::test]
     async fn none_on_stderr_counts_as_output() {
-        let _spawns = SPAWNS.lock().await;
         assert!(lxc("echo none >&2; exit 1").await.is_ok());
     }
 
     #[tokio::test]
     async fn lxc_on_stderr_counts_as_output() {
-        let _spawns = SPAWNS.lock().await;
         assert!(matches!(lxc("echo lxc >&2").await, Err(SetupError::Lxc)));
     }
 
     #[tokio::test]
     async fn a_failure_with_other_output_names_both() {
-        let _spawns = SPAWNS.lock().await;
         let error = lxc("echo 'Failed to check'; exit 2")
             .await
             .expect_err("failed");
@@ -291,13 +285,11 @@ mod tests {
 
     #[tokio::test]
     async fn exit_0_with_none_passes() {
-        let _spawns = SPAWNS.lock().await;
         assert!(lxc("echo none").await.is_ok());
     }
 
     #[tokio::test]
     async fn a_hung_check_times_out() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let program = stand_in(
             dir.path(),
@@ -320,7 +312,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_program_is_the_detect_error() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let error = Setup::new()
             .with_detect_virt(dir.path().join("missing"))
@@ -352,7 +343,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_installed_desktop_is_refused() {
-        let _spawns = SPAWNS.lock().await;
         let error = desktop("printf 'ii '").await.expect_err("refused");
         assert_eq!(
             error.to_string(),
@@ -362,14 +352,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_removed_or_unknown_desktop_passes() {
-        let _spawns = SPAWNS.lock().await;
         assert!(desktop("printf 'rc '").await.is_ok());
         assert!(desktop("exit 1").await.is_ok());
     }
 
     #[tokio::test]
     async fn a_failed_desktop_query_nests() {
-        let _spawns = SPAWNS.lock().await;
         let error = desktop("exit 2").await.expect_err("failed");
         let text = error.to_string();
         assert!(
@@ -387,7 +375,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_desktop_query_takes_the_checks_limit() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let program = stand_in(dir.path(), "dpkg-query", "exec sleep 60");
         let mut setup = Setup::new().with_apt(Apt::new().with_dpkg_query(program));

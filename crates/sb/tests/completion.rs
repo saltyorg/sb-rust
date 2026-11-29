@@ -616,7 +616,7 @@ fn a_request_runs_as_the_calling_user() {
 }
 
 /// Tests that write a stand-in shell and run it hold this from writing it
-/// until its run is over (ETXTBSY otherwise; as sb-host's `SPAWNS`).
+/// until its run is over (ETXTBSY otherwise).
 static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// An install root with stand-in shells: bash with bash-completion, and

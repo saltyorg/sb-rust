@@ -644,7 +644,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::testing::{SPAWNS, in_step, in_step_on, stand_in};
+    use crate::testing::{in_step, in_step_on, stand_in};
 
     #[test]
     fn only_ii_is_installed() {
@@ -666,14 +666,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_installed_package_is_true() {
-        let _spawns = SPAWNS.lock().await;
         let script = r#"[ "$*" = '-W -f=${db:Status-Abbrev} libpq-dev' ] || exit 9; printf 'ii '"#;
         assert!(query(script, "libpq-dev").await.expect("query"));
     }
 
     #[tokio::test]
     async fn a_removed_package_is_false() {
-        let _spawns = SPAWNS.lock().await;
         assert!(
             !query("printf 'rc '", "ubuntu-desktop")
                 .await
@@ -683,14 +681,12 @@ mod tests {
 
     #[tokio::test]
     async fn exit_1_is_false() {
-        let _spawns = SPAWNS.lock().await;
         let script = "echo 'dpkg-query: no packages found matching x' >&2; exit 1";
         assert!(!query(script, "x").await.expect("query"));
     }
 
     #[tokio::test]
     async fn exit_2_is_the_query_error() {
-        let _spawns = SPAWNS.lock().await;
         let error = query("echo 'dpkg-query: error' >&2; exit 2", "x")
             .await
             .expect_err("failed");
@@ -701,7 +697,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_hung_query_times_out() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let program = stand_in(dir.path(), "dpkg-query", "exec sleep 60");
         let error = Apt::new()
@@ -714,7 +709,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_program_is_the_query_error() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let error = Apt::new()
             .with_dpkg_query(dir.path().join("missing"))
@@ -755,7 +749,6 @@ mod tests {
 
     #[tokio::test]
     async fn package_list_reads_four_fields_a_row() {
-        let _spawns = SPAWNS.lock().await;
         // The format reaches dpkg-query with its `\t` and `\n` escapes,
         // which dpkg expands (checked on dpkg 1.21).
         let script = r#"[ "$*" = '-W -f=${binary:Package}\t${source:Package}\t${db:Status-Abbrev}\t${Version}\n' ] || exit 9
@@ -776,7 +769,6 @@ printf 'gone\tgone\tun \t\n'"#;
 
     #[tokio::test]
     async fn a_row_without_four_fields_is_the_list_error() {
-        let _spawns = SPAWNS.lock().await;
         let error = list(r"printf 'a\ta\tii \t1\nb\tb\tii\n'")
             .await
             .expect_err("bad row");
@@ -795,7 +787,6 @@ printf 'gone\tgone\tun \t\n'"#;
 
     #[tokio::test]
     async fn a_list_cut_at_exec_s_cap_is_the_list_error() {
-        let _spawns = SPAWNS.lock().await;
         let error = list("yes 'a\ta\tii \t1' | head -c 2000000")
             .await
             .expect_err("cut");
@@ -807,7 +798,6 @@ printf 'gone\tgone\tun \t\n'"#;
 
     #[tokio::test]
     async fn a_failed_list_is_the_list_error() {
-        let _spawns = SPAWNS.lock().await;
         let error = list("echo 'dpkg-query: error' >&2; exit 2")
             .await
             .expect_err("failed");
@@ -821,7 +811,6 @@ printf 'gone\tgone\tun \t\n'"#;
 
     #[tokio::test]
     async fn a_hung_list_times_out() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let mut apt =
             Apt::new().with_dpkg_query(stand_in(dir.path(), "dpkg-query", "exec sleep 60"));
@@ -839,7 +828,6 @@ printf 'gone\tgone\tun \t\n'"#;
 
     #[tokio::test]
     async fn a_missing_dpkg_query_is_the_list_error() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let error = Apt::new()
             .with_dpkg_query(dir.path().join("missing"))
@@ -865,7 +853,6 @@ printf 'gone\tgone\tun \t\n'"#;
 
     #[tokio::test]
     async fn package_policy_runs_in_the_c_locale_and_returns_its_text() {
-        let _spawns = SPAWNS.lock().await;
         let script = r#"[ "$*" = 'policy -- python3.12' ] || exit 9
 [ "$LC_ALL" = C ] || exit 8
 printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#;
@@ -877,14 +864,12 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn an_unknown_package_s_policy_is_empty() {
-        let _spawns = SPAWNS.lock().await;
         let script = "echo 'N: Unable to locate package nope' >&2";
         assert_eq!(policy(script, "nope").await.expect("policy"), "");
     }
 
     #[tokio::test]
     async fn a_failed_policy_is_the_policy_error() {
-        let _spawns = SPAWNS.lock().await;
         let error = policy("echo 'E: broken cache' >&2; exit 100", "python3.12")
             .await
             .expect_err("failed");
@@ -901,7 +886,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn a_hung_policy_times_out() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let mut apt = Apt::new().with_apt_cache(stand_in(dir.path(), "apt-cache", "exec sleep 60"));
         apt.query_timeout = Duration::from_millis(200);
@@ -1004,7 +988,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn add_repositories_names_what_it_moved() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let (etc_apt, var_backups) = (dir.path().join("etc/apt"), dir.path().join("var/backups"));
         std::fs::create_dir_all(etc_apt.join("sources.list.d")).expect("mkdir");
@@ -1095,7 +1078,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn a_failed_codename_is_sb_gos_error() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let lsb = stand_in(dir.path(), "lsb_release", "echo 'broken' >&2; exit 3");
         let apt = Apt::new()
@@ -1117,7 +1099,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn the_roots_owner_is_the_one_checked() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let sources_d = dir.path().join("sources.list.d");
         std::fs::create_dir(&sources_d).expect("mkdir");
@@ -1144,7 +1125,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn a_hung_codename_times_out() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let lsb = stand_in(dir.path(), "lsb_release", "exec sleep 60");
         let mut apt =
@@ -1163,7 +1143,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn what_moved_is_reported_when_a_later_move_fails() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let (etc_apt, var_backups) = (dir.path().join("etc/apt"), dir.path().join("var/backups"));
         std::fs::create_dir_all(etc_apt.join("sources.list.d")).expect("mkdir");
@@ -1207,7 +1186,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn install_runs_sb_gos_policy_with_apt_s_lock_wait() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = quick(apt_get(dir.path(), "exit 0"));
         let ran = in_step(async |step, _| apt.install(step, &["libpq-dev", "git"]).await).await;
@@ -1223,7 +1201,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn remove_and_autoremove_wait_for_the_lock_too() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = quick(apt_get(dir.path(), "exit 0"));
         let ran = in_step(async |step, _| {
@@ -1244,7 +1221,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn a_failed_install_is_sb_gos_error_over_exec_s() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = quick(apt_get(
             dir.path(),
@@ -1266,7 +1242,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn update_has_no_lock_timeout_and_succeeds_at_once() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = quick(apt_get(dir.path(), "exit 0"));
         let ran = in_step(async |step, _| apt.update_lists(step).await).await;
@@ -1293,7 +1268,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn a_mirror_error_twice_is_retried_with_sb_gos_lines() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = quick(apt_get(dir.path(), &failing(dir.path(), 2, MIRROR)));
         let ran = in_step(async |step, _| apt.update_lists(step).await).await;
@@ -1309,7 +1283,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn a_mirror_error_three_times_fails() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = quick(apt_get(dir.path(), &failing(dir.path(), 9, MIRROR)));
         let ran = in_step(async |step, _| apt.update_lists(step).await).await;
@@ -1324,7 +1297,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn another_error_is_not_retried() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let script = failing(dir.path(), 9, "E: The repository x is not signed.");
         let apt = quick(apt_get(dir.path(), &script));
@@ -1335,7 +1307,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn a_hung_update_times_out_three_times() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = timed(
             apt_get(dir.path(), "exec sleep 30"),
@@ -1360,7 +1331,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn a_locked_lists_waits_outside_the_attempts() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         // Locked twice, then mirror errors from the third run on: two
         // lock waits, then the three attempts.
@@ -1378,7 +1348,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn a_lock_held_past_the_budget_fails() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = quick(apt_get(dir.path(), &failing(dir.path(), 99, LOCKED)));
         let ran = in_step(async |step, _| apt.update_lists(step).await).await;
@@ -1396,7 +1365,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn an_interrupted_attempt_is_never_retried() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = Apt::new()
             .with_apt_get(apt_get(dir.path(), "exec sleep 30"))
@@ -1431,7 +1399,6 @@ printf 'python3.12:\n  Installed: 3.12.1-1+jammy1\n *** 3.12.1-1+jammy1 100\n'"#
 
     #[tokio::test]
     async fn ctrl_c_during_the_delay_is_sb_gos_cancelled_error() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let apt = Apt::new()
             .with_apt_get(apt_get(dir.path(), &failing(dir.path(), 9, MIRROR)))
