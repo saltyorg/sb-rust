@@ -528,6 +528,21 @@ mod tests {
         assert!(!err.contains('\u{1b}'), "{err:?}");
     }
 
+    /// The `version --json` this sb prints, `schema` and every key, is
+    /// accepted (its other keys are ignored): the document a staged
+    /// binary of this sb prints (cli-core spec, `--json`).
+    #[test]
+    fn this_sbs_own_version_json_is_accepted() {
+        let built = BuildInfo::from_env("0.1.0", Some("2.0.0"), Some("abc1234"), Channel::Beta);
+        let printed = built.version_json();
+        assert!(printed.starts_with(r#"{"schema":1,"#), "{printed}");
+        assert_eq!(reports(&printed, "v2.0.0", Channel::Beta), Ok(()));
+        assert_eq!(
+            reports(&printed, "v2.0.0", Channel::Release),
+            Err("the new binary reports channel beta, not release".to_owned())
+        );
+    }
+
     #[test]
     fn the_new_binary_must_report_the_tag() {
         let json =

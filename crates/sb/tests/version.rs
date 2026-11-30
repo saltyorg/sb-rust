@@ -16,13 +16,14 @@ fn version_prints_the_sb_go_line_then_the_channel() {
     );
 }
 
-/// Compact JSON, keys in sb-go's order and `channel` after them, ending
-/// in a newline; `uv_version` a version.
+/// Compact JSON: `schema` first (cli-core spec, `--json`), then sb-go's
+/// keys in its order and `channel` after them, ending in a newline;
+/// `uv_version` a version.
 #[test]
 fn version_json_has_sb_go_keys_in_order() {
     sb().args(["version", "--json"]).assert().success().stdout(
         predicate::str::is_match(
-            r#"^\{"version":"[^"]+","git_commit":"[^"]*","uv_version":"[0-9]+\.[0-9]+\.[0-9]+","channel":"(release|beta|none)"\}\n$"#,
+            r#"^\{"schema":1,"version":"[^"]+","git_commit":"[^"]*","uv_version":"[0-9]+\.[0-9]+\.[0-9]+","channel":"(release|beta|none)"\}\n$"#,
         )
         .expect("regex"),
     );

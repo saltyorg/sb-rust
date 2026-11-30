@@ -92,10 +92,11 @@ pub struct BuildInfo {
     pub released: bool,
 }
 
-/// sb-go's `version --json` shape, then the channel; field order is the
-/// output order.
+/// `version --json`: `schema` (cli-core spec, `--json`), sb-go's shape,
+/// then the channel; field order is the output order.
 #[derive(Serialize)]
 struct VersionJson<'a> {
+    schema: u32,
     version: &'a str,
     git_commit: &'a str,
     uv_version: &'a str,
@@ -159,19 +160,17 @@ impl BuildInfo {
     }
 
     /// `sb version --json`: compact, ending in a newline, as Go's
-    /// `json.Encoder`; sb-go's three fields first, then `channel`.
+    /// `json.Encoder`; `"schema": 1`, sb-go's three fields, then
+    /// `channel` (cli-core's `json::line`).
     #[must_use]
     pub fn version_json(&self) -> String {
-        let json = VersionJson {
+        crate::json::line(&VersionJson {
+            schema: 1,
             version: &self.version,
             git_commit: &self.git_commit,
             uv_version: &self.uv_version,
             channel: self.channel.name(),
-        };
-        // Serialising four strings can't fail.
-        let mut text = serde_json::to_string(&json).unwrap_or_default();
-        text.push('\n');
-        text
+        })
     }
 }
 
@@ -211,14 +210,14 @@ mod tests {
         );
     }
 
-    /// sb-go encodes `{version, git_commit, uv_version}` with Go's JSON
-    /// encoder: compact, in that order, ending in a newline; `channel`
-    /// comes after them.
+    /// `schema` first (cli-core spec, `--json`), then sb-go's `{version,
+    /// git_commit, uv_version}` as Go's JSON encoder writes it: compact, in
+    /// that order, ending in a newline; `channel` comes after them.
     #[test]
     fn version_json_is_sb_gos_then_the_channel() {
         assert_eq!(
             info().version_json(),
-            "{\"version\":\"1.2.3\",\"git_commit\":\"81558b9\",\"uv_version\":\"0.13.4\",\"channel\":\"release\"}\n"
+            "{\"schema\":1,\"version\":\"1.2.3\",\"git_commit\":\"81558b9\",\"uv_version\":\"0.13.4\",\"channel\":\"release\"}\n"
         );
     }
 
