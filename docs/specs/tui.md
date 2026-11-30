@@ -1462,14 +1462,21 @@ sb fact list [<app> [<instance>]] [--json]    # names only, never values
   a terminal the value goes through term-ui's `DisplayText` (colour
   off), as the editor shows values, so a value can't move the cursor or
   retitle the terminal. `--json` writes
-  `{"app":…,"instance":…,"key":…,"value":…}` on one line, lossless; DEL
+  `{"schema":1,"app":…,"instance":…,"key":…,"value":…}` on one line
+  (the cli-core spec's `--json` convention; *`schema` added
+  2026-11-30*), lossless; DEL
   and the C1 controls are written as `\u` escapes as well as the C0
   ones serde_json escapes, so the line is safe on a terminal and still
   the same JSON. No colour on stdout.
 - **Output of `list`:** `<app> <instance> <key>` lines, sorted, narrowed
   by the app and the instance given; through `DisplayText` to a
-  terminal. `--json` is an array of `{"app","instance","key"}` on one
-  line. No value is ever listed. An empty store lists nothing (exit 0).
+  terminal. `--json` is `{"schema":1,"facts":[{"app","instance","key"},
+  …]}` on one line, the facts in the lines' order (*amended 2026-11-30,
+  the cli-core spec's `--json` convention: the release candidates up to
+  1.0.0-rc.3 printed the bare array*). No value is ever listed. An
+  empty store lists nothing (exit 0; `"facts":[]`). An error (the
+  table below) leaves stdout empty, with or without `--json`: `get`
+  and `list` report one thing, so there is no partial failure.
 - **Exit codes and errors** (names only, escaped as cli-core's error
   block escapes them):
 

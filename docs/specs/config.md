@@ -488,8 +488,8 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   - **Exit code:** unchanged: 0 when every file validated or skipped, 1
     otherwise, with the failed files' blocks on stderr.
   - **No output** on stdout when the run stops (Ctrl-C, SIGTERM, an
-    error before the files): the ending as without `--json` (`sb docker
-    ps --json`'s convention).
+    error before the files): the ending as without `--json` (the cli-core
+    spec's `--json` convention, *amended 2026-11-30*).
   - Example: `{"schema":1,"files":[{"file":"accounts.yml","outcome":"validated","issues":[]},{"file":"settings.yml","outcome":"failed","issues":[{"file":"settings.yml","line":12,"column":3,"path":"downloads.path","severity":"error","message":"must be an absolute path"}]},{"file":"motd.yml","outcome":"skipped","reason":"motd.yml not found; skipped","issues":[]}],"checks":[{"check":"cloudflare","outcome":"validated"},{"check":"dockerhub","outcome":"skipped","reason":"no Docker Hub credentials set; skipped"}]}`.
 
 ### Differences from sb-go (the complete list)

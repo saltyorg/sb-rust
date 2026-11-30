@@ -166,11 +166,12 @@ listed below.
 ### `--json` (decision 28)
 
 `sb motd --json` prints the chosen sections as one line of JSON on
-stdout, for scripts and status pages. The conventions are sb's for
-every `--json` (`sb docker ps`, `sb list`, `sb validate-config`):
-`"schema": 1` first, fields only ever added within a schema, stdout
-pure JSON (cli-core's `json::line`, C0, C1 and DEL escaped), and a run
-that stops (Ctrl-C, an error) writes nothing to stdout.
+stdout, for scripts and status pages. The conventions are the cli-core
+spec's for every `--json`: `"schema": 1` first, fields only ever added
+within a schema, stdout pure JSON (cli-core's `json::line`, C0, C1 and
+DEL escaped), and a run that stops (Ctrl-C, an error) writes nothing to
+stdout. *Amended 2026-11-30: this said `sb docker ps --json` carried
+`schema` too, which its bare array didn't until that date.*
 
 - **Selection:** the same section flags and `--all`. No section chosen
   is the selection's error, exit 1. No banner is drawn, and its flags
@@ -191,7 +192,10 @@ that stops (Ctrl-C, an error) writes nothing to stdout.
   `{"name","value"}` or `{"name","error"}`, sorted by name as on screen.
 
 Each section's `value` (counts are numbers, sizes in bytes where the
-source gives bytes; a `text` field is the line as shown, plain):
+source gives bytes; a `text` field is the line as shown, plain), its
+keys, and those of each object in it, in the order below (*amended
+2026-11-30, decision 28: they were sorted*); keys that are the app's
+own text (a queue's `statuses`) are sorted:
 
 | `section` | `value` |
 |---|---|
@@ -212,7 +216,7 @@ source gives bytes; a `text` field is the line as shown, plain):
 | `docker` | `total`, `running`, `need_attention`: `[{name, status}]` |
 | `traefik` | `running`, `total`, `active`, `need_attention`: `[{name, problem}]`, `text`; the counts `null` when the container isn't up |
 | `certificates` | `total`, `valid`, `expiring_soon`, `expired`, `first_not_after` (RFC 3339), `days` (whole days to it, rounded down, so below 0 from the moment it passes: -1 within its first day); the last two `null` when not known; hidden is `empty` |
-| `plex`, `emby`, `jellyfin` | per instance: `active`, then each kind the line counts, in snake case (`direct_play`, `transcode`, `direct_stream`, and Plex's `other`, Jellyfin's `remux`) |
+| `plex`, `emby`, `jellyfin` | per instance: `active`, then each kind the line counts, in snake case and in the line's order (`direct_play`, `transcode`, `direct_stream`, and Plex's `other`, Jellyfin's `remux`, each server's own order) |
 | `sabnzbd`, `nzbget` | per instance: `items`, `left`, `size`, `speed` (as shown; `null` when paused), `paused` |
 | `qbittorrent`, `rtorrent` | per instance: `down`, `up` (as shown), `downloading`, `seeding`, `stopped`, `errored` |
 | `queues` | per instance: `app` (`sonarr`, `radarr`, `lidarr`, `readarr`), `items`, `statuses` (each status's count, the app's text) |
@@ -223,12 +227,12 @@ wrapped here):
 ```json
 {"schema":1,"sections":[
  {"section":"kernel","state":"shown","value":{"release":"6.8.0-90-generic"}},
- {"section":"memory","state":"shown","value":{"available_bytes":10737418240,
-  "cached_bytes":6979321856,"free_bytes":1264197632,
-  "total_bytes":16694575104,"used_bytes":5957156864}},
+ {"section":"memory","state":"shown","value":{"used_bytes":5957156864,
+  "free_bytes":1264197632,"cached_bytes":6979321856,
+  "available_bytes":10737418240,"total_bytes":16694575104}},
  {"section":"plex","state":"shown","instances":[
-  {"name":"Plex","value":{"active":1,"direct_play":1,"direct_stream":0,
-   "other":0,"transcode":0}}]}]}
+  {"name":"Plex","value":{"active":1,"direct_play":1,"transcode":0,
+   "direct_stream":0,"other":0}}]}]}
 ```
 
 ### Sections
@@ -1448,7 +1452,11 @@ Nothing touches a real host's state, and every fixture is synthetic.
     disagree. The providers give one value or error per instance, as the
     screen gives one line each. The banner is left out: it is decoration.
     Keys inside a value are sorted (serde_json's map); the document's
-    and each section's keys keep the order above. Not chosen: the lines
+    and each section's keys keep the order above. *Amended 2026-11-30
+    (the maintainer): a value's keys follow the table's order, as the
+    document's do; serde_json's `preserve_order` keeps each object's
+    keys in the order sb writes them, and a map keyed by the app's own
+    text is still sorted.* Not chosen: the lines
     as strings (a script would parse sb-go's sentences), and a section
     left out when hidden (`empty` says it ran).
 29. **No schema check at login** (the maintainer, 2026-11-21;

@@ -58,6 +58,13 @@ you could trip over.
 - **A theme file,** `<appdata>/sb/config.toml`: the built-in theme, with
   the colour depth and colours per role.
 - **`sb docker ps --json`.**
+- **`--json` on `sb docker start`, `stop` and `restart`:** each job's
+  outcome and each container's outcome, reason and error, as the Docker
+  controller reports them. The steps still show on stderr.
+- **One shape for every `--json`:** a single JSON object on one line,
+  with `"schema": 1` first. A partial failure (a container that couldn't
+  be inspected, a tag listing that failed) is reported inside it; a
+  fatal error leaves stdout empty. Output is never coloured.
 - **`sb list --refresh`** rebuilds the Saltbox and Sandbox tag caches
   before listing: after roles were edited locally, or to time the
   rebuild (the run log has each step's time).
@@ -95,6 +102,15 @@ you could trip over.
 
 ### Changed
 
+- **For release-candidate testers: `sb docker ps --json` and `sb fact
+  list --json` changed shape.** Both printed a bare JSON array up to
+  1.0.0-rc.3; they now print an object: `{"schema":1,"containers":[…],
+  "errors":[…]}` and `{"schema":1,"facts":[…]}`. A script that read
+  `.[]` reads `.containers[]` or `.facts[]` instead. `sb version --json`
+  and `sb fact get --json` gain `"schema": 1` and keep every other key.
+- **`sb motd --json` keeps each value's keys in the documented order**
+  (`used_bytes` before `free_bytes`), where the release candidates
+  sorted them.
 - **A Saltbox branch without a pinned Python works again,** such as the
   pre-* branches: with no `.python-version`, sb uses the newest Python
   3.12 its uv offers, installs `requirements-saltbox.txt` without hashes

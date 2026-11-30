@@ -164,8 +164,9 @@ is no generated `completion` subcommand (completion has its own module)
 and no `--version` flag (`version` is a command). Deliberate extensions:
 `--color`, the one new global flag; clap's `help` subcommand, listed in
 help (sb-go removes its help command; maintainer, 2026-10-30, Checkpoint
-C); and `sb docker ps --json` (maintainer, 2026-11-03, docker spec
-decision 2). A test compares the tree with sb-go's command
+C); `sb docker ps --json` (maintainer, 2026-11-03, docker spec
+decision 2); and `--json` on `sb docker start`, `stop` and `restart`
+(the maintainer, 2026-11-30, docker spec decision 17). A test compares the tree with sb-go's command
 list (walked before clap adds `help`). One deliberate removal: `sb docker
 logs` (the maintainer, 2026-11-18; tui decision 1), whose containers `sb
 logs` shows; the test's `REMOVED` lists it with that reason.
@@ -570,11 +571,66 @@ build error; release spec, "Release channels"). `sb version` prints
 channel: <channel>` (` (self-update disabled)` for `none`), and `--json`
 prints `{"version", "git_commit", "uv_version", "channel"}`, sb-go's
 three first. *Amended 2026-11-18: the channel replaces
-`SB_DISABLE_SELF_UPDATE`.*
+`SB_DISABLE_SELF_UPDATE`.* *Amended 2026-11-30 (the maintainer):
+`--json` prints `{"schema", "version", "git_commit", "uv_version",
+"channel"}`, by the `--json` convention below. Every key it had keeps
+its name and format: Saltbox's CI reads `uv_version`, and self-update
+reads the staged binary's `version` and `channel`, ignoring keys it
+doesn't know (1.0.0-rc.3's reader too, release spec).*
 `BuildInfo::released`: true when `SB_VERSION` was set at build time.
 Self-update treats a build that isn't released as disabled (release spec,
 decision 11); `sb version` is unchanged. *Amended 2026-11-13 by the
 release spec.*
+
+**`--json`** (the maintainer, 2026-11-30): one convention for every
+command that has the flag (`version`, `docker ps`, `docker start`,
+`docker stop`, `docker restart`, `validate-config`, `list`, `motd`,
+`fact get`, `fact list`). `--json` is how scripts read sb: there is no
+`--plain` or tab-separated mode, and the tables stay as they are, for
+people.
+
+- **One JSON object** on stdout, on one line, then one newline
+  (cli-core's `json::line`: compact, keys in the documented order,
+  every control character in a string escaped, C1 and DEL included).
+  Never a bare array or a stream of values: a list is a key of the
+  object.
+- **`"schema": 1` is its first key.** Within a schema, fields are only
+  ever added, never renamed, removed or given another type, so a script
+  ignores keys it doesn't know. `schema` rises, for that command alone,
+  only for a change that would break a reader: a key renamed or
+  removed, a value's type or meaning changed. Before 1.0.0 a shape may
+  still change at `"schema": 1` (the release candidates' `docker ps`
+  and `fact list` arrays became objects, 2026-11-30); from 1.0.0 the
+  rule holds.
+- **Partial failure is reported inside the document:** an item that
+  failed carries its own outcome and error (validate-config's files and
+  checks, motd's sections, docker start/stop/restart's jobs and
+  containers), or the document has an `errors` list naming each failed
+  item and its cause (`list`, `docker ps`). The human text goes to
+  stderr as without `--json` (the error block, the steps), and the
+  exit code is the command's own, as without `--json`: 1 when anything
+  failed, but `motd`, which exits 0 whatever a section shows (motd
+  decision 23).
+- **A fatal error leaves stdout empty:** an error before there is
+  anything to report (the daemon unreachable, the controller's service
+  not running, a file that can't be read, a usage error) and a run that
+  stops (Ctrl-C, SIGTERM, a hangup) write nothing to stdout; the error
+  block and the exit code are those without `--json` (1, 2, or death by
+  the signal).
+- **Never coloured:** `--color=always`, `CLICOLOR_FORCE` and a terminal
+  change nothing on stdout. The steps and messages on stderr follow the
+  colour choice as without `--json`.
+- **Tests:** one shared contract test runs every `--json` command
+  (`crates/sb/tests/json_contract.rs`) and checks exactly one object and
+  a newline on stdout, `schema` present and first, no ESC byte under
+  `--color=always` and under `CLICOLOR_FORCE=1`, empty stdout and the
+  unchanged exit code on a fatal error, and each partial failure's
+  shape; each command's own tests pin its keys. Invented data only.
+
+Each command's shape is in its module's spec: `version` above;
+`docker ps`, `docker start`, `stop` and `restart` in the docker spec;
+`validate-config` in the config spec; `list` in the ansible spec;
+`motd` in the motd spec; `fact get` and `fact list` in the tui spec.
 
 ## Tech stack
 

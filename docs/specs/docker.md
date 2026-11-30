@@ -169,13 +169,21 @@ logging levels end to end.
   terminal, natural width and plain when piped (`auto`); `--color`,
   `NO_COLOR` and `SB_COLOR_PROFILE` as everywhere. No containers: the
   headings alone, as sb-go.
-- **`--json`** (decision 2), written with serde_json as `sb version
-  --json` is: compact, keys in the order below, one trailing newline,
-  every control character in a string escaped (`\n`, `\u001b`,
-  `\u009b`), C1 and DEL included (serde_json escapes only U+0000 to
-  U+001F; a label's 8-bit CSI or OSC would otherwise reach a terminal).
-  An
-  array of the same containers in the same order, each:
+- **`--json`** (decision 2; *amended 2026-11-30, decisions 15 and 16:
+  an object, the cli-core spec's `--json` convention*), written with
+  cli-core's `json::line`: compact, keys in the order below, one
+  trailing newline, every control character in a string escaped (`\n`,
+  `\u001b`, `\u009b`), C1 and DEL included (serde_json escapes only
+  U+0000 to U+001F; a label's 8-bit CSI or OSC would otherwise reach a
+  terminal). One object:
+
+  | Key | Value |
+  |---|---|
+  | `schema` | `1` |
+  | `containers` | the table's containers in the same order (below) |
+  | `errors` | each failed inspect, in the error block's order: `{"id", "error"}`, the container's short ID and the cause (`[]` when none failed) |
+
+  Each container:
 
   | Key | Value |
   |---|---|
@@ -190,11 +198,18 @@ logging levels end to end.
   | `traefik_ports` | the column's values, as strings on purpose (label values are text) |
   | `bindings` | the column's bindings, same ones and same order, each `{"host_ip", "host_port", "container_port", "protocol"}`: the address as Docker gives it (unset as `0.0.0.0`, no brackets), ports as numbers (`null` for one that isn't a number) |
 
-  No containers: `[]`. Never coloured. Fields are only ever added, never
-  renamed or removed (scripts depend on them). With failed inspects the
-  JSON of the rest goes to stdout, the error block to stderr, exit 1;
-  whenever there would be no table (the errors below, Ctrl-C), nothing is
-  written to stdout.
+  No containers: `{"schema":1,"containers":[],"errors":[]}`. Never
+  coloured. Fields are only ever added, never renamed or removed
+  (scripts depend on them). With failed inspects the rest are under
+  `containers` and each failure under `errors`, the error block on
+  stderr, exit 1; whenever there would be no table (the errors below,
+  Ctrl-C), nothing is written to stdout.
+  - Example (one line, wrapped here):
+    `{"schema":1,"containers":[{"name":"plex","id":"a1b2…","state":"running","health":"healthy","exit_code":0,"oom_killed":false,"status":"running (healthy)","role":"ok","traefik_ports":["32400"],"bindings":[{"host_ip":"0.0.0.0","host_port":32400,"container_port":32400,"protocol":"tcp"}]}],`
+    `"errors":[{"id":"0123456789ab","error":"Docker responded with status code 500: boom"}]}`.
+  - The release candidates up to 1.0.0-rc.3 printed the bare array of
+    containers, with no `schema` and the failures on stderr only
+    (decision 15).
 - **Errors:**
   - Daemon unreachable, an unsupported `DOCKER_HOST` scheme or TLS
     setting, the version check or the list call failing: no table;
@@ -468,10 +483,12 @@ pub fn status(state: &ContainerState) -> (String, Role) {
    columns, and is plain at natural width when piped; `--color=never` and
    `NO_COLOR` write no colour. No containers: headings only.
 3a. `--json` prints the documented shape (exact-string tests: key order,
-   `null` health, an unnamed container, bindings), `[]` with no
-   containers, never colour codes (even with `--color=always`); with a
-   failed inspect the rest on stdout, the error on stderr, exit 1; with an
-   unreachable daemon nothing on stdout, exit 1.
+   `null` health, an unnamed container, bindings), `"containers":[]`
+   with no containers, never colour codes (even with `--color=always`);
+   with a failed inspect the rest under `containers` and the failure
+   under `errors` on stdout, the error on stderr, exit 1; with an
+   unreachable daemon nothing on stdout, exit 1 (*amended 2026-11-30*;
+   the shared `--json` contract test checks these too).
 4. Unreachable daemon: one error block, exit 1, no table. A failing
    inspect: the table, then one error naming each container's short ID
    and cause, exit 1. A vanished container: left out, exit 0. An old
@@ -529,7 +546,9 @@ ignore during stop operation (can be specified multiple times)" (`restart`:
 commas, not trimmed, empty names dropped. cobra's `StringSlice` reads each
 value as one CSV record (quotes stripped, a stray quote an error); Docker
 names can't hold a comma or a quote (`[a-zA-Z0-9][a-zA-Z0-9_.-]*`), so for
-every real name the split is cobra's result. No positional arguments.
+every real name the split is cobra's result. `--json` (a switch, on
+all three; decision 17, *added 2026-11-30*): "Print the outcome as
+JSON". No positional arguments.
 Needs root, as every command but `version`, completion and help.
 `-v`/`--verbose` is a parse error (exit 2), as config's. *Amended 2026-11-18 by the maintainer's decision: `-v` and `--verbose` are accepted, hidden from help, and change nothing; the run prints one notice on stderr before its steps, naming this run in the run log (`-v isn't needed: sb logs full detail to <file> (run <id>)`), once however often the flag is given (crates/sb/src/verbose.rs).*
 
@@ -665,6 +684,81 @@ no `--ignore`); a failed stop starts nothing.
   names) and answer (status, job ID), each poll's status, the outcome.
   Nothing secret is involved.
 
+### `--json` (decisions 16 and 17, the maintainer, 2026-11-30)
+
+`sb docker start --json`, `sb docker stop [--ignore NAME]... --json`
+and `sb docker restart [--ignore NAME]... --json` run as without the
+flag, their steps drawn on stderr, and print on stdout one line of JSON
+(the cli-core spec's `--json` convention): the outcome of each job sb
+asked for, and each container's outcome as the controller reported it.
+Help: "Print the outcome as JSON". sb-go has no such flag.
+
+| Key | Value |
+|---|---|
+| `schema` | `1` |
+| `command` | `start`, `stop` or `restart` |
+| `outcome` | `done` when every job asked for completed, else `failed` |
+| `jobs` | each job sb asked for, in order: one for start and stop; restart's stop, then its start when the stop completed |
+
+Each job:
+
+| Key | Value |
+|---|---|
+| `action` | `start` or `stop` |
+| `id` | the job ID the controller gave, as sent; `null` when it gave none |
+| `status` | the controller's last status for the job: `completed` or `failed`; `null` when sb read no final status |
+| `outcome` | sb's reading: `done` (completed), `failed` (the job failed), `refused` (the request's answer was another status code: no job), `unknown` (no final status: the request unanswered or its answer unreadable, the wait at its limit, three failed polls in a row, a status sb doesn't know) |
+| `error` | `null` when done; the controller's `error` for a failed job (`null` when it gave none); else sb's text for the step's failure, as the failure block's innermost line (`docker controller request failed with status code: 503`, `timeout waiting for job completion`) |
+| `containers` | the job's `outcomes` in the controller's order, then each name its `failed` lists without an entry; `[]` when the controller gave none (a refused request, an unknown ending, a job failed while queued) |
+
+Each container: `name`, `outcome` (`changed`, `unchanged`, `ignored`,
+`protected`, `blocked`, `failed` or `canceled`), `reason` and `error`,
+each the controller's text as sent (control characters escaped by
+`json::line`, nothing else changed), `null` where it gave none or gave
+only blanks; an entry with a blank name is left out, as on screen. A
+name only `failed` lists has `outcome`, `reason` and `error` `null`. The
+values are the controller's (docs/platform-notes/docker-controller.md):
+sb passes on an outcome or reason it doesn't know as it is.
+
+- **Exit code:** as without `--json`: 0 when the outcome is `done`, 1
+  otherwise, the failure block on stderr.
+- **No output** on stdout, the ending as without `--json`, when no job
+  was asked for: the controller URL that doesn't parse, the service
+  check's failure, the HTTP client that can't be built. Nor when the run
+  stops (Ctrl-C, SIGTERM, a hangup), even after a job was accepted:
+  the interrupted ending and its notice, death by the signal (exec
+  decision 7), as every `--json`.
+- **A restart** whose stop didn't complete lists that stop alone, and
+  its start wasn't requested (the line on stderr says why); one whose
+  start was refused or failed lists both.
+- Example, `sb docker restart --ignore plex --json` (one line, wrapped
+  here):
+
+  ```json
+  {"schema":1,"command":"restart","outcome":"failed","jobs":[
+   {"action":"stop","id":"5f0c1e2a","status":"completed","outcome":"done","error":null,
+    "containers":[{"name":"plex","outcome":"ignored","reason":"requested_ignore","error":null},
+     {"name":"radarr","outcome":"changed","reason":null,"error":null}]},
+   {"action":"start","id":"9d3b7a41","status":"failed","outcome":"failed",
+    "error":"one or more containers did not reach the requested state",
+    "containers":[{"name":"plex","outcome":"unchanged","reason":"already_running","error":null},
+     {"name":"radarr","outcome":"failed","reason":"operation_failed","error":"port is already allocated"}]}]}
+  ```
+
+- **Shape in code:** sb-docker's `control` records each job as its step
+  ends (`Jobs`, a list the commands fill), its status answer read for a
+  completed job too (`outcomes`), and renders the document
+  (`control::json`); sb prints it after the runner finishes, when a job
+  was asked for and the run wasn't stopped.
+- **Tests:** unit tests on the fake controller for each job outcome
+  (done with outcomes, failed with outcomes and a `failed`-only name,
+  refused, unknown at the limit, a restart whose stop failed and one
+  whose start was refused), the document's exact string, and the built
+  sb end to end: the shared `--json` contract test (one object, no ESC
+  byte when colour is forced, a failed job's containers, empty stdout
+  on a failed service check) and the signal tests (SIGTERM mid-wait,
+  piped: empty stdout, death by the signal).
+
 ### Differences from sb-go (start, stop and restart)
 
 - No `--verbose/-v` (config decision 1, term-ui decision 9; nothing
@@ -673,6 +767,7 @@ no `--ignore`); a failed stop starts nothing.
   leaves out.
 - An interrupted job gets the notice above (decision 5); sb-go says
   nothing.
+- `--json` on all three (decision 17); sb-go has none.
 - Every other ending without a final job status gets the notice too,
   and a restart that doesn't request its start says why (decision 10);
   sb-go says only the error.
@@ -889,6 +984,27 @@ overrides.
     A field no row reads is no longer parsed, so an entry bollard's
     model would refuse for one of those fields is listed.
 
+## Decisions (maintainer, 2026-11-30: scripted output)
+
+15. **`docker ps --json` is an object,** `{"schema":1,"containers":[…],
+    "errors":[…]}`, by the cli-core spec's `--json` convention: every
+    `--json` is one object with `"schema": 1`, so it can be versioned and
+    carry its errors. The release candidates' bare array changes once,
+    before 1.0.0.
+16. **Partial failure is in the document:** `ps`'s failed inspects under
+    `errors`, start/stop/restart's per job and per container, with the
+    human text still on stderr. A fatal error leaves stdout empty, with
+    the exit codes as before.
+17. **`--json` on `docker start`, `stop` and `restart`:** the outcome of
+    each job and each container's outcome, reason and error, from what
+    today's controller reports; the steps stay on stderr and stdout
+    carries the JSON alone (the shape in "`--json`" above).
+18. **Wishes for more granular reporting:** what sb would need from
+    the controller's Rust rewrite so `--json` can say more (error codes,
+    per-container results, states and times, partial outcomes, readable
+    events), added to the wish list below. The maintainer decides how
+    they reach that project.
+
 ## Wishes for the controller's Rust rewrite (sdc)
 
 The controller is being rewritten in Rust, and things can be added
@@ -965,3 +1081,34 @@ against today's API.
 - **A dry run:** `POST /start?dry_run=true`, answering with the plan and
   no job, would let `sb docker start --dry-run` show what would happen,
   ignored names and dependencies included.
+
+**For `--json`'s more granular reporting** (decision 18, the maintainer,
+2026-11-30): what sb would need, beside the wishes above, so that
+`docker start`, `stop` and `restart --json` can say more than today's
+controller lets them. Each is a wish, additive to the API, so an sb
+that doesn't know of it is unaffected:
+
+- **Stable error codes** beside every text, for a refused request
+  (blocked, queue full, shutting down, invalid, not found) and for a
+  failed job, so `--json` carries the code and a script tells a backup's
+  block from a full queue; for a blocked controller, who blocks it and
+  until when.
+- **Per-container results and states** for every job, a job failed in
+  the queue included: each container's outcome, reason and error, and
+  its Docker state and health when the job ended.
+- **Timings:** when the job was created, started and ended, its
+  deadline (queue time included), and when each container's work began
+  and settled, so `--json` can time a slow container and a restart's two
+  phases apart.
+- **Partial outcomes:** what a running job has done so far, and what a
+  cancelled or timed-out one had done, in the same shape as a finished
+  job's.
+- **Events that can be read:** a stream of a job's events (one JSON
+  object a line, resumable from the last one read), or a cursor on its
+  status, so sb shows each container as it goes instead of polling, and
+  a keep-alive, so a silent stream can be told from a dead one.
+
+sb's `--json` keeps today's flat `outcome`, `reason` and `error` strings
+and would add such detail as new keys (fields are only added). Whether
+the rewrite already offers any of this, and how the wishes reach it, is
+the maintainer's.

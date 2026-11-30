@@ -653,4 +653,6 @@ To discuss with the maintainer once every module is done, not before:
   false` drops syntect (checked in proto-markdown: tests pass, advisories
   clean).
 - **Plain/JSON output** for scripted commands (`docker ps` and others): decide
-  per command.
+  per command. *Decided 2026-11-30 (the maintainer):* one `--json`
+  convention for every command that has it, an object with `"schema":
+  1` (cli-core spec, `--json`), and no `--plain` mode.

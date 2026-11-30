@@ -299,7 +299,8 @@ death by signal for an interrupted run (cli-core).
     as without `--json`.
   - **No output** on stdout when the run stops (Ctrl-C, an error before
     the listing): the error block on stderr and the exit code as without
-    `--json` (`sb docker ps --json`'s convention).
+    `--json` (the cli-core spec's `--json` convention, *amended
+    2026-11-30*).
   - Example: `{"schema":1,"query":null,"repositories":[{"repository":"saltbox","prefix":"","cache":"cached","tags":["plex","sonarr"]},{"repository":"sandbox","prefix":"sandbox-","cache":"rebuilt","tags":["komga"]}],"errors":[]}`.
 
 ### `sb diag`

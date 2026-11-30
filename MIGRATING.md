@@ -140,7 +140,12 @@ completion files call a command sb doesn't have.
 - **motd** gains a Certificates line (with `--traefik`) and a safer
   `--share`.
 - **A theme file** for sb's colours.
-- **`sb docker ps --json`.**
+- **`--json` for scripts** on `sb docker ps`, `start`, `stop` and
+  `restart`, `validate-config`, `list`, `motd` and `sb fact get` and
+  `list`, beside `sb version --json`: one JSON object on one line,
+  `"schema": 1` first. `sb version --json` keeps sb-go's keys
+  (`version`, `git_commit`, `uv_version`) and adds `schema` and
+  `channel`.
 - **`sb update` ends with what moved:** each checkout's commits
   (`Saltbox  a1b2c3d → e4f5a6b`, or `already up to date`), the tags the
   pull added or removed (when the tag cache held the old commit's

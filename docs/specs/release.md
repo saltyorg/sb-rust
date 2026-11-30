@@ -258,7 +258,17 @@ The maintainer's decisions of 2026-11-18.
   - `--json` adds a `channel` field after sb-go's three. `version`,
     `git_commit` and `uv_version` keep their names and format: Saltbox's
     toolchain workflow reads `uv_version` from the latest stable release
-    (ADR-031, D4).
+    (ADR-031, D4). *Amended 2026-11-30 (the maintainer; the cli-core
+    spec's `--json` convention):* `"schema": 1` comes first, before
+    sb-go's three. The staged binary's check reads `version` and
+    `channel` by name and ignores every other key, in 1.0.0-rc.3 as now
+    (serde's default, no `deny_unknown_fields`), so an rc.3 sb updates
+    to a binary that prints `schema`; the release workflow's checks read
+    keys with jq. sb-go reads no sb-rust `version --json`: its
+    self-update checks the asset's digest and that it is an amd64 ELF,
+    then swaps it, running nothing (0.1.6).
+    Checked on 2026-11-30 by an rc.3 build updating itself from a fake
+    release whose binary prints `schema`.
 - **arm64 binaries are published** (maintainer, 2026-11-18):
   `sb_linux_arm64` and `sb_linux_arm64_beta` beside the amd64 assets, so
   they are there if Saltbox ever supports arm64. No script uses them
