@@ -383,7 +383,7 @@ fn an_empty_store_lists_nothing() {
     let root = std::fs::canonicalize(dir.path()).expect("canonical path");
     std::fs::write(root.join("notes.txt"), "not a fact file").expect("write");
     assert_eq!(list(&open(&root), None, None).expect("listed"), []);
-    assert_eq!(names_json(&[]), "[]\n");
+    assert_eq!(names_json(&[]), "{\"schema\":1,\"facts\":[]}\n");
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn the_value_json_is_one_lossless_line() {
     };
     assert_eq!(
         found.json(),
-        "{\"app\":\"plex\",\"instance\":\"plex\",\"key\":\"token\",\"value\":\"a\\nb\\t\\\"c\\\"\\\\\"}\n"
+        "{\"schema\":1,\"app\":\"plex\",\"instance\":\"plex\",\"key\":\"token\",\"value\":\"a\\nb\\t\\\"c\\\"\\\\\"}\n"
     );
 }
 
@@ -411,16 +411,16 @@ fn the_json_escapes_every_control_character() {
     let json = found.json();
     assert_eq!(
         json,
-        "{\"app\":\"a\\u0085\",\"instance\":\"i\",\"key\":\"k\",\"value\":\"\\u001b]0;t\\u0007\\u007f\\u009b2J é\u{a0}\"}\n"
+        "{\"schema\":1,\"app\":\"a\\u0085\",\"instance\":\"i\",\"key\":\"k\",\"value\":\"\\u001b]0;t\\u0007\\u007f\\u009b2J é\u{a0}\"}\n"
     );
     assert!(!json.trim_end().chars().any(char::is_control), "{json:?}");
 }
 
 #[test]
-fn the_names_json_is_an_array_of_names() {
+fn the_names_json_is_an_object_listing_the_names() {
     assert_eq!(
         names_json(&[name("plex", "plex", "token"), name("t", "t\u{9b}", "k")]),
-        "[{\"app\":\"plex\",\"instance\":\"plex\",\"key\":\"token\"},{\"app\":\"t\",\"instance\":\"t\\u009b\",\"key\":\"k\"}]\n"
+        "{\"schema\":1,\"facts\":[{\"app\":\"plex\",\"instance\":\"plex\",\"key\":\"token\"},{\"app\":\"t\",\"instance\":\"t\\u009b\",\"key\":\"k\"}]}\n"
     );
 }
 

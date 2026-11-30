@@ -105,12 +105,23 @@ impl std::fmt::Debug for Found {
 }
 
 impl Found {
-    /// `{"app","instance","key","value"}` on one line, then `\n`
-    /// (`sb fact get --json`), every control character escaped (cli-core's
-    /// `json::line`, sb's `--json` output).
+    /// `{"schema","app","instance","key","value"}` on one line, then `\n`
+    /// (`sb fact get --json`; cli-core spec, `--json`), every control
+    /// character escaped (cli-core's `json::line`); `schema` first, then
+    /// the fact's fields through serde's `flatten`
+    /// (<https://serde.rs/attr-flatten.html>).
     #[must_use]
     pub fn json(&self) -> String {
-        sb_cli_core::json::line(self)
+        #[derive(Serialize)]
+        struct Document<'a> {
+            schema: u32,
+            #[serde(flatten)]
+            found: &'a Found,
+        }
+        sb_cli_core::json::line(&Document {
+            schema: 1,
+            found: self,
+        })
     }
 }
 
@@ -122,11 +133,19 @@ pub struct Name {
     pub key: String,
 }
 
-/// `names` as a JSON array of `{"app","instance","key"}` on one line,
-/// then `\n` (`sb fact list --json`).
+/// `names` as `{"schema":1,"facts":[{"app","instance","key"},…]}` on one
+/// line, then `\n` (`sb fact list --json`; cli-core spec, `--json`).
 #[must_use]
 pub fn names_json(names: &[Name]) -> String {
-    sb_cli_core::json::line(names)
+    #[derive(Serialize)]
+    struct Document<'a> {
+        schema: u32,
+        facts: &'a [Name],
+    }
+    sb_cli_core::json::line(&Document {
+        schema: 1,
+        facts: names,
+    })
 }
 
 /// Why a lookup found nothing. Names only, escaped as cli-core's error

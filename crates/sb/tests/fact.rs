@@ -758,12 +758,12 @@ fn get_json_is_one_lossless_line() {
     assert_prints(
         &world,
         &["get", "homepage", "motd", "--json"],
-        b"{\"app\":\"homepage\",\"instance\":\"homepage\",\"key\":\"motd\",\"value\":\"first line\\nsecond line\"}\n",
+        b"{\"schema\":1,\"app\":\"homepage\",\"instance\":\"homepage\",\"key\":\"motd\",\"value\":\"first line\\nsecond line\"}\n",
     );
     assert_prints(
         &world,
         &["get", "--json", "esc", "esc", "v"],
-        b"{\"app\":\"esc\",\"instance\":\"esc\",\"key\":\"v\",\"value\":\"a\\u001b]0;t\\u0007b\"}\n",
+        b"{\"schema\":1,\"app\":\"esc\",\"instance\":\"esc\",\"key\":\"v\",\"value\":\"a\\u001b]0;t\\u0007b\"}\n",
     );
 }
 
@@ -963,7 +963,7 @@ fn list_prints_the_names_sorted_and_never_a_value() {
     assert_prints(
         &world,
         &["list", "komodo", "--json"],
-        b"[{\"app\":\"komodo\",\"instance\":\"komodo\",\"key\":\"database_password\"}]\n",
+        b"{\"schema\":1,\"facts\":[{\"app\":\"komodo\",\"instance\":\"komodo\",\"key\":\"database_password\"}]}\n",
     );
     let output = run(&world, &["list", "--json"]);
     assert!(
