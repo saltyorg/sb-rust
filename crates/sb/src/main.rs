@@ -630,7 +630,12 @@ enum DockerCommand {
     /// Start Docker containers managed by Saltbox
     // No verbose mode (docker decision 6): sb-go's `-v` only hidden, with a notice (`verbose`).
     #[command(long_about = "Start Docker containers managed by Saltbox in dependency order.")]
-    Start,
+    Start {
+        /// Print the outcome as JSON
+        // New in sb (docker spec, `--json`; decision 17).
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop Docker containers managed by Saltbox
     #[command(long_about = "Stop Docker containers managed by Saltbox in dependency order.")]
     Stop {
@@ -639,6 +644,9 @@ enum DockerCommand {
         // for any name Docker allows (docker spec, "Commands and help").
         #[arg(long, value_delimiter = ',', value_name = "ignore")]
         ignore: Vec<String>,
+        /// Print the outcome as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Restart Docker containers managed by Saltbox
     #[command(long_about = "Restart Docker containers managed by Saltbox in dependency order.")]
@@ -646,6 +654,9 @@ enum DockerCommand {
         /// Containers to ignore during restart operation (can be specified multiple times)
         #[arg(long, value_delimiter = ',', value_name = "ignore")]
         ignore: Vec<String>,
+        /// Print the outcome as JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -657,7 +668,7 @@ impl Command {
             Command::Version { .. } => "version",
             Command::Docker(DockerGroup::Docker { command }) => match command {
                 DockerCommand::Ps { .. } => "docker ps",
-                DockerCommand::Start => "docker start",
+                DockerCommand::Start { .. } => "docker start",
                 DockerCommand::Stop { .. } => "docker stop",
                 DockerCommand::Restart { .. } => "docker restart",
             },
@@ -1591,14 +1602,20 @@ fn run(
             command: DockerCommand::Ps { json },
         }) => docker_ps(json, shutdown)?,
         Command::Docker(DockerGroup::Docker {
-            command: DockerCommand::Start,
-        }) => docker_control(command.name(), &Control::Start, shutdown, log)?,
+            command: DockerCommand::Start { json },
+        }) => docker_control(command.name(), &Control::Start, json, shutdown, log)?,
         Command::Docker(DockerGroup::Docker {
-            command: DockerCommand::Stop { ref ignore },
-        }) => docker_control(command.name(), &Control::Stop(ignore), shutdown, log)?,
+            command: DockerCommand::Stop { ref ignore, json },
+        }) => docker_control(command.name(), &Control::Stop(ignore), json, shutdown, log)?,
         Command::Docker(DockerGroup::Docker {
-            command: DockerCommand::Restart { ref ignore },
-        }) => docker_control(command.name(), &Control::Restart(ignore), shutdown, log)?,
+            command: DockerCommand::Restart { ref ignore, json },
+        }) => docker_control(
+            command.name(),
+            &Control::Restart(ignore),
+            json,
+            shutdown,
+            log,
+        )?,
         Command::Version { json } => {
             let info = BuildInfo::current(env!("CARGO_PKG_VERSION"));
             let mut out = tail::Tracked::stdout(std::io::stdout().lock());
@@ -1664,10 +1681,13 @@ fn set_override(value: Option<std::ffi::OsString>) -> Option<std::ffi::OsString>
 /// doesn't have, and passes an empty value on. exec's forced-exit hook is
 /// registered here, the first command that runs children: a second signal
 /// SIGKILLs a `systemctl` still running. The runtime is built here, after
-/// parsing, as for the other commands.
+/// parsing, as for the other commands. With `json`, the jobs' document
+/// goes to stdout after the steps, when a job was asked for and the run
+/// wasn't stopped (docker spec, `--json`).
 fn docker_control(
     title: &str,
     command: &Control<'_>,
+    json: bool,
     shutdown: &Shutdown,
     log: Option<&RunLog>,
 ) -> anyhow::Result<()> {
@@ -1699,14 +1719,45 @@ fn docker_control(
     block_on(async {
         let mut runner =
             sb_term_ui::Runner::start(&title, shutdown, log, sb_term_ui::Options::default());
-        let result = match *command {
-            Control::Start => control::start(&mut runner, &controller).await,
-            Control::Stop(ignore) => control::stop(&mut runner, &controller, ignore).await,
-            Control::Restart(ignore) => control::restart(&mut runner, &controller, ignore).await,
+        let jobs = control::Jobs::default();
+        let (name, result) = match *command {
+            Control::Start => (
+                control::Command::Start,
+                control::start(&mut runner, &controller, &jobs).await,
+            ),
+            Control::Stop(ignore) => (
+                control::Command::Stop,
+                control::stop(&mut runner, &controller, ignore, &jobs).await,
+            ),
+            Control::Restart(ignore) => (
+                control::Command::Restart,
+                control::restart(&mut runner, &controller, ignore, &jobs).await,
+            ),
         };
         runner.finish();
+        if let Some(document) =
+            control_document(json, shutdown.token().is_cancelled(), name, &jobs.records())
+        {
+            let mut out = tail::Tracked::stdout(std::io::stdout().lock());
+            out.write_all(document.as_bytes())
+                .and_then(|()| out.flush())
+                .map_err(exit::output_error)?;
+        }
         result.map_err(anyhow::Error::from)
     })?
+}
+
+/// docker start/stop/restart's `--json` document: none without `--json`,
+/// for a run that stopped, or when no job was asked for (the service
+/// check failed): stdout stays empty, as for every fatal error (cli-core
+/// spec, `--json`).
+fn control_document(
+    json: bool,
+    stopped: bool,
+    command: sb_docker::control::Command,
+    jobs: &[sb_docker::control::JobRecord],
+) -> Option<String> {
+    (json && !stopped && !jobs.is_empty()).then(|| sb_docker::control::json(command, jobs))
 }
 
 /// `sb docker ps [--json]` (docker spec): the table or the JSON on stdout,
@@ -2503,7 +2554,7 @@ mod tests {
     fn ignore_splits_on_commas_and_repeats() {
         let ignored = |args: &[&str]| match Cli::try_parse_from(args).expect("parses").command {
             Command::Docker(DockerGroup::Docker {
-                command: DockerCommand::Stop { ignore } | DockerCommand::Restart { ignore },
+                command: DockerCommand::Stop { ignore, .. } | DockerCommand::Restart { ignore, .. },
             }) => ignore,
             _ => panic!("not stop or restart: {args:?}"),
         };
@@ -2542,15 +2593,21 @@ mod tests {
         // The ignored names never reach the log's name.
         let secret = || vec!["secret-name".to_string()];
         let stop = Command::Docker(DockerGroup::Docker {
-            command: DockerCommand::Stop { ignore: secret() },
+            command: DockerCommand::Stop {
+                ignore: secret(),
+                json: false,
+            },
         });
         assert_eq!(stop.name(), "docker stop");
         let restart = Command::Docker(DockerGroup::Docker {
-            command: DockerCommand::Restart { ignore: secret() },
+            command: DockerCommand::Restart {
+                ignore: secret(),
+                json: true,
+            },
         });
         assert_eq!(restart.name(), "docker restart");
         let start = Command::Docker(DockerGroup::Docker {
-            command: DockerCommand::Start,
+            command: DockerCommand::Start { json: false },
         });
         assert_eq!(start.name(), "docker start");
     }
@@ -2575,6 +2632,49 @@ mod tests {
         assert!(document.starts_with(r#"{"schema":1,"#), "{document}");
         assert_eq!(json_document(true, true, &results), None);
         assert_eq!(json_document(false, false, &results), None);
+    }
+
+    /// docker start/stop/restart's document: only with `--json`, a job
+    /// asked for and the run not stopped (docker spec, `--json`).
+    #[test]
+    fn a_control_document_needs_a_job_and_a_whole_run() {
+        let jobs = Vec::new();
+        assert_eq!(
+            control_document(true, false, sb_docker::control::Command::Start, &jobs),
+            None
+        );
+        let runner_jobs = vec![sb_docker::control::JobRecord {
+            action: sb_docker::control::Action::Start,
+            id: Some("job-t".into()),
+            status: Some(sb_docker::control::JobStatus::Completed),
+            outcome: sb_docker::control::JobOutcome::Done,
+            error: None,
+            containers: Vec::new(),
+        }];
+        let document = control_document(
+            true,
+            false,
+            sb_docker::control::Command::Start,
+            &runner_jobs,
+        )
+        .expect("a document");
+        assert!(
+            document.starts_with(r#"{"schema":1,"command":"start","outcome":"done","#),
+            "{document}"
+        );
+        assert_eq!(
+            control_document(true, true, sb_docker::control::Command::Start, &runner_jobs),
+            None
+        );
+        assert_eq!(
+            control_document(
+                false,
+                false,
+                sb_docker::control::Command::Start,
+                &runner_jobs
+            ),
+            None
+        );
     }
 
     /// tests/isolation.rs's list of the commands that need root is every

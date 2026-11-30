@@ -14,3 +14,4 @@ expression: "help(&[\"docker\", \"restart\", \"--help\"])"
     --color    Controls when to use color (auto)
     -h --help  Help for restart
     --ignore   Containers to ignore during restart operation (can be specified multiple times)
+    --json     Print the outcome as JSON

@@ -2,35 +2,45 @@
 //! `cmd/dockerStart.go`, `dockerStop.go` and `dockerRestart.go`): the
 //! spec's labels, the service check, then each job asked for and waited
 //! on; an interrupted request or wait says the controller may still be
-//! at work (decision 5).
+//! at work (decision 5). Each job asked for is recorded in the caller's
+//! [`Jobs`] as its steps end, for `--json` (docker spec, decision 17).
 
 use std::cell::Cell;
 
 use sb_cli_core::exit::Exit;
 use sb_term_ui::{Labels, Runner, Step};
 
-use super::{Action, ControlError, Controller, Job};
+use super::{Action, ControlError, Controller, Job, Jobs};
 
-/// `sb docker start`: the service check, then a start job.
+/// `sb docker start`: the service check, then a start job, recorded in
+/// `jobs`.
 ///
 /// # Errors
 ///
 /// The [`Exit`] the run ends with when a step doesn't finish (term-ui's
 /// endings: 1 for a failure, an interruption or a stop).
-pub async fn start(runner: &mut Runner, controller: &Controller) -> Result<(), Exit> {
+pub async fn start(runner: &mut Runner, controller: &Controller, jobs: &Jobs) -> Result<(), Exit> {
     let labels = Labels::new("Starting Docker containers", "Docker containers started")
         .failure("Docker container start");
     runner
         .step(labels, async |step| {
             check(step, controller).await?;
-            job(step, controller, Action::Start, &[], &Tracked::default()).await?;
+            job(
+                step,
+                controller,
+                Action::Start,
+                &[],
+                &Tracked::default(),
+                jobs,
+            )
+            .await?;
             Ok(())
         })
         .await
 }
 
 /// `sb docker stop`: the service check, then a stop job ignoring
-/// `ignore`'s names.
+/// `ignore`'s names, recorded in `jobs`.
 ///
 /// # Errors
 ///
@@ -39,13 +49,22 @@ pub async fn stop(
     runner: &mut Runner,
     controller: &Controller,
     ignore: &[String],
+    jobs: &Jobs,
 ) -> Result<(), Exit> {
     let labels = Labels::new("Stopping Docker containers", "Docker containers stopped")
         .failure("Docker container stop");
     runner
         .step(labels, async |step| {
             check(step, controller).await?;
-            job(step, controller, Action::Stop, ignore, &Tracked::default()).await?;
+            job(
+                step,
+                controller,
+                Action::Stop,
+                ignore,
+                &Tracked::default(),
+                jobs,
+            )
+            .await?;
             Ok(())
         })
         .await
@@ -53,6 +72,7 @@ pub async fn stop(
 
 /// `sb docker restart`: the service check, then a stop job ignoring
 /// `ignore`'s names, then a start job; a failed stop starts nothing.
+/// Each job asked for is recorded in `jobs`.
 ///
 /// # Errors
 ///
@@ -61,6 +81,7 @@ pub async fn restart(
     runner: &mut Runner,
     controller: &Controller,
     ignore: &[String],
+    jobs: &Jobs,
 ) -> Result<(), Exit> {
     let labels = Labels::new(
         "Restarting Docker containers",
@@ -75,7 +96,7 @@ pub async fn restart(
             let stop = Tracked::default();
             let stopped = step
                 .step(stopping, async |step| {
-                    job(step, controller, Action::Stop, ignore, &stop).await
+                    job(step, controller, Action::Stop, ignore, &stop, jobs).await
                 })
                 .await;
             // The floor (docker-M2): once the stop is asked for, a restart
@@ -90,7 +111,7 @@ pub async fn restart(
                 ));
                 return Err(exit.into());
             }
-            start_after_stop(step, controller).await
+            start_after_stop(step, controller, jobs).await
         })
         .await
 }
@@ -99,13 +120,17 @@ pub async fn restart(
 /// last answer came (`run_until_cancelled` prefers the answer when both
 /// are ready) or just after it skips the start's request undrawn: then a
 /// line says so, as does a refused start, whose containers stay stopped.
-async fn start_after_stop(step: &mut Step, controller: &Controller) -> anyhow::Result<()> {
+async fn start_after_stop(
+    step: &mut Step,
+    controller: &Controller,
+    jobs: &Jobs,
+) -> anyhow::Result<()> {
     let starting = Labels::new("Starting Docker containers", "Started Docker containers")
         .failure("Start Docker containers");
     let start = Tracked::default();
     let started = step
         .step(starting, async |step| {
-            job(step, controller, Action::Start, &[], &start).await
+            job(step, controller, Action::Start, &[], &start, jobs).await
         })
         .await;
     if let Err(exit) = started {
@@ -140,13 +165,15 @@ async fn check(step: &mut Step, controller: &Controller) -> Result<(), Exit> {
 /// one label (sb-go gives these no others) stands for every ending.
 /// Whether it was requested and how it ended short of done go in
 /// `tracked`, for a restart's lines (the steps' own errors stay inside
-/// the runner).
+/// the runner), and what the controller answered in `jobs`, for
+/// `--json`, from the request on.
 async fn job(
     step: &mut Step,
     controller: &Controller,
     action: Action,
     ignore: &[String],
     tracked: &Tracked,
+    jobs: &Jobs,
 ) -> anyhow::Result<()> {
     let (requesting, waiting) = match action {
         Action::Start => (
@@ -155,10 +182,15 @@ async fn job(
         ),
         Action::Stop => ("Requesting Docker stop job", "Waiting for Docker stop job"),
     };
+    // Recorded before its step: a request the run's stop skips is never
+    // printed (a stopped run writes no document).
+    let at = jobs.begin(action);
     let asked: Job = step
         .step(Labels::new(requesting, requesting), async |step| {
             tracked.requested.set(true);
-            tracked.noted(stoppable(step, action, controller.request(action, ignore)).await)
+            let asked = stoppable(step, action, controller.request(action, ignore)).await;
+            jobs.requested(at, &asked);
+            tracked.noted(asked)
         })
         .await?;
     // A signal just as the job was accepted: the request ended done and
@@ -168,7 +200,9 @@ async fn job(
         return tracked.noted(Err(interrupted(step, action).into()));
     }
     step.step(Labels::new(waiting, waiting), async |step| {
-        tracked.noted(stoppable(step, action, controller.wait(&asked)).await)
+        let waited = stoppable(step, action, controller.wait(&asked)).await;
+        jobs.waited(at, &waited);
+        tracked.noted(waited.map(|_| ()))
     })
     .await?;
     Ok(())
@@ -341,6 +375,17 @@ mod tests {
         ignore: &[String],
         shutdown: &Shutdown,
     ) -> (Result<(), Exit>, String) {
+        let (result, screen, _) = run_recorded(command, controller, ignore, shutdown).await;
+        (result, screen)
+    }
+
+    /// [`run`], and the jobs it recorded.
+    async fn run_recorded(
+        command: Command,
+        controller: &Controller,
+        ignore: &[String],
+        shutdown: &Shutdown,
+    ) -> (Result<(), Exit>, String, Vec<crate::control::JobRecord>) {
         let term = indicatif::InMemoryTerm::new(40, 140);
         let options = Options {
             target: Target::InMemory {
@@ -349,13 +394,14 @@ mod tests {
             },
         };
         let mut runner = Runner::start("sb docker", shutdown, None, options);
+        let jobs = Jobs::default();
         let result = match command {
-            Command::Start => start(&mut runner, controller).await,
-            Command::Stop => stop(&mut runner, controller, ignore).await,
-            Command::Restart => restart(&mut runner, controller, ignore).await,
+            Command::Start => start(&mut runner, controller, &jobs).await,
+            Command::Stop => stop(&mut runner, controller, ignore, &jobs).await,
+            Command::Restart => restart(&mut runner, controller, ignore, &jobs).await,
         };
         runner.finish();
-        (result, term.contents())
+        (result, term.contents(), jobs.records())
     }
 
     /// The screen's tree with each line's time (and its ` · `) taken off
@@ -412,6 +458,158 @@ mod tests {
         );
         assert!(matches!(result, Err(Exit(1))), "{screen}");
         assert!(!screen.contains("may still be"), "{screen}");
+    }
+
+    /// `--json`'s records (docker spec decision 17): a completed start
+    /// keeps every container's outcome as the controller sent it.
+    #[tokio::test]
+    async fn a_completed_job_records_each_containers_outcome() {
+        use crate::control::{ContainerOutcome, JobOutcome, JobStatus};
+        let _spawns = SPAWNS.lock().await;
+        let dir = tempfile::tempdir().expect("dir");
+        let fake = FakeController::start().expect("fake");
+        fake.script("/start", Answer::ok(JOB_T));
+        fake.script(
+            "/job_status/job-t",
+            Answer::ok(
+                r#"{"status":"completed","started":["radarr"],"outcomes":[{"container":"radarr","outcome":"changed"},{"container":"plex","outcome":"unchanged","reason":"already_running"}]}"#,
+            ),
+        );
+        let c = controller(dir.path(), &fake, "echo active");
+        let (result, _, jobs) = run_recorded(Command::Start, &c, &[], &Shutdown::new()).await;
+        assert!(result.is_ok());
+        assert_eq!(jobs.len(), 1);
+        let job = &jobs[0];
+        assert_eq!(
+            (
+                job.action,
+                job.id.as_deref(),
+                job.status,
+                job.outcome,
+                job.error.as_deref()
+            ),
+            (
+                Action::Start,
+                Some("job-t"),
+                Some(JobStatus::Completed),
+                JobOutcome::Done,
+                None
+            )
+        );
+        assert_eq!(
+            job.containers,
+            [
+                ContainerOutcome {
+                    name: "radarr".into(),
+                    outcome: Some("changed".into()),
+                    ..ContainerOutcome::default()
+                },
+                ContainerOutcome {
+                    name: "plex".into(),
+                    outcome: Some("unchanged".into()),
+                    reason: Some("already_running".into()),
+                    error: None,
+                },
+            ]
+        );
+    }
+
+    /// A failed job records the controller's error and its containers
+    /// unescaped (`json::line` escapes later), a name only `failed` gives
+    /// after the entries; a refused request records no job ID; a wait
+    /// that gives up records the job with no status.
+    #[tokio::test]
+    async fn failed_refused_and_unknown_jobs_are_recorded() {
+        use crate::control::{JobOutcome, JobStatus};
+        let _spawns = SPAWNS.lock().await;
+        let dir = tempfile::tempdir().expect("dir");
+        let fake = FakeController::start().expect("fake");
+        fake.script("/stop", Answer::ok(JOB_S));
+        fake.script(
+            "/job_status/job-s",
+            Answer::ok(
+                r#"{"status":"failed","failed":["plex\u001b","sonarr"],"outcomes":[{"container":"plex\u001b","outcome":"failed","reason":"operation_failed","error":"boom"}],"error":"one or more containers did not reach the requested state"}"#,
+            ),
+        );
+        let c = controller(dir.path(), &fake, "echo active");
+        let (result, _, jobs) = run_recorded(Command::Stop, &c, &[], &Shutdown::new()).await;
+        assert!(matches!(result, Err(Exit(1))));
+        let job = &jobs[0];
+        assert_eq!(
+            (job.status, job.outcome),
+            (Some(JobStatus::Failed), JobOutcome::Failed),
+            "{job:?}"
+        );
+        assert_eq!(
+            job.error.as_deref(),
+            Some("one or more containers did not reach the requested state")
+        );
+        let names: Vec<(&str, Option<&str>)> = job
+            .containers
+            .iter()
+            .map(|c| (c.name.as_str(), c.outcome.as_deref()))
+            .collect();
+        assert_eq!(names, [("plex\u{1b}", Some("failed")), ("sonarr", None)]);
+        assert_eq!(job.containers[0].error.as_deref(), Some("boom"));
+
+        let fake = FakeController::start().expect("fake");
+        fake.script("/start", Answer::with_status(503, r#"{"error":"blocked"}"#));
+        let c = controller(dir.path(), &fake, "echo active");
+        let (_, _, jobs) = run_recorded(Command::Start, &c, &[], &Shutdown::new()).await;
+        assert_eq!(
+            (jobs[0].id.as_deref(), jobs[0].status, jobs[0].outcome),
+            (None, None, JobOutcome::Refused)
+        );
+
+        let fake = FakeController::start().expect("fake");
+        fake.script("/start", Answer::ok(JOB_T));
+        fake.script("/job_status/job-t", status("running"));
+        let c = controller(dir.path(), &fake, "echo active")
+            .with_wait(Duration::from_millis(10), Duration::from_millis(30));
+        let (_, _, jobs) = run_recorded(Command::Start, &c, &[], &Shutdown::new()).await;
+        assert_eq!(
+            (jobs[0].id.as_deref(), jobs[0].status, jobs[0].outcome),
+            (Some("job-t"), None, JobOutcome::Unknown)
+        );
+        assert_eq!(
+            jobs[0].error.as_deref(),
+            Some("timeout waiting for job completion")
+        );
+    }
+
+    /// A restart records each job it asked for: a failed stop alone (its
+    /// start never asked for), or a completed stop and a refused start.
+    #[tokio::test]
+    async fn a_restart_records_the_jobs_it_asked_for() {
+        use crate::control::JobOutcome;
+        let _spawns = SPAWNS.lock().await;
+        let dir = tempfile::tempdir().expect("dir");
+        let fake = FakeController::start().expect("fake");
+        fake.script("/stop", Answer::ok(JOB_S));
+        fake.script("/job_status/job-s", status("failed"));
+        let c = controller(dir.path(), &fake, "echo active");
+        let (_, _, jobs) = run_recorded(Command::Restart, &c, &[], &Shutdown::new()).await;
+        let seen: Vec<(Action, JobOutcome)> = jobs.iter().map(|j| (j.action, j.outcome)).collect();
+        assert_eq!(seen, [(Action::Stop, JobOutcome::Failed)]);
+
+        let fake = FakeController::start().expect("fake");
+        fake.script("/stop", Answer::ok(JOB_S));
+        fake.script("/job_status/job-s", status("completed"));
+        fake.script("/start", Answer::with_status(503, r#"{"error":"blocked"}"#));
+        let c = controller(dir.path(), &fake, "echo active");
+        let (_, _, jobs) = run_recorded(Command::Restart, &c, &[], &Shutdown::new()).await;
+        let seen: Vec<(Action, JobOutcome)> = jobs.iter().map(|j| (j.action, j.outcome)).collect();
+        assert_eq!(
+            seen,
+            [
+                (Action::Stop, JobOutcome::Done),
+                (Action::Start, JobOutcome::Refused)
+            ]
+        );
+        // A failed service check asks for no job.
+        let c = controller(dir.path(), &fake, "echo inactive");
+        let (_, _, jobs) = run_recorded(Command::Restart, &c, &[], &Shutdown::new()).await;
+        assert_eq!(jobs, []);
     }
 
     /// A start: sb-go's labels, the service check, the job asked for and
@@ -945,7 +1143,7 @@ mod tests {
         let result = runner
             .step(restarting, async |step| {
                 shutdown.signalled(2);
-                start_after_stop(step, &c).await
+                start_after_stop(step, &c, &Jobs::default()).await
             })
             .await;
         runner.finish();

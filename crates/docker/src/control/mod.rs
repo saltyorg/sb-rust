@@ -6,9 +6,11 @@
 
 mod client;
 mod commands;
+mod record;
 mod service;
 
 pub use commands::{restart, start, stop};
+pub use record::{Command, JobOutcome, JobRecord, JobStatus, Jobs, json};
 /// exec's forced-exit hook, for the binary to register once with its
 /// `Shutdown` before running these commands (deny.toml lets only sb-docker
 /// wrap sb-exec): a second signal SIGKILLs a `systemctl` still running.
@@ -60,8 +62,10 @@ pub const ENDING_GRACE: Duration = Duration::from_secs(15);
 /// sb-go's `dockerAPIResponseLimit`: at most this much of an answer is read.
 pub const BODY_LIMIT: usize = 1 << 20;
 
-/// What a job asks the controller to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a job asks the controller to do; `--json` names it in lower case
+/// (serde's `rename_all`: <https://serde.rs/container-attrs.html#rename_all>).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Action {
     Start,
     Stop,
@@ -162,6 +166,30 @@ pub struct Failure {
     pub error: Option<String>,
     /// Each container named, in the controller's order.
     pub containers: Vec<FailedContainer>,
+    /// The same answer as the controller gave it, for `--json`.
+    pub report: Report,
+}
+
+/// What the controller said of a finished job, as it said it (docker
+/// spec, `--json`): its `error`, and each container's outcome in its
+/// order. Texts aren't escaped (cli-core's `json::line` escapes their
+/// controls); blank ones are left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub error: Option<String>,
+    pub containers: Vec<ContainerOutcome>,
+}
+
+/// One container's `outcomes` entry, or a name only `failed` lists (its
+/// fields `None`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContainerOutcome {
+    pub name: String,
+    /// `changed`, `unchanged`, `ignored`, `protected`, `blocked`, `failed`
+    /// or `canceled` (passed on as sent, a new one too).
+    pub outcome: Option<String>,
+    pub reason: Option<String>,
+    pub error: Option<String>,
 }
 
 /// One container of a failed job, and its `outcomes` entry's fields

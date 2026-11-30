@@ -13,7 +13,7 @@ expression: "help(&[\"docker\", \"--help\"])"
 
     ps [--flags]       List Docker containers with port mappings
     restart [--flags]  Restart Docker containers managed by Saltbox
-    start              Start Docker containers managed by Saltbox
+    start [--flags]    Start Docker containers managed by Saltbox
     stop [--flags]     Stop Docker containers managed by Saltbox
 
   FLAGS

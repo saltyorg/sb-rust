@@ -14,3 +14,4 @@ expression: "help(&[\"docker\", \"stop\", \"--help\"])"
     --color    Controls when to use color (auto)
     -h --help  Help for stop
     --ignore   Containers to ignore during stop operation (can be specified multiple times)
+    --json     Print the outcome as JSON

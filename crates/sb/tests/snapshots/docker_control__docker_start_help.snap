@@ -13,3 +13,4 @@ expression: "help(&[\"docker\", \"start\", \"--help\"])"
 
     --color    Controls when to use color (auto)
     -h --help  Help for start
+    --json     Print the outcome as JSON

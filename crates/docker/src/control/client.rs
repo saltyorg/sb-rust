@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use super::{Action, ControlError, Controller, FailedContainer, Failure, Job};
+use super::{
+    Action, ContainerOutcome, ControlError, Controller, FailedContainer, Failure, Job, Report,
+};
 
 /// How many failed polls in a row the wait rides out before it gives up
 /// (docker spec decision 10; docker-M2): a poll that can't reach the
@@ -72,13 +74,16 @@ impl Controller {
     /// <https://docs.rs/tokio-util/0.7.20/tokio_util/sync/struct.CancellationToken.html#method.run_until_cancelled>).
     /// Each status goes to the run log.
     ///
+    /// A completed job's [`Report`] is what the controller said of it:
+    /// each container's outcome (`--json`, docker spec).
+    ///
     /// # Errors
     ///
     /// The [`ControlError`] that ended the wait: the job failed (with what
     /// the controller said of it), an unknown status, the last of
     /// [`FAILED_POLLS_IN_A_ROW`] failed polls (or a failed last poll), or
     /// the job still pending or running at the limit.
-    pub async fn wait(&self, job: &Job) -> Result<(), ControlError> {
+    pub async fn wait(&self, job: &Job) -> Result<Report, ControlError> {
         let url = self.url(&["job_status", job.id()])?;
         let window = self.window(job.action());
         wait_until(window, self.first_wait, self.poll_interval, || {
@@ -120,7 +125,7 @@ impl Controller {
                     "job status"
                 );
                 Ok(match status.as_str() {
-                    "completed" => Polled::Completed,
+                    "completed" => Polled::Completed(answer.report()),
                     "failed" => Polled::Failed(answer.failure()),
                     "pending" | "running" => Polled::Waiting,
                     _ => Polled::Unknown(status),
@@ -173,7 +178,7 @@ struct JobAnswer {
 /// What one poll said of the job.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Polled {
-    Completed,
+    Completed(Report),
     Failed(Failure),
     /// `pending` or `running`.
     Waiting,
@@ -207,7 +212,7 @@ pub(super) async fn wait_until<F, P>(
     first: Duration,
     interval: Duration,
     mut poll: F,
-) -> Result<(), ControlError>
+) -> Result<Report, ControlError>
 where
     F: FnMut() -> P,
     P: Future<Output = Result<Polled, ControlError>>,
@@ -220,7 +225,7 @@ where
         let now = tokio::time::Instant::now();
         let last = now >= deadline;
         match polled {
-            Ok(Polled::Completed) => return Ok(()),
+            Ok(Polled::Completed(report)) => return Ok(report),
             Ok(Polled::Failed(failure)) => return Err(ControlError::JobFailed(failure)),
             Ok(Polled::Unknown(status)) => return Err(ControlError::UnknownStatus(status)),
             Ok(Polled::Waiting) if last => return Err(ControlError::Timeout),
@@ -319,6 +324,42 @@ impl StatusAnswer {
             .collect();
         Failure {
             error: escape(self.error.as_deref()),
+            containers,
+            report: self.report(),
+        }
+    }
+
+    /// What the controller said of the job, as it said it (docker spec,
+    /// `--json`): its `error`, and each `outcomes` entry in its order,
+    /// then each name its `failed` lists without one. Blank names and
+    /// blank fields are left out, as on screen; nothing is escaped here
+    /// (`json::line` escapes the controls).
+    fn report(&self) -> Report {
+        let given =
+            |text: Option<&str>| text.filter(|t| !t.trim().is_empty()).map(ToOwned::to_owned);
+        let mut containers: Vec<ContainerOutcome> = self
+            .outcomes
+            .iter()
+            .flatten()
+            .filter_map(|o| {
+                Some(ContainerOutcome {
+                    name: given(o.container.as_deref())?,
+                    outcome: given(o.outcome.as_deref()),
+                    reason: given(o.reason.as_deref()),
+                    error: given(o.error.as_deref()),
+                })
+            })
+            .collect();
+        for name in self.failed.iter().flatten() {
+            if !name.trim().is_empty() && !containers.iter().any(|c| c.name == *name) {
+                containers.push(ContainerOutcome {
+                    name: name.clone(),
+                    ..ContainerOutcome::default()
+                });
+            }
+        }
+        Report {
+            error: given(self.error.as_deref()),
             containers,
         }
     }
@@ -670,7 +711,7 @@ mod tests {
             fake.script("/job_status/job-1", status(answer));
         }
         let c = controller(&fake).with_wait(Duration::from_millis(10), Duration::from_secs(60));
-        assert_eq!(c.wait(&job("job-1")).await, Ok(()));
+        assert_eq!(c.wait(&job("job-1")).await, Ok(Report::default()));
         let seen = fake.seen();
         assert_eq!(seen.len(), 4);
         assert!(
@@ -809,7 +850,10 @@ mod tests {
             let fake = FakeController::start().expect("fake");
             fake.script(path, status("completed"));
             let started = std::time::Instant::now();
-            assert_eq!(controller(&fake).wait(&job("job-1")).await, Ok(()));
+            assert_eq!(
+                controller(&fake).wait(&job("job-1")).await,
+                Ok(Report::default())
+            );
             started.elapsed()
         };
         let timeout = (baseline * 20).max(Duration::from_secs(1));
@@ -823,7 +867,7 @@ mod tests {
         let c = controller(&fake)
             .with_request_timeout(timeout)
             .with_wait(Duration::from_millis(20), Duration::from_secs(60));
-        assert_eq!(c.wait(&job("job-1")).await, Ok(()));
+        assert_eq!(c.wait(&job("job-1")).await, Ok(Report::default()));
         assert_eq!(fake.seen().len(), 6);
     }
 
@@ -938,7 +982,7 @@ mod tests {
         let c = controller(&fake)
             .with_base(&format!("{}/api", fake.url()))
             .expect("base");
-        assert_eq!(c.wait(&job("a/b?c")).await, Ok(()));
+        assert_eq!(c.wait(&job("a/b?c")).await, Ok(Report::default()));
         assert_eq!(fake.seen()[0].raw_query, None);
     }
 
@@ -1042,7 +1086,7 @@ mod tests {
                 let done = started.elapsed() >= Duration::from_millis(300);
                 async move {
                     Ok(if done {
-                        Polled::Completed
+                        Polled::Completed(Report::default())
                     } else {
                         Polled::Waiting
                     })
@@ -1050,7 +1094,7 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(ended, Ok(()));
+        assert_eq!(ended, Ok(Report::default()));
         assert_eq!(started.elapsed(), Duration::from_millis(750));
     }
 
@@ -1115,7 +1159,7 @@ mod tests {
             let at = started.elapsed();
             async move {
                 Ok(if at >= Duration::from_secs(595) {
-                    Polled::Completed
+                    Polled::Completed(Report::default())
                 } else {
                     Polled::Waiting
                 })
@@ -1123,7 +1167,7 @@ mod tests {
         })
         .await;
         // The first poll at or past 595 s: 7.75 s, then every 5 s.
-        assert_eq!(ended, Ok(()));
+        assert_eq!(ended, Ok(Report::default()));
         assert_eq!(started.elapsed(), Duration::from_millis(597_750));
     }
 
@@ -1143,6 +1187,7 @@ mod tests {
                 reason: Some("deadline_exceeded".to_string()),
                 error: Some("context deadline exceeded".to_string()),
             }],
+            report: Report::default(),
         };
         let ended = wait_until(
             c.window(Action::Start),

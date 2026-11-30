@@ -257,6 +257,51 @@ fn a_signal_mid_wait_interrupts_with_the_notice() {
     }
 }
 
+/// `--json` (docker spec, `--json`; cli-core spec): SIGTERM while sb
+/// waits on a job it asked for writes nothing to stdout, and sb dies by
+/// the signal as without the flag. Piped, so stdout is read apart from
+/// the steps on stderr.
+#[test]
+fn a_signal_mid_wait_leaves_json_stdout_empty() {
+    use std::os::unix::process::ExitStatusExt as _;
+    if !root_gate::requested() {
+        return;
+    }
+    let world = World::new("echo active");
+    let fake = FakeController::start().expect("fake");
+    fake.script("/stop", Answer::ok(JOB));
+    fake.script("/job_status/job-1", Answer::ok(r#"{"status":"running"}"#));
+    let output = ChildOutput::new(world.dir.path(), "sb");
+    let mut cmd = common::sb();
+    cmd.args(["docker", "restart", "--json"])
+        .env("SB_LOG_DIR", world.file("logs"))
+        .env("SB_DOCKER_CONTROLLER_URL", fake.url())
+        .env("SB_DOCKER_CONTROLLER_UNIT", world.file("unit.service"))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", world.file("bin").display()),
+        )
+        .stdin(Stdio::null());
+    output.attach(&mut cmd);
+    let child = cmd.spawn().expect("run sb");
+    let pid = i32::try_from(child.id()).expect("pid");
+    let mut child = KillOnDrop(child, Some(pid));
+    // The restart's stop was asked for and polled once: into the wait.
+    wait_for(|| (fake.seen().len() >= 2).then_some(())).expect("the first poll");
+    std::thread::sleep(Duration::from_millis(50));
+    kill_process(Pid::from_raw(pid).expect("pid"), Signal::TERM).expect("kill");
+    let status = child.0.wait().expect("wait for sb");
+    child.1 = None;
+    assert_eq!(status.signal(), Some(15), "{status:?}\n{output}");
+    assert_eq!(output.stdout_text(), "", "{output}");
+    assert!(
+        output
+            .stderr_text()
+            .contains("the controller may still be stopping containers"),
+        "{output}"
+    );
+}
+
 /// SIGINT and SIGTERM while the controller holds the request's answer:
 /// the request interrupted with the notice ("stopping" for a stop), 130
 /// and 143.
