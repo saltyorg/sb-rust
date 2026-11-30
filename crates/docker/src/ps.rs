@@ -1303,14 +1303,14 @@ mod tests {
         );
         // `--json` keeps the raw values, every control character escaped
         // (C1 and DEL included).
-        let json = crate::json::json(&rows);
+        let json = crate::json::json(&rows, &[]);
         assert!(
             !json.chars().any(|c| c.is_control() && c != '\n'),
             "{json:?}"
         );
         let value: serde_json::Value = serde_json::from_str(&json).expect("json");
-        assert_eq!(value[0]["name"], name.trim_start_matches('/'));
-        assert_eq!(value[0]["traefik_ports"][0], port);
+        assert_eq!(value["containers"][0]["name"], name.trim_start_matches('/'));
+        assert_eq!(value["containers"][0]["traefik_ports"][0], port);
     }
 
     /// In the table each Traefik value is one line, capped at 64
@@ -1332,9 +1332,12 @@ mod tests {
         );
         assert!(!text.contains(&"9".repeat(64)), "{text}");
         let value: serde_json::Value =
-            serde_json::from_str(&crate::json::json(&rows)).expect("json");
-        assert_eq!(value[1]["traefik_ports"][1], long.as_str());
-        assert_eq!(value[1]["traefik_ports"][0], "80\n├ forged\r┤");
+            serde_json::from_str(&crate::json::json(&rows, &[])).expect("json");
+        assert_eq!(value["containers"][1]["traefik_ports"][1], long.as_str());
+        assert_eq!(
+            value["containers"][1]["traefik_ports"][0],
+            "80\n├ forged\r┤"
+        );
     }
 
     /// Colour off writes no escape codes; colour on paints each status in

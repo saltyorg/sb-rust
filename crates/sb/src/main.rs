@@ -1735,7 +1735,7 @@ fn docker_ps(json: bool, shutdown: &Shutdown) -> anyhow::Result<()> {
     }
     if json {
         let mut out = tail::Tracked::stdout(std::io::stdout().lock());
-        out.write_all(sb_docker::json::json(&listing.rows).as_bytes())
+        out.write_all(sb_docker::json::json(&listing.rows, &listing.failures).as_bytes())
             .map_err(exit::output_error)?;
         out.flush().map_err(exit::output_error)?;
     } else {

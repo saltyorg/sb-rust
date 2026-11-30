@@ -58,9 +58,9 @@ fn fixture_id(name: &str) -> String {
         .expect("fixture")
 }
 
+/// How many containers `--json`'s document lists.
 fn json_len(stdout: &[u8]) -> Option<usize> {
-    serde_json::from_slice::<serde_json::Value>(stdout)
-        .ok()?
+    serde_json::from_slice::<serde_json::Value>(stdout).ok()?["containers"]
         .as_array()
         .map(Vec::len)
 }
@@ -197,7 +197,10 @@ fn no_containers() {
     assert!(out.stderr.is_empty(), "{out:?}");
     let json = ps(&engine.host(), &["--json"], &[]);
     assert_eq!(json.status.code(), Some(0), "{json:?}");
-    assert_eq!(String::from_utf8_lossy(&json.stdout), "[]\n");
+    assert_eq!(
+        String::from_utf8_lossy(&json.stdout),
+        "{\"schema\":1,\"containers\":[],\"errors\":[]}\n"
+    );
     assert!(json.stderr.is_empty(), "{json:?}");
 }
 

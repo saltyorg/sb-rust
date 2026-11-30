@@ -160,7 +160,7 @@ fn ps_json_prints_the_documented_shape() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        sb_docker::json::json(&fixture_rows())
+        sb_docker::json::json(&fixture_rows(), &[])
     );
     assert!(out.stderr.is_empty(), "{out:?}");
 }
@@ -206,7 +206,14 @@ fn a_failing_inspect_shows_the_rest_then_the_error() {
     });
     let json: serde_json::Value =
         serde_json::from_slice(&ps(&engine, &["--json"]).stdout).expect("the rest as JSON");
-    assert_eq!(json.as_array().map(Vec::len), Some(5), "{json}");
+    assert_eq!(
+        json["containers"].as_array().map(Vec::len),
+        Some(5),
+        "{json}"
+    );
+    // The failure is in the document too (docker decision 16).
+    assert_eq!(json["errors"][0]["id"], &sonarr[..12], "{json}");
+    assert_eq!(json["errors"].as_array().map(Vec::len), Some(1), "{json}");
     for args in [&[][..], &["--json"]] {
         let out = ps(&engine, args);
         assert_eq!(out.status.code(), Some(1), "{out:?}");

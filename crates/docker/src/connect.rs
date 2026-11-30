@@ -560,8 +560,8 @@ mod tests {
         );
         assert_eq!(names(&shown), names(&full));
         assert_eq!(
-            crate::json::json(&shown.rows),
-            crate::json::json(&full.rows)
+            crate::json::json(&shown.rows, &[]),
+            crate::json::json(&full.rows, &[])
         );
         let theme = sb_cli_core::theme::Theme::resolve(
             &sb_cli_core::theme::Palette::default(),

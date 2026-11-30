@@ -1,9 +1,27 @@
-//! `sb docker ps --json` (docker spec, decision 2): the rows as one line of
-//! compact JSON, keys in a fixed order.
+//! `sb docker ps --json` (docker spec, decisions 2, 15 and 16): one
+//! object on one line of compact JSON, keys in a fixed order: `schema`,
+//! the rows, and the inspects that failed.
 
 use serde::Serialize;
 
+use crate::connect::Failure;
 use crate::ps::Row;
+
+/// The document (cli-core spec, `--json`).
+#[derive(Serialize)]
+struct Document<'a> {
+    schema: u32,
+    containers: Vec<Container<'a>>,
+    errors: Vec<InspectError<'a>>,
+}
+
+/// One failed inspect: the container's short ID and the cause, as the
+/// error block's line names them.
+#[derive(Serialize)]
+struct InspectError<'a> {
+    id: &'a str,
+    error: &'a str,
+}
 
 /// One container, in the documented key order (serde keeps the fields'
 /// order). Fields are only ever added (scripts depend on them).
@@ -31,10 +49,11 @@ struct Binding<'a> {
     protocol: &'a str,
 }
 
-/// The rows as the spec's JSON: one line of compact JSON with every
-/// control character escaped (cli-core's `json::line`).
+/// The rows and the failed inspects as the spec's JSON: one line of
+/// compact JSON with every control character escaped (cli-core's
+/// `json::line`).
 #[must_use]
-pub fn json(rows: &[Row]) -> String {
+pub fn json(rows: &[Row], failures: &[Failure]) -> String {
     let containers: Vec<Container<'_>> = rows
         .iter()
         .map(|row| Container {
@@ -59,7 +78,18 @@ pub fn json(rows: &[Row]) -> String {
                 .collect(),
         })
         .collect();
-    sb_cli_core::json::line(&containers)
+    let errors = failures
+        .iter()
+        .map(|failure| InspectError {
+            id: &failure.short_id,
+            error: &failure.cause,
+        })
+        .collect();
+    sb_cli_core::json::line(&Document {
+        schema: 1,
+        containers,
+        errors,
+    })
 }
 
 #[cfg(test)]
@@ -72,10 +102,10 @@ mod tests {
     /// numeric ports and the address as Docker gives it.
     #[test]
     fn rows_print_the_documented_shape() {
-        let text = json(&fixture_rows());
-        assert!(text.ends_with("]\n") && !text.contains('\x1b'), "{text}");
+        let text = json(&fixture_rows(), &[]);
+        assert!(text.ends_with("]}\n") && !text.contains('\x1b'), "{text}");
         let expected = concat!(
-            r#"[{"name":"0123456789ab","id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
+            r#"{"schema":1,"containers":[{"name":"0123456789ab","id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
             r#""state":"created","health":null,"exit_code":128,"oom_killed":false,"#,
             r#""status":"created (failed to start)","role":"problem","traefik_ports":[],"bindings":[]},"#,
             r#"{"name":"authelia","id":"c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4","#,
@@ -96,15 +126,49 @@ mod tests {
             r#""bindings":[{"host_ip":"0.0.0.0","host_port":7878,"container_port":7878,"protocol":"tcp"}]},"#,
             r#"{"name":"sonarr","id":"b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3","#,
             r#""state":"exited","health":null,"exit_code":1,"oom_killed":false,"#,
-            r#""status":"exited (code 1)","role":"problem","traefik_ports":["8989"],"bindings":[]}]"#,
+            r#""status":"exited (code 1)","role":"problem","traefik_ports":["8989"],"bindings":[]}],"errors":[]}"#,
             "\n"
         );
         assert_eq!(text, expected);
     }
 
     #[test]
-    fn no_containers_print_an_empty_array() {
-        assert_eq!(json(&[]), "[]\n");
+    fn no_containers_print_an_empty_list() {
+        assert_eq!(
+            json(&[], &[]),
+            "{\"schema\":1,\"containers\":[],\"errors\":[]}\n"
+        );
+    }
+
+    /// Failed inspects are in the document (decision 16), after the rest:
+    /// each container's short ID and the cause, controls escaped.
+    #[test]
+    fn failed_inspects_are_listed_under_errors() {
+        let mut rows = fixture_rows();
+        rows.truncate(1);
+        let failures = [
+            Failure {
+                short_id: "c3d4e5f6a1b2".into(),
+                cause: "Docker responded with status code 500: boom\u{1b}[2J".into(),
+            },
+            Failure {
+                short_id: "d4e5f6a1b2c3".into(),
+                cause: "timed out".into(),
+            },
+        ];
+        let text = json(&rows, &failures);
+        assert!(
+            text.starts_with(r#"{"schema":1,"containers":[{"name":"0123456789ab","#),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(concat!(
+                r#"],"errors":[{"id":"c3d4e5f6a1b2","error":"Docker responded with status code 500: boom\u001b[2J"},"#,
+                r#"{"id":"d4e5f6a1b2c3","error":"timed out"}]}"#,
+                "\n"
+            )),
+            "{text}"
+        );
     }
 
     /// A port that isn't a number (never seen from Docker) is `null`.
@@ -113,8 +177,8 @@ mod tests {
         let mut rows = fixture_rows();
         rows.truncate(2);
         rows[1].bindings[0].host_port = "web".into();
-        assert!(json(&rows).contains(r#""host_port":null,"container_port":9091"#));
+        assert!(json(&rows, &[]).contains(r#""host_port":null,"container_port":9091"#));
         rows[1].bindings[0].container_port = "web".into();
-        assert!(json(&rows).contains(r#""host_port":null,"container_port":null"#));
+        assert!(json(&rows, &[]).contains(r#""host_port":null,"container_port":null"#));
     }
 }
