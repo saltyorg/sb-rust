@@ -650,7 +650,8 @@ pub async fn report_json_from(
 /// The document: schema 1 and each section in display order with its
 /// state (`shown` with a `value` or `instances`, `empty`, or `error`).
 /// The document's and each section's keys in this order; a value's keys
-/// in `serde_json`'s order, sorted. Fields are only ever added.
+/// in the order the section writes them (`serde_json`'s `preserve_order`,
+/// ADR-034). Fields are only ever added.
 fn document(results: &[(Section, Out)], share: Option<&redact::Share>) -> String {
     #[derive(serde::Serialize)]
     struct Document {
@@ -1888,8 +1889,8 @@ mod tests {
         let expected: [&[&str]; 4] = [
             &["section", "state", "value"],
             &["section", "state"],
-            &["error", "section", "state"],
-            &["instances", "section", "state"],
+            &["section", "state", "error"],
+            &["section", "state", "instances"],
         ];
         for (section, expected) in sections.iter().zip(expected) {
             assert_eq!(keys(section), expected, "{section}");

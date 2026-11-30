@@ -157,7 +157,7 @@ mod tests {
         // `--json` (motd spec): the same answer, typed.
         assert_eq!(
             crate::providers::tests::instances(&out),
-            r#"[{"name":"Jellyfin","value":{"active":7,"direct_play":2,"direct_stream":1,"remux":1,"transcode":3}}]"#
+            r#"[{"name":"Jellyfin","value":{"active":7,"direct_play":2,"remux":1,"direct_stream":1,"transcode":3}}]"#
         );
         assert_eq!(
             text,

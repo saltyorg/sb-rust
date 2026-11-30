@@ -353,7 +353,7 @@ mod tests {
         // `--json` (motd spec): the same answer, typed.
         assert_eq!(
             crate::providers::tests::instances(&out),
-            r#"[{"name":"rTorrent","value":{"down":"2.0 MB/s","downloading":1,"errored":1,"seeding":2,"stopped":1,"up":"1.5 KB/s"}}]"#
+            r#"[{"name":"rTorrent","value":{"down":"2.0 MB/s","up":"1.5 KB/s","downloading":1,"seeding":2,"stopped":1,"errored":1}}]"#
         );
         assert_eq!(
             text,

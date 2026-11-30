@@ -1369,7 +1369,8 @@ mod tests {
 
     /// Schema 1's keys, frozen: a field may be added (append it here), never
     /// renamed or removed, as scripts read them (spec, `--json`).
-    /// `serde_json`'s map sorts its keys; the exact-string test has the order.
+    /// `serde_json`'s map keeps the document's order (`preserve_order`,
+    /// ADR-034): the keys and their order.
     #[test]
     fn the_document_keeps_schema_1s_keys() {
         let results = Results {
@@ -1391,15 +1392,15 @@ mod tests {
         let keys = |value: &serde_json::Value| -> Vec<String> {
             value.as_object().expect("object").keys().cloned().collect()
         };
-        assert_eq!(keys(&value), ["checks", "files", "schema"]);
+        assert_eq!(keys(&value), ["schema", "files", "checks"]);
         assert_eq!(value["schema"], 1);
         assert_eq!(
             keys(&value["files"][0]),
-            ["file", "issues", "notices", "outcome"]
+            ["file", "outcome", "issues", "notices"]
         );
         assert_eq!(
             keys(&value["files"][0]["issues"][0]),
-            ["column", "file", "line", "message", "path", "severity"]
+            ["file", "line", "column", "path", "severity", "message"]
         );
         assert_eq!(keys(&value["checks"][0]), ["check", "outcome"]);
     }

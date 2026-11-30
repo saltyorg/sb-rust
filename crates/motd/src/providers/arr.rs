@@ -322,11 +322,15 @@ const MAX_STATUSES: usize = 20;
 /// The `--json` value (motd spec, `--json`): `{app, items, statuses}`,
 /// each status the app's text made safe as the line's, with its count.
 fn value(queue: &Queue, arr: Arr, shared: &Shared) -> serde_json::Value {
-    let statuses: serde_json::Map<String, serde_json::Value> = queue
+    let mut statuses: serde_json::Map<String, serde_json::Value> = queue
         .statuses
         .iter()
         .map(|(status, n)| (shared.remote(&first_line(status.as_bytes())), (*n).into()))
         .collect();
+    // The app's own texts as keys, sorted as shown (motd spec, `--json`):
+    // made safe, they may sort otherwise than the queue's map did
+    // (<https://docs.rs/serde_json/1.0.154/serde_json/struct.Map.html#method.sort_keys>).
+    statuses.sort_keys();
     serde_json::json!({ "app": arr.key, "items": queue.records, "statuses": statuses })
 }
 
@@ -399,6 +403,19 @@ mod tests {
     use super::*;
     use crate::providers::tests::{instance, painted, refused, section, shared};
 
+    /// The statuses are the app's own texts as keys, sorted as shown: a
+    /// secret hidden in one may move it (motd spec, `--json`).
+    #[test]
+    fn the_statuses_are_sorted_as_shown() {
+        let queue = Queue {
+            records: 3,
+            statuses: BTreeMap::from([("Asecret-status".to_owned(), 1), ("B".to_owned(), 2)]),
+        };
+        let value = value(&queue, ARRS[0], &shared(&["Asecret-status"]));
+        let keys: Vec<&String> = value["statuses"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["B", "[REDACTED]"]);
+    }
+
     fn with_key(name: &str, url: &str, key: &str) -> Instance {
         Instance {
             apikey: Some(key.to_string()),
@@ -463,7 +480,7 @@ mod tests {
         // `--json` (motd spec): the same answer, typed.
         assert_eq!(
             crate::providers::tests::instances(&out),
-            r#"[{"error":"Error: api.Get(v1/queue): invalid status code, 401 >= 300, Unauthorized","name":"Books"},{"name":"Lidarr","value":{"app":"lidarr","items":1,"statuses":{"queued":1}}},{"name":"Radarr","value":{"app":"radarr","items":0,"statuses":{}}},{"name":"Sonarr","value":{"app":"sonarr","items":150,"statuses":{"Warning":1,"completed":49,"downloading":100}}}]"#
+            r#"[{"name":"Books","error":"Error: api.Get(v1/queue): invalid status code, 401 >= 300, Unauthorized"},{"name":"Lidarr","value":{"app":"lidarr","items":1,"statuses":{"queued":1}}},{"name":"Radarr","value":{"app":"radarr","items":0,"statuses":{}}},{"name":"Sonarr","value":{"app":"sonarr","items":150,"statuses":{"Warning":1,"completed":49,"downloading":100}}}]"#
         );
         assert_eq!(
             text,

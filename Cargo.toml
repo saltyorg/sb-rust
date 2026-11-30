@@ -50,7 +50,14 @@ console_static_text = { version = "0.9.0", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "time"] }
 clap_lex = "1.1.1"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# `preserve_order`: an object keeps its keys in the order sb writes them
+# (an IndexMap in place of a BTreeMap), so motd's `--json` values follow
+# the motd spec's order (decision 28, amended 2026-11-30; ADR-034). A
+# feature unifies across every crate in a build, so it is set here, for
+# all of them alike:
+# <https://docs.rs/serde_json/1.0.154/serde_json/struct.Map.html>,
+# <https://doc.rust-lang.org/cargo/reference/features.html#feature-unification>.
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
 # Pinned exactly: 0.21.1 sends unversioned request paths, which sb relies
 # on (docker spec, "API version"; docs/platform-notes/docker-engine-api.md).
 # An upgrade re-checks that before the pin moves.

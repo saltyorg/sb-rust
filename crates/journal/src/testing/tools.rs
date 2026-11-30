@@ -81,8 +81,10 @@ pub fn printable(bytes: &[u8]) -> bool {
 /// (`output_json`, src/shared/logs-show.c): the address fields first, then
 /// every field; a value that isn't printable UTF-8 is an array of byte
 /// values; a field carried more than once is an array of its values.
-/// `serde_json`'s map is ordered by key
-/// (<https://docs.rs/serde_json/1.0.154/serde_json/map/struct.Map.html>),
+/// `serde_json`'s maps compare equal whatever their keys' order (sb's keep
+/// insertion order, `preserve_order`, ADR-034; an `IndexMap`'s equality
+/// ignores it,
+/// <https://docs.rs/serde_json/1.0.154/serde_json/map/struct.Map.html>),
 /// so field order doesn't count when two forms are compared.
 #[must_use]
 pub fn json(record: &Record, release: &Release) -> Value {

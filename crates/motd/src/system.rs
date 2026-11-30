@@ -1399,11 +1399,24 @@ UBUNTU_CODENAME=noble\n";
             value(cpu_out(Some(&text("cpuinfo-two-sockets")), &plain)),
             json!({"model": "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", "sockets": 2, "cores": 4, "threads": 8})
         );
+        // Printed with the keys in the spec's order, not sorted (decision
+        // 28, amended 2026-11-30).
+        assert_eq!(
+            value(memory_out(Some(&fixture::<Meminfo>("meminfo")), &plain)).to_string(),
+            concat!(
+                r#"{"used_bytes":5957156864,"free_bytes":1264197632,"cached_bytes":6979321856,"#,
+                r#""available_bytes":10737418240,"total_bytes":16694575104}"#
+            )
+        );
+        assert_eq!(
+            value(cpu_out(Some(&text("cpuinfo-two-sockets")), &plain)).to_string(),
+            r#"{"model":"Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz","sockets":2,"cores":4,"threads":8}"#
+        );
         let load = LoadAverage::from_read(&b"0.07 1.50 12.34 2/1234 5678\n"[..]).unwrap();
         // The line's numbers, not an `f32` widened (`0.07000000029802322`).
         assert_eq!(
             value(load_averages_out(Some(&load), &plain)).to_string(),
-            r#"{"fifteen":12.34,"five":1.5,"one":0.07}"#
+            r#"{"one":0.07,"five":1.5,"fifteen":12.34}"#
         );
         let busy = LoadAverage::from_read(
             &b"57.65 0.01 100.99 2/1234 5678
@@ -1412,7 +1425,7 @@ UBUNTU_CODENAME=noble\n";
         .unwrap();
         assert_eq!(
             value(load_averages_out(Some(&busy), &plain)).to_string(),
-            r#"{"fifteen":100.99,"five":0.01,"one":57.65}"#
+            r#"{"one":57.65,"five":0.01,"fifteen":100.99}"#
         );
         assert_eq!(
             value(processes_out(Some(412), &plain)),

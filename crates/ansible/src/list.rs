@@ -1129,16 +1129,16 @@ mod tests {
         listing.failures.push("x".into());
         let value: serde_json::Value =
             serde_json::from_str(&render_json(&listing, Some("plex"))).expect("JSON");
-        // serde_json's map sorts its keys: the order is the exact-string
-        // tests'; this is the set.
+        // serde_json's map keeps the document's order (`preserve_order`,
+        // ADR-034): the keys and their order.
         let keys = |value: &serde_json::Value| -> Vec<String> {
             value.as_object().expect("object").keys().cloned().collect()
         };
-        assert_eq!(keys(&value), ["errors", "query", "repositories", "schema"]);
+        assert_eq!(keys(&value), ["schema", "query", "repositories", "errors"]);
         assert_eq!(value["schema"], 1);
         assert_eq!(
             keys(&value["repositories"][0]),
-            ["cache", "prefix", "repository", "tags"]
+            ["repository", "prefix", "cache", "tags"]
         );
     }
 }

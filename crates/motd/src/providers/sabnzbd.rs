@@ -207,7 +207,7 @@ mod tests {
         // `--json` (motd spec): the same answer, typed.
         assert_eq!(
             crate::providers::tests::instances(&out),
-            r#"[{"name":"SABnzbd","value":{"items":2,"left":"1.0 GB","paused":false,"size":"3.0 GB","speed":"1.2 M/s"}}]"#
+            r#"[{"name":"SABnzbd","value":{"items":2,"left":"1.0 GB","size":"3.0 GB","speed":"1.2 M/s","paused":false}}]"#
         );
         assert_eq!(
             text,

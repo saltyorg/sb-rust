@@ -625,16 +625,21 @@ fn go_value(value: &serde_json::Value) -> String {
     }
 }
 
-/// Go's `json.Marshal`: `serde_json`'s compact form (its map is sorted by
-/// key, as Go's is) with Go's floats through `serde_json`'s `Formatter`
+/// Go's `json.Marshal`: `serde_json`'s compact form, every object's keys
+/// sorted as Go sorts a map's (`Value::sort_all_objects`: sb's
+/// `serde_json` keeps insertion order, ADR-034;
+/// <https://docs.rs/serde_json/1.0.154/serde_json/enum.Value.html#method.sort_all_objects>),
+/// with Go's floats through `serde_json`'s `Formatter`
 /// hook (<https://docs.rs/serde_json/1.0.154/serde_json/ser/trait.Formatter.html>),
 /// and Go's HTML-safe escapes of `<`, `>` and `&` and its escapes of
 /// `U+2028` and `U+2029`, which appear only inside strings.
 fn go_json(value: &serde_json::Value) -> String {
     use serde::Serialize as _;
+    let mut sorted = value.clone();
+    sorted.sort_all_objects();
     let mut out = Vec::new();
     let mut serializer = serde_json::Serializer::with_formatter(&mut out, GoFloats);
-    if value.serialize(&mut serializer).is_err() {
+    if sorted.serialize(&mut serializer).is_err() {
         return String::new();
     }
     String::from_utf8(out)

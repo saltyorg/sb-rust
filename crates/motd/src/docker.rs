@@ -752,7 +752,16 @@ fn routers(status: u16, body: &[u8], paint: &Paint) -> Out {
 /// A router's `error` as sb-go's `extractTraefikRouterError` reads it: a
 /// string, the first non-empty string of a list, an object's `message`
 /// or the object itself as JSON, or else the JSON text without quotes.
+/// The JSON is Go's `json.Marshal`'s: each object's keys sorted, as Go
+/// sorts a map's (`Value::sort_all_objects`: sb's `serde_json` keeps the
+/// answer's order, ADR-034;
+/// <https://docs.rs/serde_json/1.0.154/serde_json/enum.Value.html#method.sort_all_objects>).
 fn router_error(raw: &Value) -> String {
+    let go_json = || {
+        let mut sorted = raw.clone();
+        sorted.sort_all_objects();
+        sorted.to_string()
+    };
     match raw {
         Value::Null => String::new(),
         Value::String(text) => text.trim().to_string(),
@@ -765,9 +774,9 @@ fn router_error(raw: &Value) -> String {
             .to_string(),
         Value::Object(fields) => match fields.get("message") {
             Some(Value::String(message)) => message.trim().to_string(),
-            _ => raw.to_string(),
+            _ => go_json(),
         },
-        other => other.to_string().trim_matches('"').to_string(),
+        _ => go_json().trim_matches('"').to_string(),
     }
 }
 
@@ -1373,6 +1382,11 @@ mod tests {
             (json!(42), "42"),
             (json!(true), "true"),
             (json!([1, "x"]), r#"[1,"x"]"#),
+            // Go's `json.Marshal` sorts a map's keys, nested ones too.
+            (
+                json!([{ "b": 1, "a": { "d": 2, "c": 3 } }]),
+                r#"[{"a":{"c":3,"d":2},"b":1}]"#,
+            ),
         ];
         for (raw, shown) in cases {
             assert_eq!(router_error(&raw), shown, "{raw}");
