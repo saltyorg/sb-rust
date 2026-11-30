@@ -20,7 +20,8 @@
 #                                  architecture, binary size, the
 #                                  aarch64 build under QEMU
 #
-# base: the commit the work started from (default HEAD = uncommitted work).
+# base: the commit the work started from (default HEAD = uncommitted work),
+# an ancestor of HEAD: any other is refused (exit 2).
 # SB_GATE_MUTATION=off leaves the mutation passes out, saying so: CI's
 # task job sets it, the passes being the local gate's (CONSTRAINTS.md,
 # Mutation). Only in GitHub Actions (GITHUB_ACTIONS=true): elsewhere a run
@@ -132,6 +133,14 @@ off)
 esac
 if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
   echo "check: base $base is not a commit" >&2
+  exit 2
+fi
+# The base is the commit the work started from, an ancestor of HEAD (or
+# HEAD): only then do `git diff <base>` (the mutation diff, the changed
+# files) and the merge base (the floor guard, diff-cover) judge the same
+# change.
+if ! git merge-base --is-ancestor "$base" HEAD; then
+  echo "check: base $base is not an ancestor of HEAD: give the commit the work started from" >&2
   exit 2
 fi
 

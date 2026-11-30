@@ -1811,6 +1811,8 @@ const runName = (args) => {
 // - files: added to the committed tree (path -> content, null deletes);
 // - work: changed in the work tree afterwards, uncommitted;
 // - commits: messages committed (empty) after the base commit;
+// - side: messages committed (empty) on a branch `side` off the base
+//   commit, before `commits`, so `side` is no ancestor of HEAD;
 // - base: check.sh's base argument (default HEAD);
 // - versions: a stub's version (null: no stub at all);
 // - arch, env, config: uname -m, extra environment, git configuration.
@@ -1825,7 +1827,7 @@ const runName = (args) => {
 // and STOP_WC name pgrep and wc), and stops
 // check.sh by its pid with SIGTERM, as an agent stops a gate (a stub can't
 // do it from inside the test steps' PID namespace).
-const checkRun = (stage, { files = {}, work = {}, commits = [], base = 'HEAD', versions = {}, arch = 'x86_64',
+const checkRun = (stage, { files = {}, work = {}, commits = [], side = [], base = 'HEAD', versions = {}, arch = 'x86_64',
   moves = [], logDir = null, stopWhen = null,
   env: extra = {}, config = {} } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'check-sh-'));
@@ -1877,6 +1879,11 @@ const checkRun = (stage, { files = {}, work = {}, commits = [], base = 'HEAD', v
     const commit = (message) => git('-c', 'user.name=test', '-c', 'user.email=test', 'commit', '-q', '--allow-empty', '-m', message);
     git('add', '-A');
     commit('chore: base\n\nReview: none, a test fixture');
+    if (side.length) {
+      git('checkout', '-q', '-b', 'side');
+      for (const message of side) commit(message);
+      git('checkout', '-q', '-');
+    }
     for (const message of commits) commit(message);
     for (const [key, value] of Object.entries(config)) git('config', key, value);
     write(repo, work);
@@ -2038,6 +2045,20 @@ test('check.sh full: the commit messages after the base are checked, and a base 
   passes(atHead, 'full');
   assert.match(atHead.output, /skipped: .*HEAD/);
   refuses(checkRun('fast', { base: 'no-such-ref' }), 2, /no-such-ref/);
+});
+
+// The base is the commit the work started from: git diff <base> (the
+// mutation diff, the changed files) and the merge base (the floor guard,
+// diff-cover) judge the same change only when it is an ancestor of HEAD.
+test('check.sh: a base that is no ancestor of HEAD is refused, naming it; an ancestor runs', () => {
+  const aside = 'chore: aside\n\nReview: none, a test fixture';
+  const one = 'chore: one\n\nReview: none, a test fixture';
+  const r = checkRun('fast', { side: [aside], commits: [one], base: 'side' });
+  refuses(r, 2, /check: base side is not an ancestor of HEAD/);
+  // Refused before the tools' check and any stage: only uname has run.
+  assert.deepEqual(r.calls.map((c) => c.tool), ['uname'], r.output);
+  assert.doesNotMatch(r.output, /== /, r.output);
+  passes(checkRun('fast', { side: [aside], commits: [one], base: 'HEAD~1' }), 'fast');
 });
 
 // CARGO_TARGET_DIR is set to the repository's target/: cargo reads it before
