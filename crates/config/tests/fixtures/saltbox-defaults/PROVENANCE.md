@@ -1,7 +1,7 @@
 # Saltbox defaults (pinned)
 
 Copied unchanged from the public Saltbox repository's `defaults/`
-directory, for sb-config's tests of the providers schema draft and of
+directory, for sb-config's tests of the providers schema and of
 the default copies (config spec, decisions 10 and 11).
 
 - Repository: https://github.com/saltyorg/Saltbox

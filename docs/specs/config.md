@@ -74,7 +74,7 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   | adv_settings.yml | schema/adv_settings.schema.yml | Saltbox's default copied in, else error |
   | backup_config.yml | schema/backup_config.schema.yml | Saltbox's default copied in, else error |
   | hetzner_vlan.yml | schema/hetzner_vlan.schema.yml | Saltbox's default copied in, else error |
-  | providers.yml | schema/providers.schema.yml, duplicate keys only while Saltbox has none | Saltbox's default copied in, else error |
+  | providers.yml | schema/providers.schema.yml, duplicate keys only where the Saltbox checkout has none | Saltbox's default copied in, else error |
   | settings.yml | schema/settings.schema.yml | Saltbox's default copied in, else error |
   | motd.yml | schema/motd.schema.yml | skipped, logged |
   | inventories/host_vars/localhost.yml | none: duplicate keys only | skipped, logged |
@@ -91,9 +91,11 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   roles/traefik/defaults/main.yml, `traefik_dns_provider_<provider>`,
   for the provider adv_settings.yml's `traefik.provider` names). It is
   checked against `schema/providers.schema.yml`, which Saltbox owns
-  (assumption 2) and doesn't ship yet: sb's draft is pinned as a test
-  fixture (`tests/fixtures/saltbox-schemas/`) until Saltbox's copy
-  lands. **While Saltbox has no such schema**, the file gets the check
+  (assumption 2) and ships from its `develop` branch since 5cd8b0a84
+  (2026-12-01), pinned as a test fixture
+  (`tests/fixtures/saltbox-schemas/`). **Where the host's Saltbox
+  checkout has no such schema** (master, and develop before
+  5cd8b0a84), the file gets the check
   localhost.yml gets (the pre-pass, the parse, duplicate keys) and an
   info notice under its step, `schema/providers.schema.yml not found;
   checked for duplicate keys only`, with no issue, so validate-config
@@ -163,19 +165,20 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   - a known limit: sb killed between the temporary file's creation and
     its removal leaves `.<file>.<pid>.<hex>.sb-tmp` (the default's
     bytes, 0600) in the root, as motd.yml's migration can.
-- **The draft schema** (tests/fixtures/saltbox-schemas/providers.schema.yml)
-  is strict where Saltbox's use is clear: the sections and keys Traefik
-  reads (roles/traefik/defaults/main.yml), so an unknown section or key
-  is an issue; `cloudns.email` an email, `powerdns.api_url` a URL,
+- **Saltbox's schema** (pinned at
+  tests/fixtures/saltbox-schemas/providers.schema.yml) is strict
+  where Saltbox's use is clear: the sections and keys Traefik reads
+  (roles/traefik/defaults/main.yml), so an unknown section or key is
+  an issue; `cloudns.email` an email, `powerdns.api_url` a URL,
   `namedotcom.server` a hostname, `netcup.customer_number` a whole
   number. It is permissive where it isn't: every section and key is
   optional (adv_settings.yml's `traefik.provider` picks the one used,
-  and the format can't tie them), values are untyped strings, and
-  `duck`, Duck DNS's section before Saltbox renamed it `duckdns` (2022,
-  with no migration), takes any keys, so a long-lived host's leftover
-  isn't an issue. A section a user adds for a provider Saltbox doesn't
-  list is an issue once the schema is in Saltbox (the format has no way
-  to allow extra top-level keys).
+  and the format can't tie them), and values are untyped strings. A
+  leftover `duck` section, Duck DNS's name before Saltbox renamed it
+  `duckdns` in 2022, is an unknown field like any other, and sb
+  migrates nothing (the maintainer, 2026-12-01). A section a user adds
+  for a provider Saltbox doesn't list is an issue (the format has no
+  way to allow extra top-level keys).
 - **Steps** (term-ui's runner, titled "sb validate-config"): one parent
   step, "Validating Saltbox configuration" → "Saltbox configuration
   validated" (a failed file makes it read term-ui's "sub-step failed"),
@@ -469,7 +472,7 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   - **A file:** `file` (as the table names it), `outcome`, `issues`,
     and `notices` when it has any (*added 2026-11-20*): the info
     notices its step showed, each a string (a default copied in, a
-    schema Saltbox doesn't ship yet).
+    schema the host's Saltbox doesn't have).
     - `outcome` is `validated` (no issue, its checks passed), `skipped`
       (an optional file not there; `reason`, the notice's text) or
       `failed` (an issue, a failed check, or a file or schema that
@@ -604,8 +607,8 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   hold the step for an hour).
 - `--json` (decision 9): sb-go has no machine-readable validate-config.
 - providers.yml is checked (decision 10): against
-  `schema/providers.schema.yml`, or for duplicate keys alone while
-  Saltbox has no such schema (sb-go doesn't check the file).
+  `schema/providers.schema.yml`, or for duplicate keys alone where the
+  Saltbox checkout has no such schema (sb-go doesn't check the file).
 - A missing config file Saltbox ships a default for (accounts.yml,
   adv_settings.yml, backup_config.yml, hetzner_vlan.yml, providers.yml,
   settings.yml) is copied in from Saltbox's default, 0600, the
@@ -818,7 +821,10 @@ docs/specs/config.md      this spec
     Saltbox's default instead of failing. Decided here from the recorded
     rules: a missing providers schema is a notice, not an issue (the
     general rule would fail every host until Saltbox ships it); the
-    copy takes no run lock (Behaviour, the copy's rules).
+    copy takes no run lock (Behaviour, the copy's rules). *Amended
+    2026-12-01 (the maintainer): Saltbox ships the schema from its
+    develop branch since 5cd8b0a84, without sb's `duck` section; a
+    leftover `duck` is an unknown field, and sb migrates nothing.*
 11. **Every default copied** (the maintainer, 2026-11-20, after decision
     10): the copy covers every file Saltbox ships a
     `defaults/<file>.default` for, all six required files. "The copy is

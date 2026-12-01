@@ -58,8 +58,8 @@ impl File {
 /// The files, in sb-go's order, with `providers.yml` after
 /// `hetzner_vlan.yml` (config spec, decision 10: sb-go doesn't check it).
 /// The six Saltbox ships a default for get it when missing (decision
-/// 11); `providers.yml`'s schema, sb's draft, isn't in Saltbox yet, so
-/// it may be missing.
+/// 11); `providers.yml`'s schema is missing from a Saltbox checkout
+/// without it (master, and develop before 5cd8b0a84).
 pub const FILES: [File; 8] = [
     File::saltbox(
         "accounts.yml",
@@ -175,8 +175,8 @@ pub struct Checked {
     /// The parsed tree, for a schema-backed file that parsed: a caller
     /// that needs the values reads the file once.
     pub tree: Option<Tree>,
-    /// The info notices its check gives (a schema Saltbox doesn't ship
-    /// yet).
+    /// The info notices its check gives (a schema the host's Saltbox
+    /// doesn't have).
     pub notices: Vec<String>,
 }
 
@@ -332,7 +332,7 @@ pub struct FileResult {
     pub issues: Vec<Issue>,
     pub warnings: Vec<String>,
     /// The info notices its step showed (a default copied in, a schema
-    /// Saltbox doesn't ship yet).
+    /// the host's Saltbox doesn't have).
     pub notices: Vec<String>,
 }
 
@@ -590,7 +590,7 @@ fn check_file_parsed(
             // Flattened: a read error's text already carries its causes.
             match schema::load(&path, &shown) {
                 Ok(rules) => Some(rules),
-                // Saltbox doesn't ship it yet (providers.yml): duplicate
+                // A Saltbox checkout without it (providers.yml): duplicate
                 // keys only, with a notice (config spec, decision 10).
                 Err(SchemaError::Missing { .. }) if file.schema_optional => {
                     notices.push(schema_missing(schema));

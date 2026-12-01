@@ -1,4 +1,4 @@
-# A synthetic valid providers.yml for sb's draft schema (no real values).
+# A synthetic valid providers.yml for Saltbox's providers schema (no real values).
 cloudns:
   client_id:
   email:

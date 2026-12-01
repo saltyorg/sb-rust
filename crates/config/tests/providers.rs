@@ -1,5 +1,5 @@
 //! providers.yml's check and the default copies (config spec, decisions
-//! 10 and 11; success criteria 13 and 14): sb's draft schema
+//! 10 and 11; success criteria 13 and 14): Saltbox's schema
 //! (`fixtures/saltbox-schemas/providers.schema.yml`), the notice while
 //! Saltbox has no schema, the copies of a missing file from Saltbox's
 //! defaults (never over an existing one), and the credentials kept out of
@@ -160,7 +160,7 @@ fn providers_is_checked_after_hetzner_vlan() {
 }
 
 /// The valid set's providers.yml, and Saltbox's default as it ships,
-/// pass the draft schema.
+/// pass Saltbox's schema.
 #[tokio::test]
 async fn a_valid_providers_yml_passes() {
     let root = saltbox_root();
@@ -178,18 +178,20 @@ async fn a_valid_providers_yml_passes() {
     assert_eq!(issues_of(&default), Vec::<String>::new());
 }
 
-/// A `duck:` section, Duck DNS's name before Saltbox renamed it to
-/// `duckdns` (2022, with no migration), is accepted with any keys, so a
-/// long-lived host doesn't fail on a section Saltbox no longer reads.
+/// A leftover `duck:` section, Duck DNS's name before Saltbox renamed it
+/// to `duckdns` in 2022, is an unknown field like any other: Saltbox's
+/// schema has no `duck`, and sb migrates nothing (the maintainer,
+/// 2026-12-01). It pins the fixture's content: a future pin that brings
+/// `duck` back fails here.
 #[test]
-fn a_legacy_duck_section_passes() {
+fn a_leftover_duck_section_is_an_unknown_field() {
     assert_eq!(
-        issues_of("duck:\n  token: x\n  anything: y\nduckdns:\n  token: z\n"),
-        Vec::<String>::new()
+        issues_of("duck:\n  token: x\nduckdns:\n  token: z\n"),
+        vec!["providers.yml:1:1: duck: unknown field".to_string()]
     );
 }
 
-/// Each kind of violation the draft schema catches is an issue at its
+/// Each kind of violation Saltbox's schema catches is an issue at its
 /// key, worded as validate-config words it, sorted by position.
 #[test]
 fn each_kind_of_violation_is_an_issue() {

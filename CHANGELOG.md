@@ -37,9 +37,12 @@ you could trip over.
   the names. sb-go's `sb fact` took no arguments.
 - **`sb edit` validates the file you edited** and offers to edit it again.
 - **validate-config checks providers.yml** (the DNS providers' credentials)
-  after hetzner_vlan.yml, against `schema/providers.schema.yml` once
-  Saltbox ships it, and for duplicate keys until then. Its keys,
-  tokens and passwords never show. `sb update` and `sb edit providers`
+  after hetzner_vlan.yml, against `schema/providers.schema.yml` where
+  the Saltbox checkout has it, and for duplicate keys otherwise. A
+  leftover `duck:` section (Duck DNS's name until Saltbox renamed it in
+  2022) is reported as an unknown field: remove it (Saltbox reads
+  `duckdns`; move its token there if that section is missing). Its keys, tokens and passwords
+  never show. `sb update` and `sb edit providers`
   check it the same way.
 - **A missing config file is created from Saltbox's default:**
   accounts.yml, settings.yml, adv_settings.yml, backup_config.yml,

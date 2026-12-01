@@ -82,8 +82,12 @@ completion files call a command sb doesn't have.
 
   Each issue now comes with its line and column.
 - **validate-config also checks providers.yml,** against
-  `schema/providers.schema.yml` once Saltbox ships it (an unknown
-  provider or key is then an issue), and for duplicate keys until then.
+  `schema/providers.schema.yml` where the Saltbox checkout has it (an
+  unknown provider or key is then an issue), and for duplicate keys
+  otherwise. `sb update` and `sb edit providers` check it too. A
+  leftover `duck:` section (Duck DNS's name until Saltbox renamed it in
+  2022) is an unknown field: remove it (Saltbox reads `duckdns`; move
+  its token there if that section is missing).
 - **A missing config file is created from Saltbox's default** instead
   of failing: accounts.yml, settings.yml, adv_settings.yml,
   backup_config.yml, hetzner_vlan.yml and providers.yml. An existing
