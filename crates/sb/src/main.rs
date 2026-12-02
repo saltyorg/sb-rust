@@ -919,11 +919,6 @@ pub(crate) fn stderr() -> tail::Tracked<anstream::Stderr> {
     tail::stderr()
 }
 
-/// sb's stdout, as [`stderr`].
-pub(crate) fn stdout() -> tail::Tracked<anstream::Stdout> {
-    tail::stdout()
-}
-
 /// The run, from startup to how it ends ([`main`]).
 fn start() -> RunEnd {
     // A completion request first, before anything is printed or read
@@ -1323,9 +1318,7 @@ fn parse_failed(err: clap::Error) -> ! {
         // print it as an error, on stderr with exit 2
         // (https://docs.rs/clap/4.6.7/clap/error/enum.ErrorKind.html#variant.DisplayHelpOnMissingArgumentOrSubcommand).
         clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-            // Write errors are ignored, as clap ignores them for `--help`.
-            let mut out = stdout();
-            let _ = write!(out, "{}", err.render().ansi()).and_then(|()| out.flush());
+            print_rendered(&err);
             tail::finish(&mut anstream::stderr(), false);
             std::process::exit(0)
         }
@@ -1335,13 +1328,29 @@ fn parse_failed(err: clap::Error) -> ! {
         // `error/mod.rs`), and its colour choice is the same, anstream's
         // global one, as sb sets no `Command::color`.
         clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => {
-            let mut out = stdout();
-            let _ = write!(out, "{}", err.render().ansi()).and_then(|()| out.flush());
+            print_rendered(&err);
             tail::finish(&mut anstream::stderr(), false);
             std::process::exit(err.exit_code())
         }
         _ => parse_error(err),
     }
+}
+
+/// clap's help or version text on stdout in one write, in the colour
+/// sb's stdout would give it: rendered into a buffer with that stream's
+/// choice (anstream's `AutoStream::choice`, the one `anstream::stdout()`
+/// makes, <https://docs.rs/anstream/1.0.0/anstream/struct.AutoStream.html#method.choice>),
+/// then written whole, where anstream's stripping and stdout's line
+/// buffering wrote it a piece at a time (51 writes for `sb --help`).
+/// Write errors are ignored, as clap ignores them for `--help`.
+fn print_rendered(err: &clap::Error) {
+    let mut rendered =
+        anstream::AutoStream::new(Vec::new(), anstream::AutoStream::choice(&std::io::stdout()));
+    let _ = write!(rendered, "{}", err.render().ansi());
+    let mut out = tail::Tracked::stdout(std::io::stdout().lock());
+    let _ = out
+        .write_all(&rendered.into_inner())
+        .and_then(|()| out.flush());
 }
 
 /// A parse error in sb-go's ERROR-badge layout, on stderr, ending the run with

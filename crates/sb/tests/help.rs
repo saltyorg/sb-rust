@@ -342,3 +342,54 @@ fn the_flag_list_has_no_blank_line() {
         );
     }
 }
+
+/// Help, and bare `sb`'s, reaches stdout in one write, plain or coloured,
+/// with the same bytes as through a pipe. stdout is a datagram socket
+/// here, which keeps each write a message of its own.
+#[test]
+fn help_is_written_in_one_write() {
+    use std::os::unix::net::UnixDatagram;
+    use std::time::Duration;
+
+    for args in [
+        &["--help"][..],
+        &["--color=always", "--help"],
+        &[],
+        &["install", "--help"],
+    ] {
+        let (ours, theirs) = UnixDatagram::pair().expect("a socket pair");
+        let mut child = sb()
+            .args(args)
+            .stdout(std::os::fd::OwnedFd::from(theirs))
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run sb");
+        // Read as sb writes: a queue of unread messages would stop it.
+        ours.set_read_timeout(Some(Duration::from_millis(50)))
+            .expect("a read timeout");
+        let mut writes = Vec::new();
+        let mut buf = vec![0; 1 << 20];
+        let status = loop {
+            match ours.recv(&mut buf) {
+                Ok(len) => writes.push(buf[..len].to_vec()),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if let Some(status) = child.try_wait().expect("sb's status") {
+                        break status;
+                    }
+                }
+                Err(err) => panic!("{args:?}: {err}"),
+            }
+        };
+        // What came after the last wait.
+        ours.set_nonblocking(true).expect("non-blocking");
+        while let Ok(len) = ours.recv(&mut buf) {
+            writes.push(buf[..len].to_vec());
+        }
+        let stderr = child.wait_with_output().expect("sb's stderr").stderr;
+        let stderr = String::from_utf8_lossy(&stderr);
+        assert!(status.success(), "{args:?}: {status}: {stderr}");
+        let piped = sb().args(args).output().expect("run sb").stdout;
+        assert_eq!(writes.concat(), piped, "{args:?}: {stderr}");
+        assert_eq!(writes.len(), 1, "{args:?}: {writes:?}");
+    }
+}
