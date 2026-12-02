@@ -899,6 +899,18 @@ mod tests {
         assert_eq!(sub(r"\B", "_", "abc").unwrap(), "a_b_c");
     }
 
+    /// A result of exactly [`MAX_RESULT`] bytes is kept, one byte more
+    /// fails (boxes spec, "Limits"): the text before the match copied, then
+    /// written again by `` $` ``.
+    #[test]
+    fn a_result_may_reach_max_result_but_not_pass_it() {
+        let half = MAX_RESULT / 2;
+        let text = format!("{}a", "b".repeat(half));
+        assert_eq!(sub("a", "$`", &text).map(|r| r.len()), Ok(MAX_RESULT));
+        let text = format!("{}a", "b".repeat(half + 1));
+        assert_eq!(sub("a", "$`", &text), Err("TooLarge".to_owned()));
+    }
+
     #[test]
     fn replacements_in_extended_syntax() {
         assert_eq!(

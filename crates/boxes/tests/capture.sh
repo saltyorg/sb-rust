@@ -164,9 +164,17 @@ cases() {
   add text-empty parchment - n "$D/boxes-config-26.04" - - -
   add text-sgr-c parchment sgr.txt c "$D/boxes-config-26.04" - - -
   add text-sgr-n parchment sgr.txt n "$D/boxes-config-26.04" - - -
+  # Emoji sequences at boxes' width rules' edges: keycaps with and
+  # without VS16, VS16 on a non-emoji and on a default-text emoji, a
+  # modifier after VS16 and alone, ZWJ sequences of modifiers and of
+  # emoji with VS16 or a modifier, a ZWJ before a non-emoji and at the end.
+  for d in parchment boxquote; do add "text-emoji-more-$d" "$d" emoji-more.txt n "$D/boxes-config-26.04" - - -; done
+  # Trailing blanks before and between escape sequences.
+  add text-trailing-c parchment trailing.txt c "$D/boxes-config-26.04" - - -
+  add text-trailing-n parchment trailing.txt n "$D/boxes-config-26.04" - - -
   # The grammar's designs, aliases in any case.
   for d in plain multi mlt multi-alias MULTI corners lonely topless fixed toggle indent-text indent-none \
-    indent-capital pads delims wide coloured free bad-utf8 tabbed crlf nosuch; do
+    indent-capital pads delims wide coloured free bad-utf8 tabbed crlf tall nosuch; do
     add "grammar-$d-short" "$d" short.txt n "$D/grammar.cfg" - - -
     add "grammar-$d-mixed" "$d" mixed-ws.txt n "$D/grammar.cfg" - - -
   done
@@ -179,7 +187,15 @@ cases() {
     add "rules-$d" "$d" words.txt n "$D/rules.cfg" - - -
   done
   add rules-empties-mixed empties mixed-ws.txt n "$D/rules.cfg" - - -
-  for d in whole angle quote backrefs codes nested titles mark twelve; do
+  # Each replacement form at its edges: conditionals' texts with escapes,
+  # quotes, case forcing and nesting; a `$`, `${`, `$<` or backslash cut
+  # by the end; group numbers past the groups; `\g`, `\c` and the digits'
+  # group-or-octal rule.
+  for d in whole angle quote backrefs codes nested titles mark twelve condset condesc condquote condcase \
+    condcasetail condnest conddollar condunclosed condbad condempty condshort condescend dollarend dollarin \
+    bracend angleend angleopen angledigit markopen markother groupsall group13 group3of2 group10of2 gfirst \
+    gname gbad ctrl ctrlend octal bigdigit escend quoteend quoteopen hexes quoteE condquote2 condquote3 condquoteend \
+    conddollarend gpart gname2 ctrlwide; do
     add "replacements-$d" "$d" letters.txt n "$D/replacements.cfg" - - -
   done
   add rules-anchors-empty anchors - n "$D/rules.cfg" - - -

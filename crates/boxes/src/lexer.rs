@@ -851,6 +851,52 @@ mod tests {
         assert_eq!(decode(b"a\xffb\xe2\x82x\0z"), vec!['a', '?', 'b', '?', 'x']);
     }
 
+    /// The Unicode Standard's well-formed sequences (Table 3-7) at each
+    /// lead byte's edges, and each continuation byte missing in turn.
+    #[test]
+    fn utf8_sequences_at_their_edges() {
+        let well_formed: [&[u8]; 14] = [
+            b"\xc2\x80",
+            b"\xdf\xbf",
+            b"\xe0\xa0\x80",
+            b"\xe0\xbf\xbf",
+            b"\xe1\x80\x80",
+            b"\xec\xbf\xbf",
+            b"\xed\x80\x80",
+            b"\xed\x9f\xbf",
+            b"\xee\x80\x80",
+            b"\xef\xbf\xbf",
+            b"\xf0\x90\x80\x80",
+            b"\xf1\x80\x80\x80",
+            b"\xf3\xbf\xbf\xbf",
+            b"\xf4\x8f\xbf\xbf",
+        ];
+        for s in well_formed {
+            assert_eq!(utf8_len(s), s.len(), "{s:x?}");
+        }
+        let ill_formed: [&[u8]; 16] = [
+            b"\xc1\xbf",
+            b"\xc2A",
+            b"\xe0\x9f\x80",
+            b"\xe0\xa0A",
+            b"\xe1A\x80",
+            b"\xe1\x80A",
+            b"\xed\xa0\x80",
+            b"\xed\x80A",
+            b"\xf0\x8f\x80\x80",
+            b"\xf0\x90A\x80",
+            b"\xf0\x90\x80A",
+            b"\xf1A\x80\x80",
+            b"\xf1\x80A\x80",
+            b"\xf1\x80\x80A",
+            b"\xf4\x80\x80A",
+            b"\xf5\x80\x80\x80",
+        ];
+        for s in ill_formed {
+            assert_eq!(utf8_len(s), 0, "{s:x?}");
+        }
+    }
+
     #[test]
     fn a_refused_character_is_reported_where_it_is_read() {
         let (t, m) = tokens("box a\nx \"a\u{85}\"\n");

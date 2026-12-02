@@ -345,11 +345,15 @@ every text is invented (CLAUDE.md, "Public repository rules").
   - Designs: sb-go's 59 in 24.04's and 26.04's files (both GPL-3.0,
     copied unchanged with `PROVENANCE.md`), and invented design files for
     every grammar feature, parent configs, aliases, speed mode, syntax
-    errors, each rule form, every replacement syntax, and every message.
+    errors, each rule form, every replacement syntax at its edges
+    (conditionals' texts with escapes, quotes, case forcing and nesting;
+    each form cut by the end; groups past the last), and every message.
   - Texts: toilet's output for the toilet goldens' titles in five fonts;
     a tab, leading indent, blank lines, an empty text; CJK, combining
     marks, emoji with and without variation selectors, a ZWJ sequence,
-    invalid UTF-8; SGR colours with colour on and off.
+    keycaps, modifiers and ZWJ sequences at the width rules' edges,
+    invalid UTF-8; SGR colours with colour on and off, trailing blanks
+    around them.
   - Lookup: `Lookup` pointed at temporary directories for each step of
     the order, an unset `HOME`, `BOXES` at a file, a directory and nothing.
 - **Capture** (`tests/capture.sh`, by hand when the cases change): for
@@ -369,7 +373,9 @@ every text is invented (CLAUDE.md, "Public repository rules").
 - **Hostile input:** a bounded loop over mutated design files and texts
   (seeded, no new dependency): no panic, no allocation beyond the limits,
   a catastrophic pattern stopped by the backtrack limit.
-- **Gates:** CONSTRAINTS.md.
+- **Gates:** CONSTRAINTS.md. The mutants that change nothing sb-boxes
+  can show are listed with the reason in `tests/equivalent-mutants.md`;
+  they stay missed in the score.
 
 ## Boundaries
 
