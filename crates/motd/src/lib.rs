@@ -809,7 +809,10 @@ struct Context {
 /// Status, User Sessions and Last login do. A slow source uses async I/O
 /// or tokio's `spawn_blocking`
 /// (<https://docs.rs/tokio/1.54.1/tokio/task/fn.spawn_blocking.html>), as
-/// Disk Usage and GPU do.
+/// Disk Usage and GPU do, and CPU: the kernel builds /proc/cpuinfo a
+/// block per CPU as it is read, so on a host with many cores its read
+/// held up the sections behind it, the network ones among them (the
+/// performance pass, 2026-12-02).
 fn job(section: Section, context: &Context) -> run::Job {
     let paint = context.paint.clone();
     // A provider of one app: `providers::<module>::<module>` with its
@@ -829,7 +832,7 @@ fn job(section: Section, context: &Context) -> run::Job {
         Section::Uptime => Box::pin(async move { system::uptime_here(&paint) }),
         Section::LoadAverages => Box::pin(async move { system::load_averages_here(&paint) }),
         Section::Processes => Box::pin(async move { system::processes_here(&paint) }),
-        Section::Cpu => Box::pin(async move { system::cpu_here(&paint) }),
+        Section::Cpu => Box::pin(off_the_runtime(move || system::cpu_here(&paint))),
         Section::Memory => Box::pin(async move { system::memory_here(&paint) }),
         Section::Gpu => Box::pin(gpu::gpu_here_out()),
         Section::Packages => {
@@ -895,6 +898,22 @@ fn provider(context: &Context) -> ProviderParts {
     (Arc::clone(&context.apps), Arc::clone(&context.providers))
 }
 
+/// `read`'s section, read on tokio's blocking pool
+/// (<https://docs.rs/tokio/1.54.1/tokio/task/fn.spawn_blocking.html>), as
+/// GPU's is, so the runtime's one thread goes on to the other sections.
+/// A panic in `read` reaches the runner, which shows its error line; a
+/// read cancelled as the runtime shuts down is `Not available`.
+async fn off_the_runtime(read: impl FnOnce() -> Out + Send + 'static) -> Out {
+    // The run's span goes along (cli-core's `spawn`).
+    match sb_cli_core::spawn::blocking(read).await {
+        Ok(out) => out,
+        Err(join) => match join.try_into_panic() {
+            Ok(payload) => std::panic::resume_unwind(payload),
+            Err(_) => Out::error(system::NOT_AVAILABLE.to_string()),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -902,6 +921,42 @@ mod tests {
     use sb_cli_core::theme::{Palette, Profile, Role};
     use sb_host::bus::Bus;
     use sb_host::bus::testing::{FakeBus, Unit, World};
+
+    /// A section read off the runtime leaves its one thread to the other
+    /// jobs: this read waits for another job to run, and sees it run.
+    #[tokio::test]
+    async fn a_read_off_the_runtime_lets_the_other_jobs_run() {
+        let (ran, seen) = std::sync::mpsc::channel();
+        let read: run::Job = Box::pin(off_the_runtime(move || {
+            let other_ran = seen.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+            Out::error(format!("the other job ran first: {other_ran}"))
+        }));
+        let other: run::Job = Box::pin(async move {
+            ran.send(()).expect("the read waits");
+            Out::error("other".to_owned())
+        });
+        let results = run::collect(
+            vec![(Section::Cpu, read), (Section::Memory, other)],
+            run::CAP,
+            &CancellationToken::new(),
+            &redact::Secrets::default(),
+        )
+        .await;
+        assert_eq!(results[0].1.text, "the other job ran first: true");
+    }
+
+    #[tokio::test]
+    async fn a_panic_off_the_runtime_reaches_the_runner() {
+        let job: run::Job = Box::pin(off_the_runtime(|| panic!("bad read")));
+        let results = run::collect(
+            vec![(Section::Cpu, job)],
+            run::CAP,
+            &CancellationToken::new(),
+            &redact::Secrets::default(),
+        )
+        .await;
+        assert_eq!(results[0].1.text, "Error: panic occurred (bad read)");
+    }
 
     #[test]
     fn nothing_selected_is_sb_gos_error() {
