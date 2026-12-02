@@ -319,8 +319,12 @@ impl Importer {
                 let n = if count == 0 || arg(0) == 0 { 1 } else { arg(0) };
                 let mut j: i32 = 0;
                 while j.saturating_add(n) < self.width {
-                    let (ch, attr) = (cv.get_char(j + n, self.y), cv.get_attr(j + n, self.y));
+                    let ch = cv.get_char(j + n, self.y);
                     cv.put_char(j, self.y, ch);
+                    // Read after the put, as upstream's arguments are: a
+                    // fullwidth character put at j takes j + 1 in the
+                    // current attribute, which may be the cell read.
+                    let attr = cv.get_attr(j + n, self.y);
                     cv.put_attr(j, self.y, attr);
                     j += 1;
                 }
@@ -490,6 +494,26 @@ mod tests {
     fn invalid_utf8_reads_as_latin1() {
         let cv = imported(b"a\xffb");
         assert_eq!(cv.get_char(1, 0), 0xff);
+    }
+
+    /// DCH over fullwidth characters in colours, as libcaca colours the
+    /// cells (the golden case of the same input): the attribute is read
+    /// after the character is put.
+    #[test]
+    fn a_deleted_fullwidth_character_takes_the_colour_read_after_its_put() {
+        let cv = imported("\x1b[31m日\x1b[32m本\x1b[33mx\x1b[3D\x1b[P".as_bytes());
+        let fg: Vec<u8> = (0..5).map(|x| attr_fg(cv.get_attr(x, 0))).collect();
+        assert_eq!(
+            fg,
+            [
+                colour::RED,
+                colour::BROWN,
+                colour::GREEN,
+                colour::BROWN,
+                colour::BROWN
+            ]
+        );
+        assert_eq!(row(&cv, 0), "   xx");
     }
 
     #[test]
