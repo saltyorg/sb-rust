@@ -29,13 +29,18 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::Read as _;
+use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 
 use crate::text::one_line;
 
 /// The most of pci.ids read (motd spec: the file is about 1.4 MB).
 const IDS_CAP: u64 = 8 << 20;
+
+/// The most of a sysfs attribute read: the kernel writes `class`,
+/// `vendor`, `device` and `revision` as `0x`, six hex digits at most and
+/// a newline.
+const ATTRIBUTE_CAP: u8 = 64;
 
 /// The display classes, as `class >> 8` (class and subclass).
 const DISPLAY: [u32; 3] = [0x0300, 0x0302, 0x0380];
@@ -221,12 +226,36 @@ fn devices(dir: &Path) -> Vec<Adapter> {
 /// A sysfs attribute written as `0x` and hex digits, as the kernel
 /// writes `class`, `vendor`, `device` and `revision`.
 fn hex_attribute(path: &Path) -> Option<u32> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let line = read_attribute(path)?;
+    let text = std::str::from_utf8(&line).ok()?;
     let digits = text.trim().strip_prefix("0x")?;
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     u32::from_str_radix(digits, 16).ok()
+}
+
+/// The attribute at `path`, up to its newline or its end; none when it
+/// can't be read or is longer than [`ATTRIBUTE_CAP`].
+///
+/// One open, read and close: sysfs gives an attribute whole in the first
+/// read, newline included, and `read_until` on a buffer one byte over
+/// the cap stops at that newline
+/// (<https://doc.rust-lang.org/1.100.0/std/io/trait.BufRead.html#method.read_until>).
+/// Why not `std::fs::read_to_string`: it asks for the file's size first
+/// (`statx`, which sysfs answers with a page) and reads again until a
+/// read returns nothing, five calls where this takes three, for every
+/// PCI device's `class` and each display device's IDs (with pci.ids's
+/// read below, `motd --gpu` took 8% fewer instructions, 16.7 → 15.4 M,
+/// in the performance pass, 2026-12-02).
+fn read_attribute(path: &Path) -> Option<Vec<u8>> {
+    let over = usize::from(ATTRIBUTE_CAP) + 1;
+    let mut line = Vec::with_capacity(over);
+    std::io::BufReader::with_capacity(over, std::fs::File::open(path).ok()?)
+        .take(u64::from(ATTRIBUTE_CAP) + 1)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    (line.len() < over).then_some(line)
 }
 
 /// A PCI address `dddd:bb:dd.f` as numbers, for lspci's order; none for
@@ -247,10 +276,15 @@ fn address_key(address: &str) -> Option<(u32, u8, u8, u8)> {
 /// bytes replaced, only where it keeps a name); an error when it can't be
 /// read or is over `cap` bytes.
 fn read_ids(path: &Path, cap: u64) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(cap.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    let file = std::fs::File::open(path)?;
+    // The buffer sized from the file's length first, as `std::fs::read`
+    // sizes it (<https://doc.rust-lang.org/1.100.0/std/fs/fn.read.html>):
+    // `take`, which keeps a file grown past the cap out, hides that size
+    // from `read_to_end`, which then grew its buffer from a 32-byte probe,
+    // a read and a copy each time it grew: 18 reads of pci.ids, now 3.
+    let size = file.metadata().map_or(0, |meta| meta.len()).min(cap);
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > cap {
         return Err(std::io::Error::other(format!("over {cap} bytes")));
     }
@@ -640,6 +674,38 @@ mod tests {
         assert_eq!(hex_attribute(&d.join("0000:04:00.0/vendor")), None);
         assert_eq!(hex_attribute(&d.join("0000:04:00.1/vendor")), None);
         assert_eq!(hex_attribute(&d.join("0000:01:00.0/device")), None);
+    }
+
+    /// An attribute is read to its newline or its end, within its cap; a
+    /// longer one, which the kernel never writes, or one that can't be
+    /// read, is none.
+    #[test]
+    fn an_attribute_is_read_whole_within_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        assert_eq!(hex_attribute(&file("bare", "0x10de")), Some(0x10de));
+        assert_eq!(hex_attribute(&file("spaced", " 0x10de \n")), Some(0x10de));
+        let cap = usize::from(ATTRIBUTE_CAP);
+        let full = format!("0x{}1\n", "0".repeat(cap - 4));
+        assert_eq!(full.len(), cap);
+        assert_eq!(hex_attribute(&file("full", &full)), Some(1));
+        let over = format!("0x{}1\n", "0".repeat(cap - 3));
+        assert_eq!(hex_attribute(&file("over", &over)), None);
+        let unterminated = format!("0x{}1", "0".repeat(cap - 3));
+        assert_eq!(unterminated.len(), cap);
+        assert_eq!(hex_attribute(&file("unterminated", &unterminated)), Some(1));
+        let long = format!("0x{}1", "0".repeat(cap - 2));
+        assert_eq!(hex_attribute(&file("long", &long)), None);
+        // Only the first line is read.
+        assert_eq!(hex_attribute(&file("lines", "0x10de\nmore")), Some(0x10de));
+        // A directory opens, and its read fails.
+        let directory = dir.path().join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        assert_eq!(hex_attribute(&directory), None);
     }
 
     /// Without the file (missing, a directory, over the cap) every device
