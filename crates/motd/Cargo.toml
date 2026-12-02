@@ -61,11 +61,14 @@ form_urlencoded.workspace = true
 # `--banner-file-toilet`'s arguments split as shell words (motd decision
 # 22; stack table "Shell quoting").
 shlex.workspace = true
+# The banner, drawn in process by sb's ports of toilet and boxes (motd
+# decision 30; ADR-035).
+sb-toilet.workspace = true
+sb-boxes.workspace = true
 # pci.ids' wanted vendors' lines (memmem) and line ends, for GPU's
 # names (the file read as bytes).
 memchr.workspace = true
-# Every child: update-notifier's scripts, apt, toilet and boxes
-# (CONSTRAINTS.md).
+# Every child: update-notifier's scripts and apt (CONSTRAINTS.md).
 sb-exec.workspace = true
 thiserror.workspace = true
 # Services: the systemd service list and its duration texts (motd

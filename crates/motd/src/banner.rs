@@ -1,15 +1,16 @@
-//! The banner (motd spec, Command flow steps 3 and 5; decisions 1, 22
-//! and 25): `toilet -f <font> <title>` piped through `boxes -d <type> -a
-//! hc -p h8`, or a banner file printed raw or through `toilet <args>`,
-//! each child through sb-exec with a 5 s timeout, and sb-go's fallbacks
-//! and texts (`motd/banner.go`, `cmd/motd.go:162-232`).
+//! The banner (motd spec, Command flow steps 3 and 5; decisions 22, 25
+//! and 30): `toilet -f <font> <title>` framed by `boxes -d <type> -a hc -p
+//! h8`, or a banner file printed raw or through `toilet <args>`, drawn in
+//! process by sb's ports (sb-toilet, sb-boxes; ADR-035) on cli-core's
+//! blocking pool, with sb-go's fallbacks and texts (`motd/banner.go`,
+//! `cmd/motd.go:162-232`) where the files a program would read aren't
+//! there (Difference 44's wording).
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use sb_exec::{Cmd, SpawnCause};
-use tokio_util::sync::CancellationToken;
+use sb_toilet::FontPaths;
 
 use crate::Error;
 use crate::packages::CHILD_TIMEOUT;
@@ -117,29 +118,31 @@ impl Banner {
     }
 }
 
-/// The two programs, found on `PATH`, and where fonts are looked for;
-/// the tests point them at stand-ins and temporary directories.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where the ports read their files: toilet's font directory and working
+/// directory, and boxes' config lookup; the tests point them at temporary
+/// directories.
+#[derive(Clone, Debug)]
 pub struct Tools {
-    pub toilet: PathBuf,
-    pub boxes: PathBuf,
-    /// figlet's font directory, listed in the font error.
-    pub fonts: PathBuf,
-    /// The second place a font is looked for: the working directory
-    /// (empty, so a font name stays relative to it).
-    pub here: PathBuf,
+    /// toilet's `FONTDIR` (the font error lists it) and the directory its
+    /// `./<font>` is read from.
+    pub fonts: FontPaths,
+    /// Where boxes looks for its config.
+    pub boxes: sb_boxes::Lookup,
 }
 
 impl Tools {
-    /// The host's toilet and boxes, `/usr/share/figlet` and the working
-    /// directory, as sb-go looks.
+    /// `/usr/share/figlet` and the working directory, and boxes' lookup
+    /// from the process's environment, as the programs read them.
     #[must_use]
     pub fn system() -> Self {
         Self {
-            toilet: PathBuf::from("toilet"),
-            boxes: PathBuf::from("boxes"),
-            fonts: PathBuf::from("/usr/share/figlet"),
-            here: PathBuf::new(),
+            fonts: FontPaths {
+                dir: PathBuf::from("/usr/share/figlet"),
+                // An unreadable working directory: relative paths stay
+                // relative to the process's, as before.
+                cwd: std::env::current_dir().unwrap_or_default(),
+            },
+            boxes: sb_boxes::Lookup::from_env(),
         }
     }
 }
@@ -174,7 +177,7 @@ pub(crate) fn check(banner: &Banner, tools: &Tools) -> Result<(), Error> {
     if banner.font_given && !banner.font.is_empty() && !font_exists(&banner.font, tools) {
         return Err(Error::InvalidFont {
             font: banner.font.clone(),
-            fonts: fonts(&tools.fonts),
+            fonts: fonts(&tools.fonts.dir),
         });
     }
     Ok(())
@@ -188,14 +191,14 @@ fn font_exists(font: &str, tools: &Tools) -> bool {
         return true;
     }
     FONT_EXTENSIONS.iter().any(|ext| {
-        let mut path = OsString::from(tools.fonts.as_os_str());
+        let mut path = OsString::from(tools.fonts.dir.as_os_str());
         path.push("/");
         path.push(font);
         path.push(ext);
         Path::new(&path).exists()
     }) || FONT_EXTENSIONS
         .iter()
-        .any(|ext| tools.here.join(format!("{font}{ext}")).exists())
+        .any(|ext| tools.fonts.cwd.join(format!("{font}{ext}")).exists())
 }
 
 /// The fonts the font error lists: `term` and every `.flf` and `.tlf`
@@ -278,18 +281,52 @@ pub(crate) fn read_file(banner: &Banner) -> Result<Option<Vec<u8>>, Error> {
 /// The banner (Command flow step 5): the file's text raw, or through
 /// toilet with `--banner-file-toilet`'s arguments; else the title through
 /// toilet, then boxes unless the type is `none`; nothing without a title.
-/// A missing or failing child falls back as sb-go does, with its
-/// warning.
-pub(crate) async fn draw(banner: &Banner, file: Option<Vec<u8>>, tools: &Tools) -> Drawn {
+/// Drawn on cli-core's blocking pool, beside collection (decision 25);
+/// `colour` is whether stdout takes colour, which decides whether boxes
+/// keeps escape sequences (Difference 41).
+pub(crate) async fn draw(
+    banner: &Banner,
+    file: Option<Vec<u8>>,
+    tools: &Tools,
+    colour: bool,
+) -> Drawn {
+    let (banner, tools) = (banner.clone(), tools.clone());
+    let title = banner.title.clone();
+    let task = sb_cli_core::spawn::blocking(move || draw_now(&banner, file, &tools, colour));
+    let failed = |why: &str| Drawn {
+        text: fallback(&title) + "\n",
+        warnings: vec![format!("Error creating banner: {why}")],
+    };
+    // The ports' limits bound the work; the children's 5 s stays as a
+    // backstop, so a banner can never hold up a login. A drawing still
+    // running is left behind: sb ends its runtime without waiting for
+    // blocking tasks (`shutdown_background`).
+    match tokio::time::timeout(CHILD_TIMEOUT, task).await {
+        Ok(Ok(drawn)) => drawn,
+        Ok(Err(err)) => {
+            // A panic's message goes to the run log only, as a section's
+            // does (motd decision 12).
+            tracing::warn!(error = %err, "the banner's drawing failed");
+            failed("the drawing failed")
+        }
+        Err(_) => {
+            tracing::warn!("the banner's drawing passed 5 s");
+            failed("timed out after 5s")
+        }
+    }
+}
+
+/// [`draw`]'s work.
+fn draw_now(banner: &Banner, file: Option<Vec<u8>>, tools: &Tools, colour: bool) -> Drawn {
     let mut warnings = Vec::new();
     let text = match file {
         // Bytes that aren't UTF-8 show as U+FFFD (Difference 29).
         Some(content) if banner.file_toilet.is_empty() => {
             String::from_utf8_lossy(&content).into_owned()
         }
-        Some(content) => from_file(content, &banner.file_toilet, tools, &mut warnings).await,
+        Some(content) => from_file(&content, &banner.file_toilet, tools, &mut warnings),
         None if banner.title.is_empty() => return Drawn::default(),
-        None => title(banner, tools, &mut warnings).await,
+        None => title(banner, tools, colour, &mut warnings),
     };
     for warning in &warnings {
         tracing::warn!(warning = %warning, "motd banner warning");
@@ -305,75 +342,49 @@ fn fallback(title: &str) -> String {
     format!("--- {title} ---\n")
 }
 
-/// How a child ran: its stdout (sb-go took toilet's stdout and stderr
-/// together on some paths; Difference 31), not found, or failed with this
-/// message, its stdout and stderr together, and its stderr.
-enum Child {
-    Output(String),
-    Missing,
-    Failed {
-        message: String,
-        output: String,
-        stderr: String,
-    },
+/// The command as sb-exec showed it in a failure: the program and its
+/// arguments joined by spaces, unquoted (`Cmd::shown`).
+fn shown(program: &str, args: &[String]) -> String {
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// `cmd` with the banner's 5 s timeout (and sb-exec's 5 s grace after it,
-/// as for motd's other children), its stdin `input`.
-async fn run(cmd: Cmd, input: Option<Vec<u8>>) -> Child {
-    let cmd = match input {
-        Some(input) => cmd.stdin(input),
-        None => cmd,
-    };
-    match cmd
-        .timeout(CHILD_TIMEOUT)
-        .capture(&CancellationToken::new())
-        .await
-    {
-        Ok(captured) => {
-            let output = format!("{}{}", captured.stdout, captured.stderr);
-            let stderr = captured.stderr.clone();
-            match captured.check() {
-                Ok(captured) => Child::Output(captured.stdout),
-                Err(failed) => Child::Failed {
-                    message: failed.to_string(),
-                    output,
-                    stderr,
-                },
-            }
-        }
-        Err(err) => match err.cause() {
-            SpawnCause::Io(io) if io.kind() == std::io::ErrorKind::NotFound => Child::Missing,
-            _ => Child::Failed {
-                message: format!("{err}: {}", err.cause()),
-                output: String::new(),
-                stderr: String::new(),
-            },
-        },
-    }
+/// toilet's output and stderr together, as the failing child's were.
+fn output(failure: &sb_toilet::Failure) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(failure.stdout()),
+        failure.stderr()
+    )
 }
 
 /// sb-go's `GenerateBanner`: toilet's title, boxed unless the type is
 /// `none`.
-async fn title(banner: &Banner, tools: &Tools, warnings: &mut Vec<String>) -> String {
-    let toilet = Cmd::new(tools.toilet.as_os_str())
-        .arg("-f")
-        .shown_value(&banner.font)
-        .shown_value(&banner.title);
-    let drawn = match run(toilet, None).await {
-        Child::Output(drawn) => drawn,
-        Child::Missing => {
-            warnings.push("toilet command not found, using fallback banner".to_string());
-            return fallback(&banner.title);
-        }
-        Child::Failed {
-            message, output, ..
-        } => {
-            if banner.boxed() {
-                warnings.push(format!("Error running toilet: {message}"));
+fn title(banner: &Banner, tools: &Tools, colour: bool, warnings: &mut Vec<String>) -> String {
+    let args = vec!["-f".to_owned(), banner.font.clone(), banner.title.clone()];
+    let drawn = match sb_toilet::run(&args, b"", &tools.fonts) {
+        Ok(out) => String::from_utf8_lossy(&out).into_owned(),
+        Err(failure) => {
+            tracing::info!(detail = %failure.detail(), "toilet's port didn't draw the title");
+            if let Some(dir) = failure.missing_dir() {
+                warnings.push(format!(
+                    "no fonts in {}, using fallback banner",
+                    dir.display()
+                ));
             } else {
-                warnings.push(format!("Error creating banner: {message}"));
-                warnings.push(format!("Command output: {output}"));
+                let message = format!(
+                    "{} exited with code {}",
+                    shown("toilet", &args),
+                    failure.code()
+                );
+                if banner.boxed() {
+                    warnings.push(format!("Error running toilet: {message}"));
+                } else {
+                    warnings.push(format!("Error creating banner: {message}"));
+                    warnings.push(format!("Command output: {}", output(&failure)));
+                }
             }
             return fallback(&banner.title);
         }
@@ -381,23 +392,28 @@ async fn title(banner: &Banner, tools: &Tools, warnings: &mut Vec<String>) -> St
     if !banner.boxed() {
         return drawn;
     }
-    let boxes = Cmd::new(tools.boxes.as_os_str())
-        .arg("-d")
-        .shown_value(&banner.kind)
-        .arg("-a")
-        .arg("hc")
-        .arg("-p")
-        .arg("h8");
-    match run(boxes, Some(drawn.clone().into_bytes())).await {
-        Child::Output(in_box) => in_box,
-        Child::Missing => {
-            warnings.push("boxes command not found, using toilet only".to_string());
+    let draw = sb_boxes::Draw { padding: 8, colour };
+    match sb_boxes::draw(&banner.kind, drawn.as_bytes(), draw, &tools.boxes) {
+        Ok(boxed) => {
+            for note in &boxed.notes {
+                tracing::info!(note = %note, "boxes' port noted");
+            }
+            boxed.text
+        }
+        Err(sb_boxes::Error::NoConfig) => {
+            warnings.push("no boxes config file found, using toilet only".to_owned());
             drawn
         }
-        Child::Failed {
-            message, stderr, ..
-        } => {
-            warnings.push(format!("Error running boxes: {message}"));
+        Err(sb_boxes::Error::Failed {
+            code,
+            stderr,
+            detail,
+        }) => {
+            tracing::info!(detail = %detail, "boxes' port didn't draw the box");
+            warnings.push(format!(
+                "Error running boxes: boxes -d {} -a hc -p h8 exited with code {code}",
+                banner.kind
+            ));
             if !stderr.is_empty() {
                 warnings.push(format!("Boxes stderr: {stderr}"));
             }
@@ -409,41 +425,36 @@ async fn title(banner: &Banner, tools: &Tools, warnings: &mut Vec<String>) -> St
 /// sb-go's `GenerateBannerFromFile`: the file's text through toilet with
 /// `args` split by shlex (decision 22,
 /// <https://docs.rs/shlex/2.0.1/shlex/fn.split.html>: POSIX shell words,
-/// `None` for an unterminated quote or escape), passed as argv, never
-/// through a shell; the text unchanged when that fails. Why not sb-go's
-/// own splitter: the stack table names shlex, and the two agree on every
-/// form toilet's options take (Difference 30).
-async fn from_file(
-    content: Vec<u8>,
-    args: &str,
-    tools: &Tools,
-    warnings: &mut Vec<String>,
-) -> String {
+/// `None` for an unterminated quote or escape); the text unchanged when
+/// that fails. Why not sb-go's own splitter: the stack table names shlex,
+/// and the two agree on every form toilet's options take (Difference 30).
+fn from_file(content: &[u8], args: &str, tools: &Tools, warnings: &mut Vec<String>) -> String {
+    let text = String::from_utf8_lossy(content).into_owned();
     let Some(args) = shlex::split(args) else {
         warnings.push(
             "Error parsing banner-file-toilet args: unterminated escape or quote".to_string(),
         );
-        return String::from_utf8_lossy(&content).into_owned();
+        return text;
     };
-    let toilet = args
-        .into_iter()
-        .fold(Cmd::new(tools.toilet.as_os_str()), |cmd, arg| {
-            cmd.shown_value(arg)
-        });
-    let ran = run(toilet, Some(content.clone())).await;
-    let content = String::from_utf8_lossy(&content).into_owned();
-    match ran {
-        Child::Output(drawn) => drawn,
-        Child::Missing => {
-            warnings.push("toilet command not found. Cannot process banner file.".to_string());
-            content
-        }
-        Child::Failed {
-            message, output, ..
-        } => {
-            warnings.push(format!("Error creating banner from file: {message}"));
-            warnings.push(format!("Command output: {output}"));
-            content
+    match sb_toilet::run(&args, content, &tools.fonts) {
+        Ok(out) => String::from_utf8_lossy(&out).into_owned(),
+        Err(failure) => {
+            tracing::info!(detail = %failure.detail(), "toilet's port didn't draw the banner file");
+            if let Some(dir) = failure.missing_dir() {
+                warnings.push(format!(
+                    "no fonts in {}, cannot process banner file",
+                    dir.display()
+                ));
+            } else {
+                let message = format!(
+                    "{} exited with code {}",
+                    shown("toilet", &args),
+                    failure.code()
+                );
+                warnings.push(format!("Error creating banner from file: {message}"));
+                warnings.push(format!("Command output: {}", output(&failure)));
+            }
+            text
         }
     }
 }
@@ -451,11 +462,12 @@ async fn from_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packages::tests::{SPAWNS, stand_in};
 
-    /// Stand-ins for toilet and boxes in a temporary directory, with a
-    /// font directory holding `big.flf`, `big.tlf`, `mono9.tlf`, a
-    /// `notes.txt` and a directory `dir.flf`.
+    /// A temporary host: a font directory holding an invented one-row font
+    /// `inv.flf` (each glyph its own character) and the empty `big.flf`,
+    /// `big.tlf`, `mono9.tlf`, a `notes.txt` and a directory `dir.flf` for
+    /// the checks; a working directory; and a boxes config with an
+    /// invented `peek`.
     struct Host {
         dir: tempfile::TempDir,
         tools: Tools,
@@ -470,33 +482,43 @@ mod tests {
                 std::fs::write(fonts.join(name), "").unwrap();
             }
             std::fs::create_dir(fonts.join("dir.flf")).unwrap();
+            let mut font = String::from("flf2a$ 1 1 3 -1 0\n");
+            for code in 32u8..127 {
+                match code {
+                    b' ' => font.push_str("$@\n"),
+                    b'@' => font.push_str("@#\n"),
+                    _ => {
+                        font.push(char::from(code));
+                        font.push_str("@\n");
+                    }
+                }
+            }
+            font.push_str(&"?@\n".repeat(7));
+            std::fs::write(fonts.join("inv.flf"), font).unwrap();
             let here = dir.path().join("here");
             std::fs::create_dir(&here).unwrap();
+            let config = dir.path().join("boxes-config");
+            std::fs::write(
+                &config,
+                "BOX peek\nsample\n  x\nends\nshapes {\n  nw (\"+\") n (\"-\") ne (\"+\")\n  \
+                 e (\"|\") se (\"+\") s (\"-\") sw (\"+\") w (\"|\")\n}\n\
+                 elastic (n, e, s, w)\nEND peek\n",
+            )
+            .unwrap();
             let tools = Tools {
-                toilet: dir.path().join("toilet"),
-                boxes: dir.path().join("boxes"),
-                fonts,
-                here,
+                fonts: FontPaths {
+                    dir: fonts,
+                    cwd: here,
+                },
+                boxes: sb_boxes::Lookup {
+                    boxes: None,
+                    home: None,
+                    xdg_config_home: None,
+                    global_file: config,
+                    global_dirs: Vec::new(),
+                },
             };
             Self { dir, tools }
-        }
-
-        /// toilet's stand-in: its arguments, one per line in brackets,
-        /// then its stdin.
-        fn echoing_toilet(&self) {
-            stand_in(
-                &self.tools.toilet,
-                r#"for arg in "$@"; do printf '[%s]\n' "$arg"; done; cat"#,
-            );
-        }
-
-        /// boxes' stand-in: its arguments on one line, then its stdin
-        /// between `#` lines.
-        fn boxing_boxes(&self) {
-            stand_in(
-                &self.tools.boxes,
-                r#"echo "boxes $*"; echo '#'; cat; echo '#'"#,
-            );
         }
 
         fn path(&self, name: &str) -> PathBuf {
@@ -508,137 +530,136 @@ mod tests {
         Banner {
             title: "Saltbox".into(),
             kind: kind.into(),
-            font: "ivrit".into(),
+            font: "inv".into(),
             ..Banner::default()
         }
     }
 
     async fn drawn(banner: &Banner, host: &Host) -> Drawn {
         let file = read_file(banner).unwrap();
-        draw(banner, file, &host.tools).await
+        draw(banner, file, &host.tools, false).await
     }
+
+    const BOXED: &str =
+        "+-----------------------+\n|        Saltbox        |\n+-----------------------+\n";
 
     #[tokio::test]
     async fn the_title_goes_through_toilet_then_boxes() {
-        let _spawns = SPAWNS.lock().await;
         let host = Host::new();
-        host.echoing_toilet();
-        host.boxing_boxes();
         let drawn = drawn(&titled("peek"), &host).await;
-        assert_eq!(
-            drawn.text,
-            "boxes -d peek -a hc -p h8\n#\n[-f]\n[ivrit]\n[Saltbox]\n#\n\n"
-        );
+        assert_eq!(drawn.text, format!("{BOXED}\n"));
         assert_eq!(drawn.warnings, Vec::<String>::new());
     }
 
     #[tokio::test]
     async fn type_none_or_empty_is_toilet_alone() {
-        let _spawns = SPAWNS.lock().await;
         let host = Host::new();
-        host.echoing_toilet();
-        host.boxing_boxes();
         for kind in ["none", ""] {
             let drawn = drawn(&titled(kind), &host).await;
-            assert_eq!(drawn.text, "[-f]\n[ivrit]\n[Saltbox]\n\n", "{kind:?}");
+            assert_eq!(drawn.text, "Saltbox\n\n", "{kind:?}");
             assert_eq!(drawn.warnings, Vec::<String>::new());
         }
     }
 
+    /// No font directory (no figlet, no toilet-fonts): sb-go's fallback,
+    /// with a warning naming what is missing (Difference 44).
     #[tokio::test]
-    async fn no_toilet_is_the_fallback_with_sb_gos_warning() {
-        let _spawns = SPAWNS.lock().await;
-        let host = Host::new();
-        host.boxing_boxes();
+    async fn no_fonts_is_the_fallback_naming_the_directory() {
+        let mut host = Host::new();
+        host.tools.fonts.dir = host.path("no-figlet");
         let drawn = drawn(&titled("peek"), &host).await;
         assert_eq!(drawn.text, "--- Saltbox ---\n\n");
         assert_eq!(
             drawn.warnings,
-            ["toilet command not found, using fallback banner"]
+            [format!(
+                "no fonts in {}, using fallback banner",
+                host.path("no-figlet").display()
+            )]
         );
     }
 
+    /// No boxes config anywhere: toilet's banner alone, with a warning
+    /// (Difference 44).
     #[tokio::test]
-    async fn no_boxes_is_toilet_alone_with_a_warning() {
-        let _spawns = SPAWNS.lock().await;
-        let host = Host::new();
-        host.echoing_toilet();
+    async fn no_boxes_config_is_toilet_alone_with_a_warning() {
+        let mut host = Host::new();
+        host.tools.boxes.global_file = host.path("no-boxes-config");
         let drawn = drawn(&titled("peek"), &host).await;
-        assert_eq!(drawn.text, "[-f]\n[ivrit]\n[Saltbox]\n\n");
+        assert_eq!(drawn.text, "Saltbox\n\n");
         assert_eq!(
             drawn.warnings,
-            ["boxes command not found, using toilet only"]
+            ["no boxes config file found, using toilet only"]
         );
     }
 
+    /// A font that doesn't load: toilet's own message and exit code, in
+    /// the failing child's warnings.
     #[tokio::test]
     async fn a_failing_toilet_is_the_fallback_with_its_output() {
-        let _spawns = SPAWNS.lock().await;
         let host = Host::new();
-        stand_in(&host.tools.toilet, "echo out; echo 'no font' >&2; exit 3");
-        host.boxing_boxes();
-        let alone = drawn(&titled("none"), &host).await;
+        let nope = |kind: &str| Banner {
+            font: "nope".into(),
+            ..titled(kind)
+        };
+        let alone = drawn(&nope("none"), &host).await;
         assert_eq!(alone.text, "--- Saltbox ---\n\n");
-        assert_eq!(alone.warnings.len(), 2, "{:?}", alone.warnings);
-        assert!(
-            alone.warnings[0].starts_with("Error creating banner: ")
-                && alone.warnings[0].ends_with("exited with code 3"),
-            "{:?}",
-            alone.warnings
+        assert_eq!(
+            alone.warnings,
+            [
+                "Error creating banner: toilet -f nope Saltbox exited with code 255",
+                "Command output: error: could not load font nope\n"
+            ]
         );
-        assert_eq!(alone.warnings[1], "Command output: out\nno font\n");
-        let boxed = drawn(&titled("peek"), &host).await;
+        let boxed = drawn(&nope("peek"), &host).await;
         assert_eq!(boxed.text, "--- Saltbox ---\n\n");
-        assert_eq!(boxed.warnings.len(), 1, "{:?}", boxed.warnings);
-        assert!(boxed.warnings[0].starts_with("Error running toilet: "));
+        assert_eq!(
+            boxed.warnings,
+            ["Error running toilet: toilet -f nope Saltbox exited with code 255"]
+        );
     }
 
+    /// A design the host's file lacks: boxes' own message and exit code.
     #[tokio::test]
     async fn a_failing_boxes_is_the_fallback_with_its_stderr() {
-        let _spawns = SPAWNS.lock().await;
         let host = Host::new();
-        host.echoing_toilet();
-        stand_in(
-            &host.tools.boxes,
-            "echo partial; echo 'bad design' >&2; exit 1",
-        );
-        let drawn = drawn(&titled("peek"), &host).await;
+        let drawn = drawn(&titled("xes"), &host).await;
         assert_eq!(drawn.text, "--- Saltbox ---\n\n");
-        assert!(drawn.warnings[0].starts_with("Error running boxes: "));
-        assert_eq!(drawn.warnings[1], "Boxes stderr: bad design\n");
-        stand_in(&host.tools.boxes, "exit 1");
-        let quiet = super::draw(&titled("peek"), None, &host.tools).await;
-        assert_eq!(quiet.warnings.len(), 1, "{:?}", quiet.warnings);
+        assert_eq!(
+            drawn.warnings[0],
+            "Error running boxes: boxes -d xes -a hc -p h8 exited with code 1"
+        );
+        assert_eq!(
+            drawn.warnings[1],
+            "Boxes stderr: boxes: unknown box design -- xes\n"
+        );
     }
 
+    /// Escape sequences in a boxed title follow sb's colour decision
+    /// (Difference 41).
     #[tokio::test]
-    async fn a_toilet_that_cannot_start_is_a_failure_not_missing() {
-        let _spawns = SPAWNS.lock().await;
+    async fn the_box_keeps_escapes_only_with_colour() {
         let host = Host::new();
-        std::fs::write(&host.tools.toilet, "not a program").unwrap();
-        let drawn = drawn(&titled("none"), &host).await;
-        assert_eq!(drawn.text, "--- Saltbox ---\n\n");
-        assert!(
-            drawn.warnings[0].starts_with("Error creating banner: could not run "),
-            "{:?}",
-            drawn.warnings
-        );
+        let banner = Banner {
+            title: "\x1b[31mred\x1b[0m".into(),
+            font: "term".into(),
+            ..titled("peek")
+        };
+        let plain = draw(&banner, None, &host.tools, false).await;
+        assert!(!plain.text.contains('\x1b'), "{:?}", plain.text);
+        let coloured = draw(&banner, None, &host.tools, true).await;
+        assert!(coloured.text.contains("\x1b[0;31m"), "{:?}", coloured.text);
     }
 
     #[tokio::test]
     async fn no_title_and_no_file_is_no_banner() {
-        let _spawns = SPAWNS.lock().await;
         let host = Host::new();
-        host.echoing_toilet();
         let drawn = drawn(&Banner::default(), &host).await;
         assert_eq!(drawn, Drawn::default());
     }
 
     #[tokio::test]
     async fn a_banner_file_is_printed_raw_without_toilet_arguments() {
-        let _spawns = SPAWNS.lock().await;
         let host = Host::new();
-        host.echoing_toilet();
         std::fs::write(host.path("banner"), "\x1b[1mArt\x1b[0m\n").unwrap();
         let banner = Banner {
             file: host.path("banner").display().to_string(),
@@ -651,51 +672,61 @@ mod tests {
 
     #[tokio::test]
     async fn a_banner_file_goes_through_toilet_with_shlex_split_arguments() {
-        let _spawns = SPAWNS.lock().await;
         let host = Host::new();
-        host.echoing_toilet();
         std::fs::write(host.path("banner"), "Hello\n").unwrap();
         let banner = Banner {
             file: host.path("banner").display().to_string(),
-            file_toilet: r#"-f 'my font' -F "metal; rm -rf x" $HOME"#.into(),
+            file_toilet: r#"-f 'inv' -F "crop:border""#.into(),
             ..titled("peek")
         };
         let drawn = drawn(&banner, &host).await;
         assert_eq!(
             drawn.text,
-            "[-f]\n[my font]\n[-F]\n[metal; rm -rf x]\n[$HOME]\nHello\n\n"
+            "\u{250c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2510}\n\u{2502}Hello\u{2502}\n\u{2514}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2518}\n\n"
         );
         assert_eq!(drawn.warnings, Vec::<String>::new());
     }
 
     #[tokio::test]
     async fn a_banner_file_falls_back_to_its_text() {
-        let _spawns = SPAWNS.lock().await;
-        let host = Host::new();
+        let mut host = Host::new();
         std::fs::write(host.path("banner"), "Hello\n").unwrap();
+        let banner_file = host.path("banner").display().to_string();
         let with = |args: &str| Banner {
-            file: host.path("banner").display().to_string(),
+            file: banner_file.clone(),
             file_toilet: args.into(),
             ..Banner::default()
         };
-        let missing = drawn(&with("-f big"), &host).await;
-        assert_eq!(missing.text, "Hello\n\n");
-        assert_eq!(
-            missing.warnings,
-            ["toilet command not found. Cannot process banner file."]
-        );
-        host.echoing_toilet();
-        let unterminated = drawn(&with("-f 'big"), &host).await;
+        let unterminated = drawn(&with("-f 'inv"), &host).await;
         assert_eq!(unterminated.text, "Hello\n\n");
         assert_eq!(
             unterminated.warnings,
             ["Error parsing banner-file-toilet args: unterminated escape or quote"]
         );
-        stand_in(&host.tools.toilet, "echo oops; exit 2");
-        let failed = drawn(&with("-f big"), &host).await;
+        let failed = drawn(&with("-f nope"), &host).await;
         assert_eq!(failed.text, "Hello\n\n");
-        assert!(failed.warnings[0].starts_with("Error creating banner from file: "));
-        assert_eq!(failed.warnings[1], "Command output: oops\n");
+        assert_eq!(
+            failed.warnings,
+            [
+                "Error creating banner from file: toilet -f nope exited with code 255",
+                "Command output: error: could not load font nope\n"
+            ]
+        );
+        let refused = drawn(&with("-E svg"), &host).await;
+        assert_eq!(
+            refused.warnings[1],
+            "Command output: unknown export format `svg'\n"
+        );
+        host.tools.fonts.dir = host.path("no-figlet");
+        let missing = drawn(&with("-f inv"), &host).await;
+        assert_eq!(missing.text, "Hello\n\n");
+        assert_eq!(
+            missing.warnings,
+            [format!(
+                "no fonts in {}, cannot process banner file",
+                host.path("no-figlet").display()
+            )]
+        );
     }
 
     #[test]
@@ -747,14 +778,13 @@ mod tests {
     /// and show as U+FFFD raw (Difference 29).
     #[tokio::test]
     async fn any_readable_banner_file_is_shown() {
-        let _spawns = SPAWNS.lock().await;
         let host = Host::new();
-        host.echoing_toilet();
         let with = |file: &Path, args: &str| Banner {
             file: file.display().to_string(),
             file_toilet: args.into(),
             ..Banner::default()
         };
+        // An empty banner file; the test names /dev/null only to read it.
         let null = drawn(&with(Path::new("/dev/null"), ""), &host).await;
         assert_eq!(null.text, "\n");
         let fifo = host.path("fifo");
@@ -773,15 +803,11 @@ mod tests {
             drawn(&with(&latin1, ""), &host).await.text,
             "caf\u{fffd}\n\n"
         );
-        let passed = read_file(&with(&latin1, "-f big")).unwrap().unwrap();
+        let passed = read_file(&with(&latin1, "-f inv")).unwrap().unwrap();
         assert_eq!(passed, b"caf\xe9\n");
-        stand_in(&host.tools.toilet, "od -An -tx1");
-        let through = drawn(&with(&latin1, "-f big"), &host).await;
-        assert!(
-            through.text.contains("63 61 66 e9 0a"),
-            "{:?}",
-            through.text
-        );
+        // toilet reads the byte as Latin-1: U+00E9 drawn.
+        let through = drawn(&with(&latin1, "-f term"), &host).await;
+        assert_eq!(through.text, "caf\u{e9}\n\n");
     }
 
     #[test]
@@ -812,7 +838,7 @@ mod tests {
     #[test]
     fn a_given_font_must_be_term_or_a_font_file() {
         let host = Host::new();
-        std::fs::write(host.tools.here.join("local.flf"), "").unwrap();
+        std::fs::write(host.tools.fonts.cwd.join("local.flf"), "").unwrap();
         let font = |name: &str, given: bool| Banner {
             font: name.into(),
             font_given: given,
@@ -830,12 +856,12 @@ mod tests {
                 check(&font(name, true), &host.tools).unwrap_err(),
                 Error::InvalidFont {
                     font: name.into(),
-                    fonts: vec!["big".into(), "mono9".into(), "term".into()],
+                    fonts: vec!["big".into(), "inv".into(), "mono9".into(), "term".into()],
                 },
                 "{name}"
             );
         }
-        let absolute = host.tools.here.join("local").display().to_string();
+        let absolute = host.tools.fonts.cwd.join("local").display().to_string();
         std::assert_matches!(check(&font(&absolute, true), &host.tools), Ok(()));
     }
 
@@ -896,15 +922,17 @@ mod tests {
     }
 
     /// A change detector (kept as one, the maintainer, 2026-11-26): the
-    /// system's tools and fonts, as sb-go names them; the tests above use
-    /// stand-ins, so only this sees a name move.
+    /// system's font directory and boxes' global config, as the programs
+    /// name them; the tests above use temporary directories, so only this
+    /// sees a name move. It reads nothing.
     #[test]
-    fn the_system_tools_are_sb_gos() {
+    fn the_system_tools_are_the_programs() {
         let tools = Tools::system();
-        assert_eq!(tools.toilet, Path::new("toilet"));
-        assert_eq!(tools.boxes, Path::new("boxes"));
-        assert_eq!(tools.fonts, Path::new("/usr/share/figlet"));
-        assert_eq!(tools.here, Path::new(""));
+        assert_eq!(tools.fonts.dir, Path::new("/usr/share/figlet")); // a name, not read
+        assert_eq!(
+            tools.boxes.global_file,
+            Path::new("/etc/boxes/boxes-config") // a name, not read
+        );
         assert_eq!(TYPES.len(), 59);
     }
 }

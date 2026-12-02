@@ -182,6 +182,14 @@ you could trip over.
   the config checks and `sb restore` say so and to run `apt install
   --reinstall ca-certificates`, instead of a TLS builder error; bench no
   longer reports the server offline then.
+- **`sb motd` draws its banner itself,** with sb's own ports of toilet
+  and boxes, reading the fonts and the box design from where the programs
+  read them (`/usr/share/figlet`, boxes' config). `toilet` and `boxes`
+  aren't run any more. A title with non-ASCII letters shows them inside
+  the box at login instead of `?`; `--banner-file-toilet` takes toilet's
+  options, filters and the `-c` centring on every release, and refuses
+  the export formats that aren't terminal output; the fallback warnings
+  name the missing fonts or box config.
 - **`sb motd`'s default colours** are the GitHub Dark Colorblind palette
   (GitHub Primer's dark colorblind terminal colours) wherever motd.yml
   sets none: blue labels, values, successes and low bars, purple app

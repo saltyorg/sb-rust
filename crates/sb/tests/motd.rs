@@ -1,8 +1,10 @@
 //! `sb motd` through the built binary (motd spec, Testing strategy, "End
 //! to end"; module build M36, M37): the layout of the system sections,
 //! colour under Saltbox's `CLICOLOR_FORCE=1` with stdout piped, the
-//! selection error, an argument's parse error and `-v`'s notice; the banner through stand-in
-//! toilet and boxes first on `PATH` (M46). Root runs (`SB_TEST_ROOT=1`),
+//! selection error, an argument's parse error and `-v`'s notice; the
+//! banner through sb's toilet and boxes ports, on an invented font in the
+//! working directory and a boxes config named by `BOXES` (M46; motd
+//! decision 30). Root runs (`SB_TEST_ROOT=1`),
 //! each with its own log directory; a run as another user would relaunch
 //! through sudo. The system sections read the host's os-release, /proc
 //! and `uname(2)`, read-only; nothing here contacts a service.
@@ -15,7 +17,8 @@ use std::process::Output;
 
 /// `sb motd <args>` as root, stdout piped, logging to `logs`, with `env`.
 /// No banner unless `args` give a title or a banner file: an empty
-/// `--title` otherwise, so the host's toilet and boxes never run.
+/// `--title` otherwise, so the host's fonts and boxes config are never
+/// read.
 fn motd(args: &[&str], logs: &Path, env: &[(&str, &str)]) -> Output {
     let mut cmd = common::sb();
     cmd.arg("motd");
@@ -482,79 +485,102 @@ fn an_invalid_motd_yml_shows_the_config_line() {
     );
 }
 
-/// A directory of stand-ins for `PATH`: toilet prints its arguments, and
-/// boxes its own, then its stdin between `#` lines. Without `boxes`, only
-/// toilet is there; with neither, the directory is empty.
-fn stand_ins(toilet: bool, boxes: bool) -> tempfile::TempDir {
+/// A directory with an invented one-row font, `inv.flf` (each glyph its
+/// own character), found as toilet's `./inv`, and a boxes config with an
+/// invented `peek`, named by `BOXES`; nothing of the host's is read.
+fn banner_dir() -> tempfile::TempDir {
     let dir = temp();
-    let write = |name: &str, body: &str| {
-        let path = dir.path().join(name);
-        sb_cli_core::testing::write_program(&path, format!("#!/bin/sh\n{body}\n"));
-    };
-    if toilet {
-        write("toilet", r#"echo "toilet $*""#);
+    let mut font = String::from("flf2a$ 1 1 3 -1 0\n");
+    for code in 32u8..127 {
+        match code {
+            b' ' => font.push_str("$@\n"),
+            b'@' => font.push_str("@#\n"),
+            _ => {
+                font.push(char::from(code));
+                font.push_str("@\n");
+            }
+        }
     }
-    if boxes {
-        write("boxes", r#"echo "boxes $*"; echo '#'; cat; echo '#'"#);
-    }
+    font.push_str(&"?@\n".repeat(7));
+    std::fs::write(dir.path().join("inv.flf"), font).expect("font");
+    std::fs::write(
+        dir.path().join("boxes-config"),
+        "BOX peek\nsample\n  x\nends\nshapes {\n  nw (\"+\") n (\"-\") ne (\"+\")\n  \
+         e (\"|\") se (\"+\") s (\"-\") sw (\"+\") w (\"|\")\n}\nelastic (n, e, s, w)\nEND peek\n",
+    )
+    .expect("boxes config");
     dir
 }
 
-/// The title through toilet and boxes, then a blank line (sb-go's
-/// `fmt.Println`), then the sections (motd spec, Command flow step 5).
+/// `sb motd` as [`motd`], from `dir` with `BOXES` naming its config.
+fn motd_in(args: &[&str], logs: &Path, dir: &Path, boxes: &Path) -> Output {
+    let mut cmd = common::sb();
+    cmd.arg("motd")
+        .args(args)
+        .current_dir(dir)
+        .env("SB_LOG_DIR", logs)
+        .env("BOXES", boxes);
+    cmd.output().expect("run sb")
+}
+
+const BOXED: &str =
+    "+-----------------------+\n|        Saltbox        |\n+-----------------------+\n";
+
+/// The title through toilet's and boxes' ports, then a blank line
+/// (sb-go's `fmt.Println`), then the sections (motd spec, Command flow
+/// step 5).
 #[test]
 fn the_banner_comes_first_through_toilet_and_boxes() {
     if !root_gate::requested() {
         return;
     }
     let logs = temp();
-    let tools = stand_ins(true, true);
-    // The stand-ins first; the boxes stand-in needs `cat`.
-    let path = format!(
-        "{}:{}",
-        tools.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let out = motd(
-        &["--title", "Saltbox", "--kernel"],
+    let dir = banner_dir();
+    let config = dir.path().join("boxes-config");
+    let out = motd_in(
+        &["--title", "Saltbox", "--font", "inv", "--kernel"],
         logs.path(),
-        &[("PATH", &path)],
+        dir.path(),
+        &config,
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(
-        stdout.starts_with("boxes -d peek -a hc -p h8\n#\ntoilet -f ivrit Saltbox\n#\n\nKernel:  "),
+        stdout.starts_with(&format!("{BOXED}\nKernel:  ")),
         "{stdout:?}"
     );
     assert_eq!(text(&out.stderr), "");
-    let out = motd(
+    let out = motd_in(
         &[
             "--title", "Saltbox", "--type", "none", "--font", "term", "--kernel",
         ],
         logs.path(),
-        &[("PATH", &path)],
+        dir.path(),
+        &config,
     );
     assert!(
-        text(&out.stdout).starts_with("toilet -f term Saltbox\n\nKernel:  "),
+        text(&out.stdout).starts_with("Saltbox\n\nKernel:  "),
         "{:?}",
         text(&out.stdout)
     );
 }
 
-/// Without toilet, sb-go's fallback and its warning; without boxes,
-/// toilet's banner alone and a warning (Command flow step 5).
+/// A boxes config that isn't where `BOXES` says: boxes' own message, and
+/// sb-go's fallback; fonts that aren't there: the file's text and a
+/// warning naming the directory (Command flow step 5; Difference 44).
 #[test]
-fn missing_tools_fall_back_with_a_warning() {
+fn missing_files_fall_back_with_a_warning() {
     if !root_gate::requested() {
         return;
     }
     let logs = temp();
-    let none = stand_ins(false, false);
-    let path = none.path().display().to_string();
-    let out = motd(
-        &["--title", "Saltbox", "--kernel"],
+    let dir = banner_dir();
+    let nowhere = dir.path().join("nowhere");
+    let out = motd_in(
+        &["--title", "Saltbox", "--font", "inv", "--kernel"],
         logs.path(),
-        &[("PATH", &path)],
+        dir.path(),
+        &nowhere,
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(
@@ -564,66 +590,87 @@ fn missing_tools_fall_back_with_a_warning() {
     );
     assert_eq!(
         text(&out.stderr),
-        "warning: toilet command not found, using fallback banner\n"
+        format!(
+            "warning: Error running boxes: boxes -d peek -a hc -p h8 exited with code 1\n\
+             warning: Boxes stderr: boxes: Couldn't find config file at '{}' from BOXES \
+             environment variable\\n\n",
+            nowhere.display()
+        )
     );
-    let toilet = stand_ins(true, false);
-    let path = toilet.path().display().to_string();
-    let out = motd(
-        &["--title", "Saltbox", "--kernel"],
-        logs.path(),
-        &[("PATH", &path)],
-    );
-    assert!(
-        text(&out.stdout).starts_with("toilet -f ivrit Saltbox\n\nKernel:  "),
-        "{:?}",
-        text(&out.stdout)
-    );
-    assert_eq!(
-        text(&out.stderr),
-        "warning: boxes command not found, using toilet only\n"
-    );
-}
-
-/// A banner file is printed raw, or through toilet with its arguments
-/// as argv; an unreadable one is sb-go's error, exit 1.
-#[test]
-fn a_banner_file_is_printed_or_drawn() {
-    if !root_gate::requested() {
-        return;
-    }
-    let logs = temp();
-    let tools = stand_ins(true, true);
-    let path = tools.path().display().to_string();
-    let file = tools.path().join("banner.txt");
+    let file = dir.path().join("banner.txt");
     std::fs::write(&file, "Welcome\n").expect("banner");
-    let file = file.display().to_string();
-    let out = motd(
-        &["--banner-file", &file, "--kernel"],
+    let no_fonts = dir.path().join("no-fonts");
+    let args = format!("-d {} -f x", no_fonts.display());
+    let out = motd_in(
+        &[
+            "--banner-file",
+            &file.display().to_string(),
+            "--banner-file-toilet",
+            &args,
+            "--kernel",
+        ],
         logs.path(),
-        &[("PATH", &path)],
+        dir.path(),
+        &dir.path().join("boxes-config"),
     );
     assert!(
         text(&out.stdout).starts_with("Welcome\n\nKernel:  "),
         "{:?}",
         text(&out.stdout)
     );
-    let out = motd(
+    assert_eq!(
+        text(&out.stderr),
+        format!(
+            "warning: no fonts in {}, cannot process banner file\n",
+            no_fonts.display()
+        )
+    );
+}
+
+/// A banner file is printed raw, or drawn through toilet's port with its
+/// arguments; an unreadable one is sb-go's error, exit 1.
+#[test]
+fn a_banner_file_is_printed_or_drawn() {
+    if !root_gate::requested() {
+        return;
+    }
+    let logs = temp();
+    let dir = banner_dir();
+    let config = dir.path().join("boxes-config");
+    let file = dir.path().join("banner.txt");
+    std::fs::write(&file, "Welcome\n").expect("banner");
+    let file = file.display().to_string();
+    let out = motd_in(
+        &["--banner-file", &file, "--kernel"],
+        logs.path(),
+        dir.path(),
+        &config,
+    );
+    assert!(
+        text(&out.stdout).starts_with("Welcome\n\nKernel:  "),
+        "{:?}",
+        text(&out.stdout)
+    );
+    let out = motd_in(
         &[
             "--banner-file",
             &file,
             "--banner-file-toilet",
-            "-f 'my font'",
+            "-f term -F crop:border",
             "--kernel",
         ],
         logs.path(),
-        &[("PATH", &path)],
+        dir.path(),
+        &config,
     );
     assert!(
-        text(&out.stdout).starts_with("toilet -f my font\n\nKernel:  "),
+        text(&out.stdout).starts_with(
+            "\u{250c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2510}\n\u{2502}Welcome\u{2502}\n"
+        ),
         "{:?}",
         text(&out.stdout)
     );
-    let missing = tools.path().join("missing").display().to_string();
+    let missing = dir.path().join("missing").display().to_string();
     let out = motd(&["--banner-file", &missing, "--kernel"], logs.path(), &[]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "");

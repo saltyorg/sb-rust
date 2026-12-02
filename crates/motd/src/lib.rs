@@ -460,11 +460,12 @@ pub async fn report_from(
     banner::check(&options.banner, &sources.banner)?;
     let file = banner::read_file(&options.banner)?;
     let tools = sources.banner.clone();
-    // Biased: the banner's child starts before `report_with` reads
-    // motd.yml (see there).
+    let colour = colours.on;
+    // Biased: the banner's blocking task starts before `report_with`
+    // reads motd.yml (see there).
     let (drawn, lines) = tokio::join!(
         biased;
-        banner::draw(&options.banner, file, &tools),
+        banner::draw(&options.banner, file, &tools, colour),
         report_with(chosen, colours, sources, load, options.share),
     );
     Ok(Report {
@@ -474,8 +475,9 @@ pub async fn report_from(
 }
 
 /// Where the sections that ask a daemon look: Docker's and Traefik's
-/// settings, with the run's proxy, and systemd's bus; and the banner's toilet,
-/// boxes and fonts. The tests point them at fakes and stand-ins. No
+/// settings, with the run's proxy, and systemd's bus; and where the
+/// banner's ports read their fonts and box design. The tests point them at
+/// fakes and temporary directories. No
 /// `Default`: the bus is always chosen, so no test lists the host's
 /// services by accident.
 #[derive(Debug)]
@@ -492,7 +494,7 @@ const CONFIG_KEY: &str = "Config:";
 /// [`report`] with the sections chosen, their sources and motd.yml's
 /// reader given, not read from the environment (the tests' fakes).
 /// motd.yml is read here, at the first poll, so `report_from`'s
-/// `tokio::join!` has started the banner's child first: it is `biased`,
+/// `tokio::join!` has started the banner's blocking task first: it is `biased`,
 /// polling its futures in the order written, where by default it rotates
 /// which one goes first
 /// (<https://docs.rs/tokio/1.54.1/tokio/macro.join.html#fairness>).
@@ -1604,12 +1606,13 @@ mod tests {
         assert_eq!(text, "Config:    x\nServices:  Docker   failed\n\n");
     }
 
-    /// The banner is drawn while the sections are collected (decision 25):
-    /// a toilet and a unit listing that each take 2 s end together in well
-    /// under 4 s, the banner first.
+    /// The banner comes first and adds no time (decision 25): drawn on the
+    /// blocking pool beside a unit listing that takes 2 s, the run ends
+    /// well under 4 s with the banner before the sections. (In process the
+    /// banner takes about a millisecond, so the overlap itself can't be
+    /// seen, only that the banner costs the run nothing.)
     #[tokio::test]
-    async fn the_banner_is_drawn_while_the_sections_are_collected() {
-        let _spawns = packages::tests::SPAWNS.lock().await;
+    async fn the_banner_comes_first_and_adds_no_time() {
         let dir = tempfile::tempdir().unwrap();
         let bus = FakeBus::start(World {
             units: vec![Unit::new("docker.service", "failed", "failed")],
@@ -1620,8 +1623,6 @@ mod tests {
             .into(),
             ..World::default()
         });
-        let toilet = dir.path().join("toilet");
-        packages::tests::stand_in(&toilet, "sleep 2; echo BANNER");
         let theme = Theme::plain();
         let colours = Colours {
             theme: &theme,
@@ -1632,7 +1633,7 @@ mod tests {
             banner: banner::Banner {
                 title: "T".into(),
                 kind: "none".into(),
-                font: "ivrit".into(),
+                font: "term".into(),
                 ..banner::Banner::default()
             },
             ..Options::default()
@@ -1642,8 +1643,17 @@ mod tests {
             systemd: Systemd::new().with_bus(bus.bus()),
             logins: no_logins(),
             banner: banner::Tools {
-                toilet,
-                ..banner::Tools::system()
+                fonts: sb_toilet::FontPaths {
+                    dir: dir.path().join("figlet"),
+                    cwd: dir.path().to_path_buf(),
+                },
+                boxes: sb_boxes::Lookup {
+                    boxes: None,
+                    home: None,
+                    xdg_config_home: None,
+                    global_file: dir.path().join("boxes-config"),
+                    global_dirs: Vec::new(),
+                },
             },
         };
         let started = std::time::Instant::now();
@@ -1651,65 +1661,11 @@ mod tests {
             .await
             .unwrap();
         let elapsed = started.elapsed();
-        assert_eq!(report.text, "BANNER\n\nServices:  Docker   failed\n\n");
+        assert_eq!(report.text, "T\n\nServices:  Docker   failed\n\n");
         assert!(
             elapsed < std::time::Duration::from_millis(3500),
             "{elapsed:?}"
         );
-    }
-
-    /// The banner's toilet starts before motd.yml is read: the reading
-    /// stand-in waits up to 5 s for the toilet stand-in's mark, and sees
-    /// it.
-    #[tokio::test]
-    async fn the_banner_starts_before_the_config_is_read() {
-        let _spawns = packages::tests::SPAWNS.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let mark = dir.path().join("toilet-started");
-        let bus = FakeBus::start(World::default());
-        let toilet = dir.path().join("toilet");
-        packages::tests::stand_in(&toilet, &format!("touch '{}'; echo BANNER", mark.display()));
-        let theme = Theme::plain();
-        let colours = Colours {
-            theme: &theme,
-            on: false,
-        };
-        let options = Options {
-            sections: vec![Section::Services],
-            banner: banner::Banner {
-                title: "T".into(),
-                kind: "none".into(),
-                font: "ivrit".into(),
-                ..banner::Banner::default()
-            },
-            ..Options::default()
-        };
-        let sources = Sources {
-            docker: docker::Settings::default(),
-            systemd: Systemd::new().with_bus(bus.bus()),
-            logins: no_logins(),
-            banner: banner::Tools {
-                toilet,
-                ..banner::Tools::system()
-            },
-        };
-        let load = || {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !mark.exists() && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            let seen = if mark.exists() {
-                "started"
-            } else {
-                "not started"
-            };
-            config::Loaded {
-                motd: None,
-                line: Some(format!("toilet {seen}")),
-            }
-        };
-        let report = report_from(&options, colours, sources, load).await.unwrap();
-        assert!(report.text.contains("toilet started\n"), "{}", report.text);
     }
 
     /// The providers' client is started early only when a chosen section

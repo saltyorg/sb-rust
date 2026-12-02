@@ -111,6 +111,17 @@ completion files call a command sb doesn't have.
   a warning", and redaction is `[REDACTED]`. A colour motd.yml doesn't
   set comes from the GitHub Dark Colorblind palette instead of sb-go's
   charmtone defaults, and `--generate-config` writes those colours.
+- **motd's banner** is drawn by sb, not by `toilet` and `boxes`: the
+  same fonts and designs, read from the host. Inside the box a title's
+  non-ASCII letters show at login, where boxes printed `?`; an emoji with a
+  variation selector widens the box by a column; colour codes inside a
+  boxed title follow sb's colour setting. In `--banner-file-toilet`, `-c`
+  works on every release, and `-E` other than `utf8`, `utf8cr` or `ansi`
+  (and `--irc`, `--html`) is refused with toilet's error. The fallback
+  warnings read `no fonts in /usr/share/figlet, using fallback banner` and
+  `no boxes config file found, using toilet only`. The files decide, not
+  the programs: after `apt remove boxes` (not purge), the config file
+  stays and the box is still drawn.
 - **Announcements** join line breaks inside a paragraph, as Markdown does.
 - **A blank line before the prompt** on a terminal, after every run's
   last line (never in a pipe or a log, so scripts see the same bytes).

@@ -158,7 +158,8 @@ listed below.
      cli-core's blocking pool, still beside collection (decision 25),
      with the same inputs and the same fallbacks:*
      - *The title is `sb_toilet::run(["-f", <font>, <title>])` with
-       `FontPaths::system()`, then, unless the type is `none` or empty,
+       `/usr/share/figlet` and the working directory (an unreadable one
+       left relative, as before), then, unless the type is `none` or empty,
        `sb_boxes::draw(<type>, <toilet's output>, padding 8, colour as
        sb's stdout)` with `Lookup::from_env()`: the same `toilet -f
        <font> <title> | boxes -d <type> -a hc -p h8`, argument for
@@ -890,9 +891,11 @@ they hold for sb-go too, which ran the same programs.
     in every design.
 40. **No child process for the banner.** toilet and boxes aren't run, so
     whatever `toilet` or `boxes` is first on `PATH` (a wrapper, a newer
-    build in `/usr/local/bin`) no longer matters, and nothing has the 5 s
-    timeout. The files are read with limits instead (each crate's spec,
-    "Limits"): a font or design file that is a FIFO or another non-regular
+    build in `/usr/local/bin`) no longer matters. The files are read with
+    limits instead (each crate's spec, "Limits"), and the drawing keeps the
+    children's 5 s as a backstop: past it the banner is `--- <title> ---`
+    with `Error creating banner: timed out after 5s`, the drawing left
+    behind: a font or design file that is a FIFO or another non-regular
     file, or one over the size limits, doesn't load (toilet's `could not
     load font`, boxes' messages), where the program blocked until sb's
     timeout or read it; a canvas or output past the limits fails with
