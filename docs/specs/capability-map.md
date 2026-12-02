@@ -197,6 +197,7 @@ GitHub API (last push, archived flag).
 | Versions | `semver` | 1.0.28 | 253M | Masterminds/semver | untested |
 | Fuzzy match | `strsim` | 0.11.1 (stable, low churn) | 258M | levenshtein | untested |
 | Shell quoting | `shlex` | 2.0.1 / 2026-05 | 311M | go-shellquote | untested |
+| motd's banner (FIGlet/TOIlet fonts, boxes designs) | sb's own ports, `sb-toilet` and `sb-boxes` ([ADR-035](../decisions/ADR-035-own-toilet-and-boxes-ports.md)), on `flate2` (the zipped and gzipped fonts) and `fancy-regex` (boxes' replace rules; lookaround as PCRE2 has it), reading the host's fonts and design file. *Added 2026-12-02 (the maintainer).* | fancy-regex 0.20.2 / 2026-11; flate2 1.1.10 | 120.9M (fancy-regex) | the `toilet` and `boxes` children (motd/banner.go) | the banner research (2026-12-02): ports byte-identical on 22.04, 24.04 and 26.04; the toilet and boxes specs |
 | PTY | `portable-pty` (wezterm). *Tests only since 2026-11-18: exec's unused `pty` was removed (exec decision 15); sb's and tui's PTY tests keep it as a dev-dependency.* | 0.9.0 / repo active 2026-10 | 14M | creack/pty | proto-musl, proto-runner |
 | Unix syscalls | `rustix` (the workspace's `fs`, `process`, `stdio`, `system` (sb-host's `uname(2)`, host spec assumption 3) and `termios`; sb-host adds `event`, for the follow's wake wait, `journal::FollowWait`, journal spec decision 12, and so does sb-journal's `testing` feature) | 1.1.6 / 2026-10 | 320M | x/sys | proto-runner, sb-host |
 | User lookup | `nix` (`user` only, no default features). *0.31.3 since 2026-11-18 (the maintainer), once exec decision 15 left portable-pty, which links 0.28, in test builds only. The binary has 0.31 alone; test builds also carry portable-pty's 0.28. 0.31.4 (2026-11-16) and 0.32.0 (2026-11-14) change nothing in `unistd::User`; 0.32 would be a new choice.* | 0.32.0 / 2026-11 (checked 2026-11-18; sb: 0.31.3) | 244M | os/user | sb-host (the systemd-coredump user's uid, `journal::coredump_uid`; the ownership user's uid and gid, `owner`; host spec, Tech Stack) |
@@ -250,6 +251,10 @@ GitHub API (last push, archived flag).
 - `self_update`: active, but pulls in archive/extraction stacks we don't need.
 - `inquire`/`cliclack`: viable, but `dialoguer` shares the console-rs stack
   with `indicatif`.
+- `figlet-rs` 1.0.0, `rusty-figlet` 0.3.5 and `libcaca-rs` 0.1.0 for
+  motd's banner (2026-12-02, ADR-035): 31, 1 and 25 of 40 fonts
+  identical to toilet for `Saltbox`; figlet-rs's zip 0.6.6 fails
+  cargo-deny (six RUSTSEC advisories); no crate reads boxes' designs.
 
 ## Modules
 
@@ -266,7 +271,9 @@ GitHub API (last push, archived flag).
 | `ansible` | Playbook execution with tags, tag listing/cache, `install`/`list` ([ansible spec](ansible.md)) | exec, host, repo, term-ui, cli-core; deny.toml follows. *Amended 2026-11-13 by the ansible spec.* | ansible, cmd/install, cmd/list |
 | `config` | Saltbox YAML: strict schema loading (drift fails loudly), position-carrying validation collecting all issues, `pattern` and `additionalProperties` support, `validate-config`; facts with a line-preserving writer (round-trip tests), locking and drift detection | cli-core, term-ui (validate-config); exec, host, ansible, release from the facts half and `sb update` on (config spec) | saltbox, facts |
 | `docker` | ps, the container list (kept live by the event stream) and log streams via bollard; start/stop/restart via the Saltbox Docker controller's HTTP API after a `systemctl` check (docker spec) | cli-core, term-ui; exec and an HTTP client from start/stop/restart on | cmd/docker* |
-| `motd` | System facts (/proc, sysfs, syscalls), packages, logins, disks, services, containers and Traefik, plus media-server and downloader providers (thin reqwest clients), collected in parallel under the login's time budget ([motd spec](motd.md)). *Amended 2026-11-13 by the motd spec.* | cli-core, term-ui, exec, host, config, docker | motd |
+| `motd` | System facts (/proc, sysfs, syscalls), packages, logins, disks, services, containers and Traefik, plus media-server and downloader providers (thin reqwest clients), collected in parallel under the login's time budget ([motd spec](motd.md)). *Amended 2026-11-13 by the motd spec.* | cli-core, term-ui, exec, host, config, docker; toilet, boxes (*added 2026-12-02*, motd decision 30) | motd |
+| `toilet` (`sb-toilet`) | sb's port of toilet 0.3 and the parts of libcaca 0.99.beta20 it draws with: toilet's command line, fonts read from the host, filters, terminal exports ([toilet spec](toilet.md); [ADR-035](../decisions/ADR-035-own-toilet-and-boxes-ports.md)). *Added 2026-12-02 (the maintainer).* | — (used by motd alone) | motd/banner.go's `toilet` child |
+| `boxes` (`sb-boxes`) | sb's port of boxes 2.3.2's drawing for `-a hc -p h<n>`: its config lookup, the whole config grammar, replace rules, generation ([boxes spec](boxes.md); ADR-035). *Added 2026-12-02 (the maintainer).* | — (used by motd alone) | motd/banner.go's `boxes` child |
 | `tui` | ratatui screens: one shared streaming log viewer (docker and systemd) with an inline fallback; fact editor (modal editor, mouse); edit picker; announcements viewer (tui-markdown, announcement list, tui-scrollview). Mouse via recorded layout rects on all screens ([tui spec](tui.md)) | docker, host, config | cmd/logs, cmd/dockerLogs, cmd/edit, factui, saltbox/announcements |
 | `ops` | Workflow commands: setup, update, branch, branch-sandbox, reinstall-*, update-venv, restore, diag, bench, gha ([ops spec](ops.md)) | all of the above as needed | remaining cmd/* |
 | `completion` | Dynamic completion via `CompleteEnv` (one tag completer reading the tag cache); install writes the generated per-shell registration stub ([completion spec](completion.md)) | cli-core, exec, term-ui, ansible, config (the facts reader, for `sb fact get`'s completers); deny.toml's wrappers follow. *Amended 2026-11-13 and 2026-11-22 by the completion spec.* | completion, cmd/tag_completion |
@@ -280,7 +287,8 @@ logs, edit and facts can be built and tested without a terminal.
 2. `host` → `repo`, `release`
 3. `python-env`, `ansible`
 4. `config`, `docker`
-5. `motd`, `completion`
+5. `motd`, `completion`; later `toilet` and `boxes`, then motd's banner
+   on them (*added 2026-12-02*)
 6. `tui`
 7. `ops`
 
