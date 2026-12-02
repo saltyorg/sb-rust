@@ -15,25 +15,47 @@ root only with `SB_LOG_DIR` in `target/` or the scratchpad.
 
 ## sb-toilet
 
-- [ ] 1: font files, the term font, and the capture script.
-- [ ] 2: FIGfonts.
-- [ ] 3: toilet's options and stdin.
-- [ ] 4: filters, colours and exports.
-- [ ] 5: limits and hostile input (security-auditor).
+- [x] 1: font files, the term font, and the capture script.
+- [x] 2: FIGfonts.
+- [x] 3: toilet's options and stdin.
+- [x] 4: filters, colours and exports.
+- [x] 5: limits and hostile input (security-auditor).
 - [ ] Checkpoint A: `full`; the matrix on 22.04, 24.04 and 26.04.
 
 ## sb-boxes
 
-- [ ] 6: the config, its lookup and its messages, and the capture script.
-- [ ] 7: drawing and replace rules; fancy-regex 0.20.2's size measured.
-- [ ] 8: colour, widths and limits (security-auditor).
+- [x] 6: the config, its lookup and its messages, and the capture script.
+- [x] 7: drawing and replace rules; fancy-regex 0.20.2's size measured.
+- [x] 8: colour, widths and limits (security-auditor).
 - [ ] Checkpoint B: `full`; the matrix on the three releases.
 
 ## sb motd
 
-- [ ] 9: the title through the ports; fallbacks; stand-ins out; size
+- [x] 9: the title through the ports; fallbacks; stand-ins out; size
       against the ratchet (security-auditor).
-- [ ] 10: the banner file through the port, `-c` included.
-- [ ] 11: time before and after; CHANGELOG, MIGRATING.
+- [x] 10: the banner file through the port, `-c` included.
+- [x] 11: time before and after; CHANGELOG, MIGRATING.
 - [ ] Checkpoint C: `full`; both matrices; the banner end to end in
       containers on the three releases.
+
+## Measured (2026-12-02)
+
+- Production glibc binary (cross, the gate's build): 23,119,648 bytes,
+  under the ratchet's 23,722,171.
+- In a `ubuntu:24.04` container with figlet, toilet and boxes, against
+  the previous production binary: `sb motd --distro --kernel --title
+  Saltbox --font ivrit --type parchment` 7.7 ms to 4.7 ms (mean of 30);
+  `sb --help` 2.6 ms and `sb version` 2.7 ms, unchanged.
+- The ports' matrices: sb-toilet 548 of 548 cases on each release;
+  sb-boxes 1921 of 1921 on 26.04, and on 24.04 and 22.04 identical but
+  for boxes built against those releases' older libraries (boxes spec,
+  success criterion 2).
+- The banner end to end in containers on 22.04, 24.04 and 26.04: the
+  default banner equals the packaged programs' byte for byte; the glyphs
+  show where the packaged boxes writes `?`; the fallbacks and warnings
+  on a default install and with fonts but no boxes; `-F border:gay`, `-c`
+  and a refused `-E svg`.
+- Open: the full gate's mutation step. Without a `MUTATION_TESTERS`
+  entry for the two crates (a floor finding, the maintainer's to
+  approve), each of their few thousand mutants is judged by every crate's
+  tests, which takes days.
