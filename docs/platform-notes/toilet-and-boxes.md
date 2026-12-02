@@ -55,7 +55,8 @@ was downloaded), one per release, with the packages above:
 
 - **The same program on every release,** toilet 0.3's source with
   Debian's build patches, but 26.04's 0.3-5 adds Debian's
-  `add-center-option.patch`: `-c`/`--center` and a `center` filter, which
+  `add-center-option.patch` (salsa's tag `debian/0.3-5`, SHA-256
+  `2e964e337c605c89…`): `-c`/`--center` and a `center` filter, which
   read the width from fd 1 when it is a terminal. On 22.04 and 24.04,
   `-c` is `toilet: invalid option -- 'c'` (exit 1) and `-F center`
   ``unknown filter near `center'`` (exit 255).

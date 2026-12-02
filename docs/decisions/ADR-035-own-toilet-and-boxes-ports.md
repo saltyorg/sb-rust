@@ -2,8 +2,8 @@
 
 ## Status
 
-Proposed (the maintainer's decision of 2026-12-02; the specs are drafts
-for approval). Supersedes motd decision 1 (toilet and boxes as children);
+Accepted (the maintainer, 2026-12-02, with the toilet and boxes specs;
+Debian's `-c` ported and the fallback warnings reworded the same day). Supersedes motd decision 1 (toilet and boxes as children);
 motd decision 30 records the change in the motd spec.
 
 ## Date
@@ -42,6 +42,7 @@ release:
 |---|---|---|---|
 | toilet ([cacalabs/toilet](https://github.com/cacalabs/toilet)) | 0.3 (no tags in the repository; the source Ubuntu's `toilet_0.3.orig.tar.gz` holds) | [`57eff2e09293783e1ed78ce45e793a3f016215ac`](https://github.com/cacalabs/toilet/commit/57eff2e09293783e1ed78ce45e793a3f016215ac), 2013-09-18 | WTFPL-2 |
 | libcaca ([cacalabs/libcaca](https://github.com/cacalabs/libcaca)) | [`v0.99.beta20`](https://github.com/cacalabs/libcaca/releases/tag/v0.99.beta20) | `373c88b9890e67bde91e6acb8f1c442e847d1203`, 2021-10-19 | WTFPL-2 |
+| Debian's `add-center-option.patch` for toilet ([salsa](https://salsa.debian.org/debian/toilet)) | toilet 0.3-5 (26.04's package) | tag `debian/0.3-5`, [the patch](https://salsa.debian.org/debian/toilet/-/raw/debian/0.3-5/debian/patches/add-center-option.patch), SHA-256 `2e964e337c605c89a20f3c03de3a4da1cd3ab26896c1de5ba9e8a71e6d04c9f1` | WTFPL-2 |
 | boxes ([ascii-boxes/boxes](https://github.com/ascii-boxes/boxes)) | [`v2.3.2`](https://github.com/ascii-boxes/boxes/releases/tag/v2.3.2) | `cebddf7abf4d6a5e0846678263f9e420424b57bd`, 2026-08-29 | GPL-3.0-only |
 
 Unreleased work after these is not ported: toilet's default branch
@@ -56,17 +57,17 @@ What is kept (the maintainer, 2026-12-02):
   boxes' own lookup order, `/etc/boxes/boxes-config` at a login with no
   `HOME`. Nothing is bundled, so users' fonts and edited designs keep
   working and each release keeps its own design file.
-- **The fallbacks and their warnings:** no fonts' directory takes the
-  missing-toilet path (`--- <title> ---`), no boxes config the
-  missing-boxes path (toilet's output alone).
+- **The fallbacks:** no fonts' directory takes the missing-toilet path
+  (`--- <title> ---`), no boxes config the missing-boxes path (toilet's
+  output alone), each with a warning naming what is missing.
 - **The programs' messages and exit codes:** an unknown font `error:
   could not load font <font>`, 255; an unknown design `boxes: unknown box
   design -- <type>`, 1; and every other message byte for byte, inside
   motd's unchanged warnings.
 - **`--banner-file-toilet`:** every toilet option that draws to a
   terminal: fonts, `-d`, `-w`, `-t`, the render modes, every filter, the
-  `utf8`, `utf8cr` and `ansi` exports, `-h`, `-v`, `-I`, and getopt's
-  messages.
+  `utf8`, `utf8cr` and `ansi` exports, `-h`, `-v`, `-I`, getopt's
+  messages, and Debian's `-c`/`--center` with its `center` filter.
 
 What is refused or changed:
 - **Export formats** other than the three: toilet's ``unknown export
@@ -76,8 +77,10 @@ What is refused or changed:
   decision).
 - **Measured, from the single engine** (motd Difference 41): an emoji
   with a variation selector is two columns wide (boxes 2.3.2); escape
-  sequences in a boxed title follow sb's colour decision; 26.04's
-  Debian-only `-c`/`--center` is toilet 0.3's error (open question Q2).
+  sequences in a boxed title follow sb's colour decision; Debian's
+  `-c`/`--center`, ported, works on 22.04 and 24.04 too.
+- **The fallback warnings name what is missing** (motd Difference 44),
+  since no command runs.
 
 ## Evidence
 
@@ -133,7 +136,8 @@ packages (2026-12-02; [platform note](../platform-notes/toilet-and-boxes.md)):
 The reading here is the project's, not legal advice.
 - toilet and libcaca are WTFPL-2, which lets sb's GPL-3.0-only crate port
   them; each module names the file it ports and Sam Hocevar's copyright.
-  Debian's center patch (Q2) is WTFPL-2 too.
+  Debian's center patch is WTFPL-2 too (`debian/copyright`); its module
+  names it and its author, Kirill Rekhov.
 - boxes 2.3.2 is GPL-3.0-only, the workspace's own licence; `sb-boxes`
   keeps boxes' copyright notice (Thomas Jensen and the boxes contributors)
   in each ported module.

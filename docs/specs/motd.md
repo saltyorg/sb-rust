@@ -171,8 +171,11 @@ listed below.
        and its directory doesn't exist) takes the missing-toilet path,
        `--- <title> ---` or the file's text raw, with today's warning;
        sb-boxes' `NoConfig` takes the missing-boxes path, toilet's output
-       alone with today's warning. The warnings' wording is open question
-       Q1.*
+       alone with today's warning. The warnings name what is missing
+       (Difference 44): `no fonts in <dir>, using fallback banner`, `no
+       fonts in <dir>, cannot process banner file` and `no boxes config
+       file found, using toilet only`, `<dir>` being the font directory
+       looked in.*
      - *Every other failure takes the failing-child path with today's
        warnings: `Error running toilet: …`, `Error creating banner: …`
        with `Command output: …`, `Error creating banner from file: …`,
@@ -872,7 +875,7 @@ never reach stdout, stderr or the run log.
     `Config:` line at login; validate-config, `sb edit` and `sb update`
     still load it and check the file.
 
-Differences 39 to 43 come with decision 30 (the maintainer, 2026-12-02;
+Differences 39 to 44 come with decision 30 (the maintainer, 2026-12-02;
 ADR-035). Each was measured on 22.04, 24.04 and 26.04 against the
 release's own `toilet` and `boxes` (docs/platform-notes/toilet-and-boxes.md);
 they hold for sb-go too, which ran the same programs.
@@ -911,9 +914,11 @@ they hold for sb-go too, which ran the same programs.
       off. boxes 2.1.1 and 2.2.1 (22.04, 24.04) always kept them; 2.3.1
       (26.04) took them out unless `TERM` named a terminal with 8 colours,
       which at the login it never does;
-    - **26.04's `-c`/`--center` and `-F center`** (a Debian patch, not
-      upstream) in `--banner-file-toilet` give toilet 0.3's errors, as on
-      22.04 and 24.04 today (open question Q2);
+    - **`-c`/`--center` and `-F center`** (Debian's patch, ported; the
+      maintainer, 2026-12-02) work in `--banner-file-toilet` on every
+      release: kept on 26.04, and new on 22.04 and 24.04, where toilet
+      refused them (`toilet: invalid option -- 'c'`, exit 1; ``unknown
+      filter near `center'``, exit 255);
     - **a user's `~/.boxes` holding `parent :global:`** loads on 22.04
       too, where boxes 2.1.1 refused it; at the login, with no `HOME`, no
       user file is read on any release.
@@ -926,6 +931,15 @@ they hold for sb-go too, which ran the same programs.
     banner is the file's text with the failing-toilet warnings, where
     toilet wrote HTML, SVG, PostScript, a TGA image or troff into the
     login. `-E list` lists the three formats kept.
+44. **The fallback warnings name what is missing** (the maintainer,
+    2026-12-02). Where sb-go's motd said `toilet command not found, using
+    fallback banner`, `toilet command not found. Cannot process banner
+    file.` and `boxes command not found, using toilet only`, sb says `no
+    fonts in /usr/share/figlet, using fallback banner` (or the directory
+    `-d` named), `no fonts in <dir>, cannot process banner file` and `no
+    boxes config file found, using toilet only`: no command runs any
+    more, and installing `toilet` alone doesn't bring `ivrit`, which is
+    figlet's.
 
 ### Scope
 
@@ -1616,7 +1630,7 @@ Nothing touches a real host's state, and every fixture is synthetic.
     than `utf8`, `utf8cr` and `ansi` are refused with toilet's error.
     The text is always UTF-8 (Difference 39). Measured on each release's
     files against its packages: identical for sb's calls but for
-    Differences 39 to 43. Why: the banner works the same with or without
+    Differences 39 to 44. Why: the banner works the same with or without
     the programs installed, on one engine whose output the tests pin, with
     no child at each login; the cost is an estimated 3,300 lines of two
     upstreams' rules to maintain (ADR-035).
@@ -1966,7 +1980,9 @@ None. The two raised in research were answered on 2026-11-13: the login time cap
 (decision 26, from recorded rules) and the GPU names (decision 2, the
 maintainer's answer).
 
-*Added 2026-12-02 with decision 30, for the maintainer:*
+*Added 2026-12-02 with decision 30, and answered the same day by the
+maintainer: Q1, the warnings name what is missing (Difference 44); Q2,
+Debian's patch is ported (Difference 41). The questions as asked:*
 
 - **Q1. The fallback warnings' wording.** Kept as decided: `toilet
   command not found, using fallback banner`, `toilet command not found.

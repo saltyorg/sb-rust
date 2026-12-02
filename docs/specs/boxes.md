@@ -1,6 +1,6 @@
-# Spec: `boxes` (draft, 2026-12-02)
+# Spec: `boxes` (approved 2026-12-02)
 
-Draft for the maintainer's approval. It covers the `boxes` module of the
+Approved by the maintainer as drafted (2026-12-02). It covers the `boxes` module of the
 capability map: the `sb-boxes` crate, sb's own port of the drawing half of
 the boxes program. `sb motd` frames its title with it in place of `boxes -d
 <type> -a hc -p h8` (motd spec, decision 30;

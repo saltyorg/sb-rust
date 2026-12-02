@@ -10,8 +10,8 @@ root only with `SB_LOG_DIR` in `target/` or the scratchpad.
 
 ## Before Task 1
 
-- [ ] The maintainer approves the specs, ADR-035 and this plan, and
-      answers Q1 and Q2 (the motd spec's open questions).
+- [x] The maintainer approves the specs, ADR-035 and this plan, and
+      answers Q1 and Q2 (2026-12-02).
 
 ## sb-toilet
 
@@ -33,8 +33,7 @@ root only with `SB_LOG_DIR` in `target/` or the scratchpad.
 
 - [ ] 9: the title through the ports; fallbacks; stand-ins out; size
       against the ratchet (security-auditor).
-- [ ] 10: the banner file through the port; Q2 applied.
-- [ ] 11: time before and after; CHANGELOG, MIGRATING; specs and ADR
-      approved.
-- [ ] Checkpoint C: `full`; both matrices; the maintainer tries the sb
-      binary.
+- [ ] 10: the banner file through the port, `-c` included.
+- [ ] 11: time before and after; CHANGELOG, MIGRATING.
+- [ ] Checkpoint C: `full`; both matrices; the banner end to end in
+      containers on the three releases.

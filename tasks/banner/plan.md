@@ -1,6 +1,7 @@
-# Implementation Plan: motd's banner on sb's own toilet and boxes (draft, 2026-12-02)
+# Implementation Plan: motd's banner on sb's own toilet and boxes (approved 2026-12-02)
 
-Draft for the maintainer's approval, with the specs it implements:
+Approved by the maintainer with the specs it implements (2026-12-02;
+Q1 and Q2 answered, Checkpoint C's container proof):
 [toilet](../../docs/specs/toilet.md), [boxes](../../docs/specs/boxes.md),
 the motd spec's decision 30 and Differences 39 to 43
 ([motd](../../docs/specs/motd.md)), and
@@ -13,7 +14,8 @@ Base: main at 94a25834.
 ## Overview
 
 Two new leaf crates port the newest upstream releases: `sb-toilet`
-(toilet 0.3 at `57eff2e` with libcaca 0.99.beta20) and `sb-boxes` (boxes
+(toilet 0.3 at `57eff2e` with libcaca 0.99.beta20, plus Debian's
+`-c`/`--center` patch) and `sb-boxes` (boxes
 2.3.2 at `cebddf7`). Then `sb motd` draws its banner with them, in
 process, with today's fallbacks and warnings, and the stand-in `toilet`
 and `boxes` leave the tests. Every expected output comes from the real
@@ -84,8 +86,9 @@ The crate with `run` for `-f term <words>` and the font reader, judged by
 the first goldens.
 - **Acceptance:**
   - `tests/capture.sh` builds libcaca `v0.99.beta20` and toilet `57eff2e`
-    in a throwaway `ubuntu:<release>` container (`--rm`, a `sbcap-`
-    name, pinned CPUs), checks the fixture fonts against the release's
+    in a throwaway `ubuntu:<release>` container (`--rm`; its name prefix
+    and CPU set from the caller's environment, `CAPTURE_PREFIX` and
+    `CAPTURE_CPUS`), checks the fixture fonts against the release's
     files, and writes the goldens; its three modes work (choice 4).
   - The term font's goldens pass (the specs' titles, a tab, SGR, a cursor
     move, CJK, an emoji, wrapping at 80, a newline in a word); the file
@@ -115,7 +118,8 @@ the first goldens.
 ### Task 3: sb-toilet: toilet's options and stdin (M)
 
 - **Acceptance:** glibc `getopt_long`'s rules and messages (permutation,
-  `--`, abbreviations, `-fname`, `--font=name`, each error); `-f`, `-d`,
+  `--`, abbreviations, `-fname`, `--font=name`, each error), with Debian's
+  `c` and `--center` in the option set; `-f`, `-d`,
   `-w` (`atoi`), `-t` keeping the width, `-s -S -k -W -o`, `-h`, `-v`,
   `-I 0..4`; stdin in 1023-byte pieces and a NUL; the font lookup's
   order with `./<font>`; every case's golden passes.
@@ -127,7 +131,8 @@ the first goldens.
 ### Task 4: sb-toilet: filters, colours and exports (M)
 
 - **Acceptance:** canvas attributes; `crop`, `gay`, `metal`, `flip`,
-  `flop`, `180`, `rotate`, `left`, `right`, `border`, alone and chained;
+  `flop`, `180`, `rotate`, `left`, `right`, `border`, Debian's `center`
+  and `-c`, alone and chained;
   `utf8` with colour, `utf8cr`, `ansi` (CP437); `-F list`, `-E list`
   (three formats); every other format, `--irc` and `--html` refused with
   ``unknown export format `<fmt>'``, exit 255; the term font keeps an SGR
@@ -217,7 +222,8 @@ the first goldens.
     directory → `--- <title> ---` and today's warning; no config →
     toilet's output alone and today's warning; every other failure →
     today's failing-child warnings with the programs' texts and codes;
-    boxes' notes in the run log. Q1's answer applied to the wording.
+    boxes' notes in the run log. The warnings name what is missing (motd
+    Difference 44).
   - `Tools` holds the font paths and the boxes `Lookup`; the stand-in
     `toilet` and `boxes` leave `banner.rs`'s title tests and
     `crates/sb/tests/motd.rs`; end-to-end runs use a fixture font in the
@@ -238,9 +244,7 @@ the first goldens.
 - **Acceptance:** `--banner-file-toilet` runs `sb_toilet::run(<shlex
   words>, <file bytes>)`; `fonts_missing()` → the file's text and today's
   warning; other failures → today's warnings; the remaining stand-in
-  tests replaced; e2e with `-F border` and a refused `-E svg`. Q2's
-  answer applied (port Debian's `-c` or not, with its goldens from 26.04's
-  package if ported).
+  tests replaced; e2e with `-F border`, `-c` and a refused `-E svg`.
 - **Proof:** unit and e2e tests; mutation.
 - **Files:** `crates/motd/src/banner.rs`, `crates/sb/tests/motd.rs`.
 - **Reviews:** code-reviewer; library-reviewer.
@@ -258,27 +262,40 @@ the first goldens.
     notes.
   - CHANGELOG (Changed: the banner needs no `toilet` or `boxes`; glyphs
     at login) and MIGRATING (Differences 39 to 43 as user notes).
-  - ADR-035's status to Accepted and the specs' "draft" to "approved",
-    with the maintainer's date.
 - **Proof:** the timing numbers; `check.sh full`.
-- **Files:** `CHANGELOG.md`, `MIGRATING.md`, `docs/specs/{motd,toilet,boxes}.md`, `docs/decisions/ADR-035-own-toilet-and-boxes-ports.md`.
+- **Files:** `CHANGELOG.md`, `MIGRATING.md`, `docs/specs/motd.md`.
 - **Reviews:** code-reviewer on the docs with the task's code range.
 
 ### Checkpoint C: done
 
 - `check.sh full` passes, the ratchets included.
 - Both matrices on the three releases with the final crates.
-- The maintainer tries the production sb binary (`target/release/sb`,
-  `cargo build --release -p sb`) on a host of their choice: `sb motd`
-  with Saltbox's flags, with `--font smblock --type parchment` (the glyphs),
-  and with `--banner-file-toilet '-F border:gay'`.
+- **The banner end to end in containers** (the maintainer's rule: what
+  agents can't test is left to users' reports after a release, so
+  everything agents can test is tested here). The production binary
+  `check.sh full` built runs in throwaway containers of 22.04, 24.04 and
+  26.04, as root under `env -i` with `SB_LOG_DIR` in the work folder, as
+  Saltbox's 01-motd runs it (`CLICOLOR_FORCE=1`, `--all --title
+  'Saltbox' --font ivrit --type parchment`, piped):
+  - with `figlet`, `toilet-fonts` and `boxes` installed: the banner equals
+    the newest builds' `toilet -f ivrit Saltbox | boxes -d parchment -a hc
+    -p h8` in the same container, and with `--font smblock` the glyphs
+    show, where the packaged boxes under `env -i` shows `?`;
+  - on a default install (none of the three): `--- Saltbox ---` and the
+    warning naming `/usr/share/figlet`; `--font term` draws the title;
+  - with fonts but no `boxes`: toilet's output and the boxes warning;
+  - `--banner-file-toilet` with `-F border:gay`, `-c` and `-E svg`.
+  The outputs are compared by the capture scripts' `check` mode and kept
+  in the work folder, not the repository.
 - Every standing agreement walked (worktrees removed, no capture output
   left in the repo).
 
 ## Floor-guard approvals the work may need
 
-Asked of the maintainer when the finding appears (ADR-029), never written
-without the answer:
+Never written by an agent (ADR-029): a change that needs one is saved as
+a patch with its draft commit message outside the repository and
+reported with the rule, the path and the reason, and the work goes on
+with what doesn't depend on it. The ones that may come up:
 - **`mutation-scope-narrowed`** (scripts/check.sh): only if the mutation
   pass on the two crates is too slow under every crate's tests and an
   entry `MUTATION_TESTERS[sb-toilet]="sb-motd sb"` (and `sb-boxes`) is
@@ -312,5 +329,4 @@ Not a finding: test lines naming `/usr/share/figlet` or
 
 ## Open questions
 
-In the motd spec: Q1 (the fallback warnings' wording) and Q2 (Debian's
-`-c`). Neither blocks Tasks 1 to 8.
+None: Q1 and Q2 were answered on 2026-12-02 (motd spec).

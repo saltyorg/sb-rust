@@ -1,6 +1,7 @@
-# Spec: `toilet` (draft, 2026-12-02)
+# Spec: `toilet` (approved 2026-12-02)
 
-Draft for the maintainer's approval. It covers the `toilet` module of the
+Approved by the maintainer as drafted, with Debian's `-c` ported
+(2026-12-02). It covers the `toilet` module of the
 capability map: the `sb-toilet` crate, sb's own port of toilet and of the
 parts of libcaca toilet draws with. `sb motd`'s banner uses it in place of
 the `toilet` program (motd spec, decision 30; [ADR-035](../decisions/ADR-035-own-toilet-and-boxes-ports.md)).
@@ -23,6 +24,8 @@ is in [docs/platform-notes/toilet-and-boxes.md](../platform-notes/toilet-and-box
    toilet's own error style.
 6. The port is of the newest upstream releases, one engine on every
    Ubuntu release; the fonts still come from the host.
+7. Debian's `-c`/`--center` patch is ported too, so 26.04 keeps it and
+   22.04 and 24.04 gain it (the motd spec's former Q2).
 
 ## Assumptions
 
@@ -47,7 +50,11 @@ is in [docs/platform-notes/toilet-and-boxes.md](../platform-notes/toilet-and-box
      beta19 and 24.04 and 26.04 beta20, each with Ubuntu's security
      patches. 26.04's toilet (0.3-5) carries Debian's
      `add-center-option.patch` (`-c`/`--center` and a `center` filter),
-     which isn't upstream (open question Q2).
+     which isn't upstream. It is ported (decision 7): the file at
+     Debian's tag `debian/0.3-5`,
+     <https://salsa.debian.org/debian/toilet/-/raw/debian/0.3-5/debian/patches/add-center-option.patch>,
+     SHA-256 `2e964e337c605c89a20f3c03de3a4da1cd3ab26896c1de5ba9e8a71e6d04c9f1`, identical to the one in 26.04's source package;
+     WTFPL-2 (`debian/copyright`), by Kirill Rekhov, 2025.
 2. **One engine, the same output.** The newest releases, built from
    source in a throwaway container and run on each release's fonts,
    printed exactly what that release's toilet prints (measured
@@ -84,7 +91,7 @@ arguments, for every option that draws to a terminal.
 
 Non-goals: figlet's own renderer (toilet's differs: it ignores a font's
 right-to-left setting, wraps by glyph and smushes by its own six rules);
-the export formats that aren't terminal output; Debian's `-c` (Q2);
+the export formats that aren't terminal output;
 libcaca's display drivers, dithering and image import.
 
 ## The API at the crate boundary
@@ -144,7 +151,8 @@ impl Failure {
 ## Behaviour per option (toilet 0.3, `src/main.c`)
 
 Options are parsed as glibc's `getopt_long` parses them for toilet
-(`caca_getopt` with `"f:d:w:tsSkWoF:E:hI:v"` and the long options), with
+(`caca_getopt` with Debian's `"f:d:w:ctsSkWoF:E:hI:v"` and the long
+options, `--center` among them), with
 `argv[0]` = `toilet`, as sb runs it today: options and words may be
 interleaved (argument permutation), `--` ends the options, a long option
 may be abbreviated to a unique prefix, and `-fivrit` and `--font=ivrit`
@@ -157,14 +165,15 @@ both work.
 | `-w`, `--width <n>` | yes | the output width, read with C's `atoi` (garbage is 0); default 80 |
 | `-t`, `--termwidth` | yes | keeps the width as it is: toilet asks fds 1, 2 and 0 for a terminal size, and under sb they are pipes or `/dev/null` (assumption 4), so today's output is kept |
 | `-s`, `-S`, `-k`, `-W`, `-o` | yes | the render mode: default (smush per the font), smush, kern, full width, overlap |
-| `-F`, `--filter <list>` | yes | filters, `:`-separated, applied in order to each rendered line: `crop`, `gay`, `metal`, `flip`, `flop`, `180`, `rotate` (an unlisted alias of `180`), `left`, `right`, `border` |
+| `-F`, `--filter <list>` | yes | filters, `:`-separated, applied in order to each rendered line: `crop`, `gay`, `metal`, `flip`, `flop`, `180`, `rotate` (an unlisted alias of `180`), `left`, `right`, `border`, `center` (Debian's) |
+| `-c`, `--center` | yes (Debian's patch) | the width from fd 1 when it is a terminal (never under sb, so 80 or `-w`'s), then `-F center`: each rendered line shifted right by half the width it doesn't fill |
 | `--gay`, `--metal` | yes | `-F gay`, `-F metal` |
 | `-F list` | yes | toilet's filter list, exit 0 |
 | `-E`, `--export <fmt>` | `utf8`, `utf8cr`, `ansi` | the terminal formats: UTF-8 with ANSI colour codes (the default), the same with `\r\n`, and CP437 with ANSI codes |
 | `-E` any other format | refused | `caca`, `html`, `html3`, `bbfr`, `irc`, `ps`, `svg`, `tga`, `troff`: `unknown export format `<fmt>'` on stderr, exit 255, the error toilet gives for a format it doesn't know |
 | `--irc`, `--html` | refused | the same error for `irc` and `html` (toilet itself ignored `export_set`'s result here; refusing is the decided change) |
 | `-E list` | yes | toilet's list in its format, holding only the three kept formats |
-| `-h`, `--help` | yes | toilet 0.3's help text, as it is |
+| `-h`, `--help` | yes | toilet 0.3's help text with Debian's `-c` lines, as 26.04's toilet prints it |
 | `-v`, `--version` | yes | toilet 0.3's version text, as Ubuntu's build prints it (empty date) |
 | `-I`, `--infocode <n>` | yes | `atoi`; 0: version; 1: `20201`; 2: the font directory; 3: the font; 4: the width; any other: nothing; exit 0 |
 | unknown option, missing argument, ambiguous prefix | yes | glibc's message on stderr (`toilet: invalid option -- 'z'`, `toilet: option requires an argument -- 'f'`, `toilet: unrecognized option '--x'`, `toilet: option '--f' is ambiguous; possibilities: '--font' '--filter'`), then ``Try `toilet --help' for more information.`` on stdout, exit 1 |
@@ -193,7 +202,9 @@ Rendering, as toilet's `src/render.c`, `figlet.c` and `term.c`:
   `attr.c`): `crop` to the used cells; `gay` and `metal` colour each
   non-space cell by its position and the line count; `flip`, `flop`,
   `180`, `left` and `right` with libcaca's character mirror and rotation
-  tables; `border` as a CP437 box one cell outside the canvas.
+  tables; `border` as a CP437 box one cell outside the canvas; `center`
+  (Debian's) blitting the line into a canvas of the width, offset by
+  half the difference when that is positive.
 - **Export** (`caca/codec/text.c`): `utf8` writes each row's cells, an SGR
   sequence where the attribute changes and a reset at the row's end when a
   colour was set, then `\n`; `utf8cr` ends rows with `\r\n`; `ansi`
@@ -384,7 +395,8 @@ rules").
   for each of 22.04, 24.04 and 26.04, a throwaway `ubuntu:<release>`
   container (`--rm`, its CPUs pinned) installs the release's `figlet` and
   `toilet-fonts`, builds libcaca at `v0.99.beta20` and toilet at
-  `57eff2e` from source, checks that the fixture fonts equal the
+  `57eff2e` with Debian's patch (fetched from its tag and checked against
+  its SHA-256) from source, checks that the fixture fonts equal the
   release's files byte for byte, runs every case, and writes the
   expected files. It also runs the release's packaged toilet on the same
   cases and prints where the two differ, for the motd spec's Differences
@@ -411,8 +423,7 @@ rules").
 - **Always:** keep each ported function's upstream reference; take
   expected outputs only from the real programs; read only the font asked
   for; return toilet's texts byte for byte.
-- **Ask first:** porting Debian's `-c` (Q2); any export format beyond the
-  three; a new dependency; changing a limit.
+- **Ask first:** any export format beyond the three; a new dependency; changing a limit.
 - **Never:** run a process; read the environment; bundle a font in the
   binary; commit a host's file or a captured value that isn't from an
   invented input.
@@ -457,6 +468,10 @@ rules").
 6. **Files are opened without blocking and must be regular files,** with
    the limits above, where libcaca's `gzopen` would block on a FIFO.
 
+7. **Debian's `-c`/`--center` is ported** (the maintainer, 2026-12-02),
+   pinned by its Debian tag and SHA-256 (assumption 1), so `-c` behaves
+   on every release as on 26.04.
+
 ## Open Questions
 
-Raised in the motd spec's list (one per decision): Q2, Debian's `-c`.
+None. Q1 and Q2 of the motd spec were answered on 2026-12-02.
