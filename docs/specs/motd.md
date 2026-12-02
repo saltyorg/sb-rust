@@ -46,6 +46,15 @@ to other specs"). It is one plan, in the slices listed at the end.
    (`update-notifier-common` is on a default install through
    `ubuntu-server`). The sources are in
    `docs/platform-notes/motd-sources.md`.*
+   *Amended 2026-12-02 (the maintainer's decision; decision 30,
+   [ADR-035](../decisions/ADR-035-own-toilet-and-boxes-ports.md)): sb no
+   longer runs `toilet` or `boxes`. It draws the banner with its own ports
+   (`sb-toilet`, `sb-boxes`) from the files those packages install, read
+   where the programs read them: fonts from `/usr/share/figlet` (the
+   `figlet` and `toilet-fonts` packages) and the working directory, the
+   box design from boxes' config lookup (`/etc/boxes/boxes-config` from
+   the `boxes` package at a login with no `HOME`). A default install has
+   none of them, so the banner there is the fallback, as before.*
 4. **motd.yml** is `<saltbox root>/motd.yml` (`SB_SALTBOX_DIR` or
    `/srv/git/saltbox`). It is optional. Saltbox writes it with real
    credentials only for the `motd-generate-config` tag (0600, owned by the
@@ -125,6 +134,9 @@ listed below.
      directory (`motd/banner.go:28-54`). Otherwise sb fails with `invalid
      font specified: X` and the fonts, **sorted**, in sb-go's columns,
      exit 1.
+   - *Amended 2026-12-02 (decision 30): both checks are unchanged. They
+     are sb-go's, run before the banner is drawn; sb-toilet's own lookup
+     (`toilet` spec, "Font lookup") then finds the file the check found.*
 4. **motd.yml** is read and checked once (decisions 3 and 17), before
    collection starts.
 5. **Banner and collection run concurrently** (decision 25). The banner is
@@ -141,6 +153,39 @@ listed below.
      stderr. A missing `boxes` prints toilet's output alone, plus a
      warning. An unreadable banner file is an error, exit 1, with sb-go's
      text `could not read banner file '<path>': <cause>`.
+   - *Amended 2026-12-02 (the maintainer's decision; decision 30,
+     ADR-035): no child runs. The banner is drawn in process on
+     cli-core's blocking pool, still beside collection (decision 25),
+     with the same inputs and the same fallbacks:*
+     - *The title is `sb_toilet::run(["-f", <font>, <title>])` with
+       `FontPaths::system()`, then, unless the type is `none` or empty,
+       `sb_boxes::draw(<type>, <toilet's output>, padding 8, colour as
+       sb's stdout)` with `Lookup::from_env()`: the same `toilet -f
+       <font> <title> | boxes -d <type> -a hc -p h8`, argument for
+       argument, so a title that starts with `-` still reads as an
+       option.*
+     - *A banner file with `--banner-file-toilet` is
+       `sb_toilet::run(<shlex's words>, <the file's bytes>)`.*
+     - *"The program is missing" becomes "its files aren't there":
+       sb-toilet's failure with `fonts_missing()` (the font doesn't load
+       and its directory doesn't exist) takes the missing-toilet path,
+       `--- <title> ---` or the file's text raw, with today's warning;
+       sb-boxes' `NoConfig` takes the missing-boxes path, toilet's output
+       alone with today's warning. The warnings' wording is open question
+       Q1.*
+     - *Every other failure takes the failing-child path with today's
+       warnings: `Error running toilet: …`, `Error creating banner: …`
+       with `Command output: …`, `Error creating banner from file: …`,
+       `Error running boxes: …` with `Boxes stderr: …`. The message is
+       today's: the command as sb-exec showed it (the program's name and
+       its arguments joined by spaces, unquoted), then ` exited with code
+       <n>`; the output and stderr are toilet's and boxes' own texts and
+       codes, byte for byte (an unknown font: `error: could not load font
+       <font>`, 255; a design missing from the host's file: `boxes:
+       unknown box design -- <type>`, 1).*
+     - *boxes' messages on a success (a parent config not found, a design
+       skipped for a syntax error) go to the run log, as they were never
+       shown.*
 6. **Collection.** Each selected section runs as one tokio task, and each
    instance within a section as its own task (decision 11).
    - Each section is capped at 30 s (sb-go's `defaultProviderTimeout`).
@@ -827,6 +872,61 @@ never reach stdout, stderr or the run log.
     `Config:` line at login; validate-config, `sb edit` and `sb update`
     still load it and check the file.
 
+Differences 39 to 43 come with decision 30 (the maintainer, 2026-12-02;
+ADR-035). Each was measured on 22.04, 24.04 and 26.04 against the
+release's own `toilet` and `boxes` (docs/platform-notes/toilet-and-boxes.md);
+they hold for sb-go too, which ran the same programs.
+
+39. **The box shows non-ASCII glyphs at the login** (the maintainer's
+    decision). Saltbox's login runs `sb motd` under `env -i`, so boxes ran
+    in the C locale and wrote `?` for every byte of a non-ASCII character;
+    sb always reads and writes UTF-8, as boxes does under a UTF-8 locale.
+    Saltbox's default (`ivrit` in `parchment`) is plain ASCII and doesn't
+    change. Measured: 59 of 295 design-and-text cases per release, every
+    one a text with non-ASCII glyphs (a `smblock` or `mono9` title, say),
+    in every design.
+40. **No child process for the banner.** toilet and boxes aren't run, so
+    whatever `toilet` or `boxes` is first on `PATH` (a wrapper, a newer
+    build in `/usr/local/bin`) no longer matters, and nothing has the 5 s
+    timeout. The files are read with limits instead (each crate's spec,
+    "Limits"): a font or design file that is a FIFO or another non-regular
+    file, or one over the size limits, doesn't load (toilet's `could not
+    load font`, boxes' messages), where the program blocked until sb's
+    timeout or read it; a canvas or output past the limits fails with
+    `error: banner too large` (toilet's form, exit 255) or `boxes: box too
+    large`, where the program ran until the timeout or until sb-exec cut
+    its stdout at 1 MiB.
+41. **One engine on every release** (toilet 0.3 with libcaca 0.99.beta20,
+    boxes 2.3.2), reading each release's own files. Measured identical to
+    each release's programs for sb's calls (the title: 200 of 200 font-and-
+    title cases; `--banner-file-toilet`: 129 of 129 option cases; boxes:
+    295 of 295 under a UTF-8 locale), but for:
+    - **an emoji followed by a variation selector** (`❤️`, `☺️`) in a boxed
+      title (the `term` font passes it through): the box is one column
+      wider, as boxes 2.3.2 counts the pair two columns wide where 2.3.1
+      and older counted one;
+    - **escape sequences in a boxed title** (an SGR code in a `term` title,
+      or a user's colour `.tlf` font): kept when sb's colour is on (at the
+      login, with 01-motd's `CLICOLOR_FORCE=1`) and taken out when it is
+      off. boxes 2.1.1 and 2.2.1 (22.04, 24.04) always kept them; 2.3.1
+      (26.04) took them out unless `TERM` named a terminal with 8 colours,
+      which at the login it never does;
+    - **26.04's `-c`/`--center` and `-F center`** (a Debian patch, not
+      upstream) in `--banner-file-toilet` give toilet 0.3's errors, as on
+      22.04 and 24.04 today (open question Q2);
+    - **a user's `~/.boxes` holding `parent :global:`** loads on 22.04
+      too, where boxes 2.1.1 refused it; at the login, with no `HOME`, no
+      user file is read on any release.
+42. **The `term` font draws on a host without the packages.** It needs no
+    file, so `--font term` draws the title where a default install, with
+    no `toilet`, showed `--- <title> ---` and the missing-toilet warning.
+43. **Export formats are refused** in `--banner-file-toilet`: `-E` with
+    anything but `utf8`, `utf8cr` or `ansi`, and `--irc` and `--html`,
+    fail with toilet's ``unknown export format `<fmt>'``, exit 255, so the
+    banner is the file's text with the failing-toilet warnings, where
+    toilet wrote HTML, SVG, PostScript, a TGA image or troff into the
+    login. `-E list` lists the three formats kept.
+
 ### Scope
 
 - **In:** the `sb-motd` crate; `sb motd` with every flag; the 24
@@ -838,7 +938,8 @@ never reach stdout, stderr or the run log.
   - The legacy Python MOTD (`motd_use_python`).
   - A JSON output: no consumer asks for one (capability map open item
     "Plain/JSON output", decided per command; none here).
-- **Later:** a figlet-rs banner if boxes ever gets a library (decision 1).
+- ~~**Later:** a figlet-rs banner if boxes ever gets a library (decision 1).~~
+  *Superseded 2026-12-02 by decision 30: the banner is sb's own ports.*
 
 ## Tech Stack
 
@@ -855,6 +956,7 @@ Cargo.lock.
 | rustix (`time`) | 1.1.6 | Last login's boot time, `CLOCK_BOOTTIME` as `last`'s `get_boot_time` reads it (*added 2026-11-28*) | https://docs.rs/rustix/1.1.6/rustix/time/fn.clock_gettime.html | yes, in sb |
 | nix (`user`) | 0.31.3 | Last login's user lookup, `getpwnam_r`, as `last`'s `is_phantom` (*added 2026-11-28*) | https://docs.rs/nix/0.31.3/nix/unistd/struct.User.html#method.from_name | yes, in sb |
 | shlex | 2.0.1 | `--banner-file-toilet` args | https://docs.rs/shlex/2.0.1/shlex/fn.split.html | yes |
+| sb-toilet, sb-boxes | workspace | the banner, in process (*added 2026-12-02*, decision 30; their specs: [toilet](toilet.md), [boxes](boxes.md); fancy-regex 0.20.2 enters the tree through sb-boxes) | — | new crates |
 | regex | 1.13.1 | `--share`'s candidates for IP addresses, each confirmed by `std::net::IpAddr`'s parser | https://docs.rs/regex/1.13.1/regex/ | yes, in sb |
 | jiff | 0.2.38 | last-login times in the local zone (`TimeZone::tzif` on `/etc/localtime`; *amended 2026-11-28: M40 passed `last`'s date through as text*) | https://docs.rs/jiff/0.2.38/jiff/ | yes, in sb |
 | tokio, tokio-util, futures-util | workspace | tasks, `CancellationToken`, timeouts | https://docs.rs/tokio/latest/tokio/time/fn.timeout.html | yes |
@@ -895,7 +997,15 @@ Cargo.lock.
   `sshd-session`), hold the login being made already, and last as long
   as the journal's retention.
 - `dxr`, `qbit-rs`, starr-like crates: map policy 3.
-- figlet-rs: decision 1.
+- figlet-rs: decision 1. *Amended 2026-12-02 (decision 30; ADR-035),
+  measured against toilet on 22.04, 24.04 and 26.04, 40 fonts × 5
+  invented titles:* figlet-rs 1.0.0 31 of 40 for `Saltbox` and 94 of 200
+  in all (right-to-left by default, no wrapping, fonts that aren't UTF-8
+  fail, no `term`; its zip 0.6.6 fails cargo-deny with six RUSTSEC
+  advisories); rusty-figlet 0.3.5 1 of 40 and 5 of 200 (no zipped
+  fonts); libcaca-rs 0.1.0 with toilet's glue 25 of 40 and 123 of 200
+  (no zipped fonts; 308 downloads); no crate reads boxes' designs. sb's
+  ports: 200 of 200 per release, and boxes' 885 of 885.
 - rs-release 0.1.12 for os-release: it fails the whole file on a line
   without `=` and undoes no backslash escapes
   (https://docs.rs/rs-release/0.1.12/src/rs_release/lib.rs.html); sb's
@@ -947,7 +1057,7 @@ crates/motd/                 sb-motd
   src/layout.rs              key/value writer, padding, continuation lines
   src/config.rs              motd.yml model, check, colours, --generate-config
   src/redact.rs              credential hiding and --share's filter
-  src/banner.rs              toilet/boxes children, type and font lists
+  src/banner.rs              the banner through sb-toilet and sb-boxes (*amended 2026-12-02*; toilet/boxes children until then), fallbacks, type and font lists
   src/system.rs              distro, kernel, uptime, load, processes, cpu, memory
   src/gpu.rs                 sysfs scan, the host's pci.ids parser
   src/disk.rs                mountinfo, statvfs, df's rules, bars
@@ -1057,7 +1167,17 @@ Nothing touches a real host's state, and every fixture is synthetic.
 - **Children** run as stand-in programs first on `PATH`, as exec's and
   host's tests do: `toilet`, `boxes`, `loginctl`, `last`, `systemctl`.
   (*Amended 2026-11-28: `toilet` and `boxes`; the bus is a fake, and
-  wtmp a file the test writes.*)
+  wtmp a file the test writes.*) (*Amended 2026-12-02, decision 30: no
+  child for the banner and no stand-in. The banner's tests run
+  sb-toilet and sb-boxes on fixture fonts and design files (their specs'
+  fixtures, copied from upstream unchanged) in temporary directories:
+  `Tools`' font directory and `sb_boxes::Lookup`; each fallback with the
+  font directory or the config absent; each failing path with a font
+  that doesn't load and a design the file lacks. End to end, sb runs with
+  its working directory holding a fixture font (toilet's `./<font>`) and
+  `BOXES` naming a fixture config, so nothing reads the host's
+  `/usr/share/figlet` or `/etc/boxes`. The golden comparisons with the
+  real programs are the crates' (their Testing Strategy).*)
   update-notifier's absolute paths come from a `Paths` value the tests
   point at a temporary directory. Cases: missing, failing, hanging past
   5 s, and odd output.
@@ -1184,7 +1304,14 @@ Nothing touches a real host's state, and every fixture is synthetic.
     answer, stand-ins that sleep forever), the run ends within 30.5 s,
     prints every section's line, and leaves no child behind (exec's group
     kill). The banner's children add no time beyond their 5 s cap, because
-    they run during collection.
+    they run during collection. *Amended 2026-12-02 (decision 30): the
+    banner has no child. It is drawn on the blocking pool beside
+    collection, and its slowest case at the crates' limits ends within
+    250 ms (each crate's success criteria), so it adds nothing to this
+    bound. Saltbox's default banner (`ivrit`, `parchment`) takes under
+    1 ms in process, where the two children took 2.3 to 2.5 ms; `sb motd
+    --distro --kernel` and `--all` are timed before and after
+    (`tasks/banner/plan.md`).*
 12. **Logging.** The run log has the sections chosen and each section's
     and instance's elapsed time and outcome. Its errors are already
     redacted, and so is the issue list of an invalid motd.yml, with its
@@ -1194,15 +1321,17 @@ Nothing touches a real host's state, and every fixture is synthetic.
     --help` and `sb version` stay within their budgets.
 14. **Library first.** The `library-reviewer` has run on the disk bar, the
     children and the HTTP clients, and each REPLACE finding is fixed or
-    declined with its reason in the commit.
+    declined with its reason in the commit. *Amended 2026-12-02: and on
+    the banner's switch to the ports, and the ports' file reading.*
 
 ## Decisions
 
-1. **Banner: toilet and boxes stay as children** (maintainer's answer
+1. ~~**Banner: toilet and boxes stay as children** (maintainer's answer
    E-Q1, 2026-11-13). The figlet-rs test results are recorded in the
    research: all 21 `.tlf` fonts were byte-identical; 11 of 18 `.flf` were
    identical with the RTL override; three failed and three differed.
-   Revisit if boxes gains a library.
+   Revisit if boxes gains a library.~~ *Superseded 2026-12-02 by decision
+   30.*
 2. **GPU names: device IDs from sysfs, names from the host's
    `/usr/share/misc/pci.ids` through a small parser of sb's own,** not
    the pci-ids crate and not an lspci child (the maintainer's answer of
@@ -1391,7 +1520,9 @@ Nothing touches a real host's state, and every fixture is synthetic.
     `loginctl`, `last`, `toilet`, `boxes`, `systemctl` (inside host).
     *Amended 2026-11-28: update-notifier's two scripts, `apt list`,
     `toilet` and `boxes`; sessions and services are D-Bus calls
-    (ADR-032), and Last login reads wtmp.*
+    (ADR-032), and Last login reads wtmp.* *Amended 2026-12-02 (decision
+    30): update-notifier's two scripts and `apt list`; the banner is
+    drawn in process.*
 17. **motd.yml is read once** through config's `check_file(settings,
     "motd.yml")`, the one per-file check `sb edit` uses too (cli-core's
     `read_small` at 1 MiB, `sb_config::parse` with ADR-022's acceptance,
@@ -1411,7 +1542,8 @@ Nothing touches a real host's state, and every fixture is synthetic.
 21. **Every run is logged** (capability map decision 11), each login's
     included.
 22. **`--banner-file-toilet` is split with shlex** (stack table) and passed
-    as argv through exec.
+    as argv through exec. *Amended 2026-12-02 (decision 30): passed as
+    toilet's arguments to `sb_toilet::run`.*
 23. **Exit codes are sb-go's:** 1 for the selection, type, font, banner
     file and generate-config errors. A failed section is its own error
     line, and the run exits 0.
@@ -1470,6 +1602,24 @@ Nothing touches a real host's state, and every fixture is synthetic.
     update`'s to report, and motd's model reads it leniently (Difference
     2, amended). sb-go's motd doesn't validate at login either
     (Difference 38).
+30. **The banner is drawn by sb's own ports of toilet and boxes** (the
+    maintainer, 2026-12-02;
+    [ADR-035](../decisions/ADR-035-own-toilet-and-boxes-ports.md)), the
+    crates `sb-toilet` ([spec](toilet.md)) and `sb-boxes`
+    ([spec](boxes.md)), with no child process. They port the newest
+    upstream releases, one engine on every Ubuntu release: toilet 0.3
+    (commit `57eff2e`) with libcaca 0.99.beta20, and boxes 2.3.2. Fonts and
+    the design are read from the host where the programs read them; nothing
+    is bundled. The command flow, its fallbacks and its warnings are
+    today's (Command flow step 5, amended). `--banner-file-toilet` takes
+    every toilet option that draws to a terminal; export formats other
+    than `utf8`, `utf8cr` and `ansi` are refused with toilet's error.
+    The text is always UTF-8 (Difference 39). Measured on each release's
+    files against its packages: identical for sb's calls but for
+    Differences 39 to 43. Why: the banner works the same with or without
+    the programs installed, on one engine whose output the tests pin, with
+    no child at each login; the cost is an estimated 3,300 lines of two
+    upstreams' rules to maintain (ADR-035).
 
 ## Known limits
 
@@ -1788,6 +1938,10 @@ Nothing touches a real host's state, and every fixture is synthetic.
   font checks on a temporary font directory, sb-go's error texts, and
   `sb motd` end to end with stand-ins first on `PATH` (the other `sb
   motd` tests pass `--title ''`, so the host's toilet never runs).
+  *Amended 2026-12-02 (decision 30): no children; sb-toilet and sb-boxes
+  draw the banner on the blocking pool, bounded by their limits instead of
+  the 5 s timeout. The tests use fixture fonts and design files, not
+  stand-ins (Testing Strategy, amended).*
 - **motd.yml's migration (2026-11-15; decision 4).** The format history
   was read from Saltbox's public history: V1 742b8772 (2025-09-28, eleven
   app lists), V2 0d39510a (colours; `enabled` on items; url and
@@ -1811,6 +1965,22 @@ Nothing touches a real host's state, and every fixture is synthetic.
 None. The two raised in research were answered on 2026-11-13: the login time cap
 (decision 26, from recorded rules) and the GPU names (decision 2, the
 maintainer's answer).
+
+*Added 2026-12-02 with decision 30, for the maintainer:*
+
+- **Q1. The fallback warnings' wording.** Kept as decided: `toilet
+  command not found, using fallback banner`, `toilet command not found.
+  Cannot process banner file.` and `boxes command not found, using
+  toilet only`, now shown when the fonts' directory or every boxes config
+  is absent. Alternative: say what is missing (`no fonts in
+  /usr/share/figlet, using fallback banner`; `no boxes design file found,
+  using toilet only`), since no command runs any more and installing
+  `toilet` alone doesn't bring `ivrit`, which is figlet's.
+- **Q2. Debian's `-c`/`--center`.** As written: toilet 0.3 only, so on
+  26.04 `-c` and `-F center` give toilet 0.3's errors (Difference 41).
+  Alternative: port Debian's patch (about 30 lines, WTFPL-2), keeping them
+  on 26.04 and adding them on 22.04 and 24.04, centred in the width (80 or
+  `-w`), since toilet under sb never sees a terminal.
 
 ## Amendments to other specs
 
@@ -1869,6 +2039,10 @@ maintainer's answer).
    - The "Commands" row for `motd`: the planning note becomes "spec
      approved; `-v` dropped (motd decision 9)".
    - deny.toml as in Project Structure.
+
+5. **Capability map** (*added 2026-12-02*, decision 30): the `toilet`
+   and `boxes` modules, `motd` depending on both, and a stack row for the
+   banner's ports (applied with this amendment).
 
 ## Suggested slices for the plan
 
