@@ -1422,18 +1422,23 @@ const VERSIONS = {
   jq: '1.7.1', python3: '3.12.3',
   'check-jsonschema': '0.39.0', zizmor: '1.32.0',
 };
-// check.sh's MUTATION_TESTERS names sb-journal, sb-host and sb-tui, so
-// they are here beside sb-foo and the binary.
+// check.sh's MUTATION_TESTERS names sb-journal, sb-host, sb-tui,
+// sb-toilet, sb-boxes and sb-motd, so they are here beside sb-foo and
+// the binary.
 const manifest = (name) => '[package]\nname = "' + name + '"\n\n[lints]\nworkspace = true\n';
 const CRATES = {
+  'crates/boxes/Cargo.toml': manifest('sb-boxes'),
   'crates/foo/Cargo.toml': manifest('sb-foo'),
   'crates/host/Cargo.toml': manifest('sb-host'),
   'crates/journal/Cargo.toml': manifest('sb-journal'),
+  'crates/motd/Cargo.toml': manifest('sb-motd'),
   'crates/sb/Cargo.toml': manifest('sb'),
+  'crates/toilet/Cargo.toml': manifest('sb-toilet'),
   'crates/tui/Cargo.toml': manifest('sb-tui'),
   'deny.toml': '[bans]\ndeny = [\n    # foo: used by the binary.\n    { crate = "sb-foo", wrappers = ["sb"] },\n'
     + '    { crate = "sb-host", wrappers = ["sb"] },\n    { crate = "sb-journal", wrappers = ["sb-host", "sb-journal"] },\n'
-    + '    { crate = "sb-tui", wrappers = ["sb"] },\n]\n',
+    + '    { crate = "sb-tui", wrappers = ["sb"] },\n    { crate = "sb-toilet", wrappers = ["sb-motd"] },\n'
+    + '    { crate = "sb-boxes", wrappers = ["sb-motd"] },\n    { crate = "sb-motd", wrappers = ["sb"] },\n]\n',
 };
 // The system tools check.sh, check-commit-messages.sh and the stubs run.
 const SYSTEM_TOOLS = ['awk', 'basename', 'bash', 'cat', 'chmod', 'curl', 'dirname', 'env', 'find', 'getconf', 'git', 'grep', 'id',
@@ -2933,14 +2938,14 @@ test('check.sh task: the crates\' tests run once under coverage, then the doc te
   assert.equal(runs.length, 4, r.output);
   // Coverage under nextest, its `release-tests` profile's per-test end
   // (cargo-llvm-cov passes --profile to nextest).
-  assert.match(runs[0], /^llvm-cov nextest --locked --profile release-tests -p sb -p sb-foo .*--lcov --output-path target\/lcov\.info$/);
+  assert.match(runs[0], /^llvm-cov nextest --locked --profile release-tests -p sb -p sb-boxes -p sb-foo .*--lcov --output-path target\/lcov\.info$/);
   assert.match(runs[1], /^test .*--doc .*-p sb-foo/);
   // The release build's run: the crates the coverage run tests, under
   // the `release-tests` cargo profile (its own directory), built first,
   // then run by libtest, a process a test binary (Q4), every failure
   // reported.
   const crates = runs[0].match(/(?: -p \S+)+/)[0];
-  assert.match(crates, / -p sb -p sb-foo /);
+  assert.match(crates, / -p sb -p sb-boxes -p sb-foo /);
   assert.equal(runs[2], 'test --locked --quiet --profile release-tests --no-run' + crates);
   assert.equal(runs[3], 'test --locked --quiet --profile release-tests --no-fail-fast --lib --bins --tests' + crates);
   // The doc tests and the release-build run, not its build, end at the
