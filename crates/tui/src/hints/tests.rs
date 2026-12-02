@@ -356,6 +356,28 @@ fn a_wide_short_screen_puts_the_groups_in_two_columns() {
     assert!(all.contains("Mouse: the wheel scrolls"), "{all}");
 }
 
+/// Side by side only when both columns fit whole: at every width of a
+/// screen too short for one column, two columns show each key's
+/// description uncut (a narrower box keeps one column, which wraps).
+#[test]
+fn two_columns_only_when_both_fit_whole() {
+    let mut side_by_side = 0;
+    for width in 20..=80 {
+        let mut overlay = Overlay::default();
+        overlay.open();
+        let rows = drawn(&mut overlay, width, 11);
+        let all = rows.join("\n");
+        let moves = rows.iter().find(|r| r.contains("Move")).expect("Move");
+        if moves.contains("Find") || moves.contains("Leave") {
+            side_by_side += 1;
+            for what in ["a line", "a page", "search", "quit"] {
+                assert!(all.contains(what), "{width}: {what}: {all}");
+            }
+        }
+    }
+    assert!(side_by_side > 0, "two columns at some width");
+}
+
 /// A note goes under the mouse's line, laid out as it: in one column and,
 /// a row each, under two columns.
 #[test]
