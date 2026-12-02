@@ -494,6 +494,17 @@ To discuss with the maintainer once every module is done, not before:
     amendment): another 681,280 bytes, with no command's instruction
     count higher. Boxing `Systemd::services` (78 kB) and `Cmd::capture`
     (16 kB) raised motd's and update's counts, so both stay as they are.
+  - **Kept** (the performance pass, 2026-12-02):
+    - **sb stays a position-independent executable**
+      ([ADR-033](../decisions/ADR-033-sb-stays-pie.md)): a non-PIE build
+      started the short commands 12 to 18% faster but drops ASLR for sb's
+      own code and data, in a root process handling secrets (declined,
+      the maintainer, 2026-12-02).
+    - **Docker's poll cap stays 5 s** (decided 2026-11-20; docker spec,
+      "Wait"): a job's end is to be seen sooner through the event stream
+      of the controller's Rust rewrite, sdc-rust (not yet released),
+      which sb follows when it targets sdc-rust, not by polling more
+      often.
 - **A phase exploring alternative output designs** (maintainer,
   2026-11-14). The maintainer's design canvas "sb list: refined columns"
   (https://claude.ai/artifact/FLU6EQNhqSh2BHD9NkeHv2) is the starting point, one of the designs to weigh, not a spec. It
@@ -539,6 +550,15 @@ To discuss with the maintainer once every module is done, not before:
     the issue on each aws-lc-sys update. The code is the same with or
     without CPU jitter
     ([docs/platform-notes/aws-lc-entropy.md](../platform-notes/aws-lc-entropy.md)).
+
+- **Left for later: packed relocations** (the maintainer,
+  2026-12-02; [ADR-033](../decisions/ADR-033-sb-stays-pie.md)). Packed
+  relative relocations (DT_RELR, the linker's `-z pack-relative-relocs`)
+  would take part of a non-PIE build's startup gain while keeping PIE,
+  but the loader needs glibc 2.36, and the oldest supported release,
+  22.04, has 2.35. Revisit when 22.04 is retired, which the maintainer
+  expects soon: measure the startup gain on the releases then supported
+  before taking it.
 
 - **Left for later: wtmpdb for Last login** (the maintainer,
   2026-11-28). sb motd reads wtmp for the login and the journal for a

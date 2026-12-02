@@ -688,6 +688,14 @@ no `--ignore`); a failed stop starts nothing.
   takes 0.3 s ends at 0.75 s, a restart of two such jobs at about 1.5 s,
   where sb-go's first wait of 5 s made them 5 s and 10 s. It costs at
   most four more polls per job.
+  - **The 5 s cap stays** (decided 2026-11-20; kept after the
+    performance pass, 2026-12-02). Past the short first waits, sb sees a
+    job's end on average 2.5 s late, at most 5 s; a 2 s cap would make
+    that 1 s and 2 s, a 1 s cap 0.5 s and 1 s, at about 2.5 and 5 times
+    the polls of a long job. The way to see the end sooner is an event
+    stream, not more polls: the controller's Rust rewrite, sdc-rust (not
+    yet released), has one (the first wish below). sb moves to it when
+    it targets sdc-rust, instead of lowering the cap.
 - sb's runner look and failure block, not sb-go's spinner and its outer
   `error: ...` wrapping; the texts above are the innermost cause.
 - `SB_DOCKER_CONTROLLER_URL` and `SB_DOCKER_CONTROLLER_UNIT` replace the
@@ -897,7 +905,9 @@ against today's API.
   Events or chunked JSON lines: "plex: starting", "plex: healthy",
   "radarr: blocked by plex") would let sb show each container as a
   sub-step of the wait, with no polling and no lag of up to 5 s on the
-  end.
+  end. *sdc-rust, the rewrite (not yet released), has a job event
+  stream; sb follows it when it targets sdc-rust, and the poll cap
+  stays 5 s until then (2026-12-02).*
 - **Outcomes for a job that never ran:** v1.0.8's `outcomes`, `started`,
   `stopped` and `skipped` already cover every job that ran, done or
   failed: sb names a failed job's containers from them (decision 11),
