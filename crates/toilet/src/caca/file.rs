@@ -232,6 +232,14 @@ mod tests {
     }
 
     #[test]
+    fn a_last_line_with_its_break_leaves_eof_unset() {
+        let mut lines = decode(b"a\n").unwrap();
+        assert_eq!(lines.gets().unwrap(), b"a\n");
+        assert!(!lines.eof());
+        assert!(lines.gets().is_none());
+    }
+
+    #[test]
     fn gzip_and_its_members_are_inflated() {
         let mut two = gzip(b"a\n");
         two.extend(gzip(b"b\n"));
@@ -270,6 +278,20 @@ mod tests {
     fn an_inflation_past_the_cap_is_refused() {
         let big = vec![b'a'; usize::try_from(MAX_INFLATED_BYTES).unwrap() + 1];
         assert!(decode(&gzip(&big)).is_err());
+    }
+
+    #[test]
+    fn an_inflation_to_the_cap_is_kept() {
+        let full = vec![b'a'; usize::try_from(MAX_INFLATED_BYTES).unwrap()];
+        assert!(decode(&gzip(&full)).is_ok());
+    }
+
+    #[test]
+    fn a_file_of_the_caps_size_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let full = dir.path().join("full");
+        std::fs::write(&full, vec![b'a'; usize::try_from(MAX_FILE_BYTES).unwrap()]).unwrap();
+        assert!(matches!(open(&full), Some(Opened::Lines(_))));
     }
 
     #[test]

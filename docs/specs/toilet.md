@@ -387,12 +387,25 @@ rules").
     `|/\[]{}()<>_ x`) and edge ones (a tab, an SGR colour, a cursor move,
     an emoji, a 58-character word that wraps, CJK, a newline in a word,
     leading spaces, a no-break space, several words).
-  - Fonts: the fixture set (below) for every title; every font file of
-    the three releases in the matrix run.
+  - The importer: each control (CR, BS, tab, `ESC ( B`, a form feed,
+    OSCs whole and cut, every cursor move with and without its number,
+    ED and EL in each mode, DCH, ECH, save and restore, unknown, private,
+    intermediate, over-long and cut sequences) one a case, also over
+    fullwidth and coloured cells; every SGR colour range at both ends,
+    bright, negative, concealed and bold on each kind of colour, through
+    the UTF-8 and ANSI exports; UTF-8 cut, overlong, surrogate, five- and
+    six-byte and past U+10FFFF, and each length's first and last value.
+  - Fonts: the fixture set (below) for every title; invented fonts for
+    the header's and the layout's edges, each mode and smush rule,
+    hardblanks, colours and fullwidth glyphs; every font file of the
+    three releases in the matrix run.
   - Options: every row of the option table, each filter alone and
-    chained, each render mode, `-w 0`, `-w 30`, `-w` with garbage, the
-    three kept formats, stdin with a line over 1023 bytes and a NUL, and
-    every error and informational run.
+    chained, the quarter turns on odd and even sizes and the filters
+    after them, fullwidth cells through every transform, each render
+    mode, `-w 0`, `-w 30`, the term font and FIGfonts wrapped over
+    several rows, `-w` with garbage, a sign and past `long`, the three
+    kept formats, stdin with a line over 1023 bytes and a NUL, and every
+    error and informational run.
 - **The fixture fonts:** copied unchanged from figlet's tag 2.2.5 and
   toilet 0.3, with `PROVENANCE.md` (source, commit, licence: figlet's
   BSD-3-Clause, toilet's WTFPL). The set covers each feature once: `ivrit`
@@ -402,7 +415,8 @@ rules").
   (the largest ZIP), `wideterm` (fullwidth glyphs), `pagga` (CP437
   glyphs), `bubble` (Latin-1 bytes, not UTF-8), `circle`, and `ascii9`
   (toilet's default font, a ZIP); and two copies of `mini.flf` in
-  `here/` for the working directory's lookup. About 450 KB.
+  `here/` for the working directory's lookup, beside the invented fonts.
+  About 450 KB.
 - **Capture** (`tests/capture.sh`, run by hand when the cases change):
   for each of 22.04, 24.04 and 26.04, a throwaway `ubuntu:<release>`
   container (`--rm`, its CPUs pinned) installs the release's `figlet` and
@@ -429,7 +443,9 @@ rules").
   seeds; no new dependency): no panic, no allocation beyond the limits,
   every run ends.
 - **Gates:** CONSTRAINTS.md (changed-line coverage, mutation on the
-  changed code, the ratchets).
+  changed code, the ratchets). The mutants that change nothing sb-toilet
+  can show are listed with the reason in `tests/equivalent-mutants.md`;
+  they stay missed in the score.
 
 ## Boundaries
 

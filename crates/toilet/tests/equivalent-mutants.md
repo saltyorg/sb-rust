@@ -1,0 +1,221 @@
+# Equivalent mutants
+
+cargo-mutants' mutants of sb-toilet that change nothing sb-toilet can show
+(`scripts/check.sh full`'s mutation step, judged by sb-toilet's and
+sb-motd's tests): each mutant's name, then why. They stay missed in the
+score; this list is not counted as caught.
+
+- `crates/toilet/src/caca/figfont.rs:211:50: replace & with ^ in FigFont::update_settings`: a layout that passes Header::parse with old & 0x3f and full & 0x80 set has a bit of full & 0x3f set, so the test is true either way.
+- `crates/toilet/src/caca/figfont.rs:211:50: replace & with | in FigFont::update_settings`: a layout that passes Header::parse with old & 0x3f and full & 0x80 set has a bit of full & 0x3f set, so the test is true either way.
+- `crates/toilet/src/caca/figfont.rs:212:54: replace & with ^ in FigFont::update_settings`: the later settings updates at load set the smush rule to full & 0x3f again, which this branch requires to be non-zero.
+- `crates/toilet/src/caca/figfont.rs:212:54: replace & with | in FigFont::update_settings`: the later settings updates at load set the smush rule to full & 0x3f again, which this branch requires to be non-zero.
+- `crates/toilet/src/caca/figfont.rs:230:13: delete match arm 0x0d in FigFont::put`: put gets only the imported line's cells, never CR or LF.
+- `crates/toilet/src/caca/figfont.rs:231:13: delete match arm 0x0a in FigFont::put`: put gets only the imported line's cells, never CR or LF.
+- `crates/toilet/src/caca/figfont.rs:233:24: replace += with *= in FigFont::put`: put gets only the imported line's cells, never CR or LF.
+- `crates/toilet/src/caca/figfont.rs:233:24: replace += with -= in FigFont::put`: put gets only the imported line's cells, never CR or LF.
+- `crates/toilet/src/caca/figfont.rs:257:34: replace < with <= in FigFont::put`: the overlap is the minimum of xleft + xright over the rows, capped at its value before: a longer scan only makes a row's sum larger.
+- `crates/toilet/src/caca/figfont.rs:261:34: replace + with - in FigFont::put`: the overlap is the minimum of xleft + xright over the rows, capped at its value before: a longer scan only makes a row's sum larger.
+- `crates/toilet/src/caca/figfont.rs:261:42: replace < with <= in FigFont::put`: the overlap is the minimum of xleft + xright over the rows, capped at its value before: a longer scan only makes a row's sum larger.
+- `crates/toilet/src/caca/figfont.rs:271:34: replace < with <= in FigFont::put`: at xleft == x the cell read is off the canvas, a space, and no rule smushes a space with a character that isn't one.
+- `crates/toilet/src/caca/figfont.rs:289:33: replace > with >= in FigFont::put`: the assignment then sets the value it already has.
+- `crates/toilet/src/caca/figfont.rs:292:23: replace > with >= in FigFont::put`: the assignment then sets the value it already has.
+- `crates/toilet/src/caca/figfont.rs:394:36: replace > with >= in Header::parse`: a field not read stays 0, so with count 7 full_layout is 0 either way.
+- `crates/toilet/src/caca/figfont.rs:503:29: replace != with == in strip_end_marks`: the branch is reached only when oldch is 0 or ch equals oldch, and each variant blanks the same cells and keeps the same oldch.
+- `crates/toilet/src/caca/figfont.rs:503:34: replace && with || in strip_end_marks`: the branch is reached only when oldch is 0 or ch equals oldch, and each variant blanks the same cells and keeps the same oldch.
+- `crates/toilet/src/caca/figfont.rs:503:40: replace == with != in strip_end_marks`: the branch is reached only when oldch is 0 or ch equals oldch, and each variant blanks the same cells and keeps the same oldch.
+- `crates/toilet/src/caca/figfont.rs:521:12: replace < with <= in hsmush`: U+0080 is no smushing class's character, and its sums and products match none of the rules' values.
+- `crates/toilet/src/caca/figfont.rs:521:26: replace < with <= in hsmush`: U+0080 is no smushing class's character, and its sums and products match none of the rules' values.
+- `crates/toilet/src/caca/figfont.rs:555:30: replace | with ^ in hsmush`: ch1 << 8 and ch2 (below 0x80 here) have no bit in common.
+- `crates/toilet/src/caca/figfont.rs:562:18: replace & with ^ in hsmush`: inside the ch1 < 0x80 block ch1 is never 0xa0, so the hardblank rule stays false.
+- `crates/toilet/src/caca/figfont.rs:562:18: replace & with | in hsmush`: inside the ch1 < 0x80 block ch1 is never 0xa0, so the hardblank rule stays false.
+- `crates/toilet/src/caca/figfont.rs:562:26: replace != with == in hsmush`: inside the ch1 < 0x80 block ch1 is never 0xa0, so the hardblank rule stays false.
+- `crates/toilet/src/caca/figfont.rs:562:38: replace == with != in hsmush`: inside the ch1 < 0x80 block ch1 is never 0xa0, so the hardblank rule stays false.
+- `crates/toilet/src/caca/file.rs:44:32: replace | with & in open`: the path is checked to be a regular file before the open, and O_NONBLOCK and O_NOCTTY change nothing for one.
+- `crates/toilet/src/caca/file.rs:44:32: replace | with ^ in open`: the path is checked to be a regular file before the open, and O_NONBLOCK and O_NOCTTY change nothing for one.
+- `crates/toilet/src/caca/file.rs:44:51: replace | with & in open`: the path is checked to be a regular file before the open, and O_NONBLOCK and O_NOCTTY change nothing for one.
+- `crates/toilet/src/caca/file.rs:44:51: replace | with ^ in open`: the path is checked to be a regular file before the open, and O_NONBLOCK and O_NOCTTY change nothing for one.
+- `crates/toilet/src/caca/file.rs:44:68: replace | with ^ in open`: the flags are distinct bits, so ^ equals |.
+- `crates/toilet/src/caca/import.rs:140:13: delete field fg from struct Rendition expression in utf8`: apply(&[0]) sets fg and bg to their defaults before any cell is put.
+- `crates/toilet/src/caca/import.rs:141:13: delete field bg from struct Rendition expression in utf8`: apply(&[0]) sets fg and bg to their defaults before any cell is put.
+- `crates/toilet/src/caca/import.rs:148:32: delete - in utf8`: toilet imports into an empty canvas, where every cell is off the canvas.
+- `crates/toilet/src/caca/import.rs:148:36: delete - in utf8`: toilet imports into an empty canvas, where every cell is off the canvas.
+- `crates/toilet/src/caca/import.rs:181:25: replace + with * in utf8`: at() reads 0 past the data, which isn't a line feed.
+- `crates/toilet/src/caca/import.rs:181:29: replace < with <= in utf8`: at() reads 0 past the data, which isn't a line feed.
+- `crates/toilet/src/caca/import.rs:203:29: replace > with >= in utf8`: resizing to the height it has changes nothing.
+- `crates/toilet/src/caca/import.rs:219:23: replace < with <= in scan_csi`: at() reads 0 past the data, which ends the scan as the bound does.
+- `crates/toilet/src/caca/import.rs:223:21: replace < with <= in scan_csi`: at() reads 0 past the data, which ends the scan as the bound does.
+- `crates/toilet/src/caca/import.rs:238:27: replace < with <= in scan_osc`: at() reads 0 past the data, which ends the scan as the bound does.
+- `crates/toilet/src/caca/import.rs:244:29: replace + with * in scan_osc`: the text scan starting one byte earlier or on the semicolon passes a digit, ']' or ';', all at or above 0x20, and ends at the same BEL.
+- `crates/toilet/src/caca/import.rs:244:29: replace + with - in scan_osc`: the text scan starting one byte earlier or on the semicolon passes a digit, ']' or ';', all at or above 0x20, and ends at the same BEL.
+- `crates/toilet/src/caca/import.rs:245:21: replace < with <= in scan_osc`: at() reads 0 past the data, which ends the scan as the bound does.
+- `crates/toilet/src/caca/import.rs:248:16: replace < with <= in scan_osc`: at() reads 0 past the data, which ends the scan as the bound does.
+- `crates/toilet/src/caca/import.rs:287:35: replace > with >= in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:287:39: replace && with || in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:287:49: replace > with >= in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:292:35: replace > with >= in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:292:39: replace && with || in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:292:49: replace > with >= in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:303:35: replace > with >= in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:303:39: replace && with || in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:303:49: replace > with >= in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:310:35: replace > with >= in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:310:39: replace && with || in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:310:49: replace > with >= in Importer::control`: a parameter of 0 gives position -1, which the clamp after the match turns into 0, as the 0 of the other branch.
+- `crates/toilet/src/caca/import.rs:332:27: replace > with >= in Importer::control`: with no parameter arg(0) is 0, so the guard is false either way.
+- `crates/toilet/src/caca/import.rs:380:74: replace - with + in Importer::erase_line`: draw_hline clips the line's end to the canvas's last column.
+- `crates/toilet/src/caca/import.rs:380:74: replace - with / in Importer::erase_line`: draw_hline clips the line's end to the canvas's last column.
+- `crates/toilet/src/caca/import.rs:401:24: replace -= with /= in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:402:24: replace += with *= in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:402:24: replace += with -= in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:418:37: replace - with + in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:418:37: replace - with / in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:418:52: replace + with * in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:418:52: replace + with - in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:420:24: replace -= with += in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:420:24: replace -= with /= in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:435:5: replace scroll with ()`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:436:19: replace - with + in scroll`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:436:19: replace - with / in scroll`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:438:44: replace + with * in scroll`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:438:44: replace + with - in scroll`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:438:71: replace + with * in scroll`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:438:71: replace + with - in scroll`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:443:22: replace - with + in scroll`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:443:22: replace - with / in scroll`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/mod.rs:76:19: replace | with ^ in ansi_attr`: fg | 0x40 and bg | 0x40 add a bit the colours (at most 0x20) don't have, and the two shifted halves don't overlap.
+- `crates/toilet/src/caca/mod.rs:76:34: replace | with ^ in ansi_attr`: fg | 0x40 and bg | 0x40 add a bit the colours (at most 0x20) don't have, and the two shifted halves don't overlap.
+- `crates/toilet/src/caca/mod.rs:76:50: replace | with ^ in ansi_attr`: fg | 0x40 and bg | 0x40 add a bit the colours (at most 0x20) don't have, and the two shifted halves don't overlap.
+- `crates/toilet/src/caca/mod.rs:88:15: replace < with <= in nearest_ansi`: every attribute toilet makes is an ANSI colour pair, whose values the first two tests return the same way.
+- `crates/toilet/src/caca/mod.rs:88:23: replace | with ^ in nearest_ansi`: every attribute toilet makes is an ANSI colour pair, whose values the first two tests return the same way.
+- `crates/toilet/src/caca/mod.rs:91:44: replace | with ^ in nearest_ansi`: every attribute toilet makes is an ANSI colour pair, whose values the first two tests return the same way.
+- `crates/toilet/src/caca/mod.rs:92:52: replace | with & in nearest_ansi`: every attribute toilet makes is an ANSI colour pair, whose values the first two tests return the same way.
+- `crates/toilet/src/caca/mod.rs:92:52: replace | with ^ in nearest_ansi`: every attribute toilet makes is an ANSI colour pair, whose values the first two tests return the same way.
+- `crates/toilet/src/caca/mod.rs:96:15: replace < with <= in nearest_ansi`: every attribute toilet makes is an ANSI colour pair, whose values the first two tests return the same way.
+- `crates/toilet/src/caca/mod.rs:107:51: replace << with >> in nearest_ansi`: every attribute toilet makes is an ANSI colour pair, whose values the first two tests return the same way.
+- `crates/toilet/src/caca/mod.rs:108:14: replace < with <= in nearest_ansi`: every attribute toilet makes is an ANSI colour pair, whose values the first two tests return the same way.
+- `crates/toilet/src/caca/mod.rs:153:18: replace || with && in Canvas::index`: a negative coordinate fails the usize conversion after the test.
+- `crates/toilet/src/caca/mod.rs:189:28: replace > with == in Canvas::resize`: only the rows' layout in memory changes: the cells kept and the blank ones are the same.
+- `crates/toilet/src/caca/mod.rs:189:28: replace > with >= in Canvas::resize`: only the rows' layout in memory changes: the cells kept and the blank ones are the same.
+- `crates/toilet/src/caca/mod.rs:190:13: replace || with && in Canvas::resize`: only the rows' layout in memory changes: the cells kept and the blank ones are the same.
+- `crates/toilet/src/caca/mod.rs:190:46: replace > with == in Canvas::resize`: only the rows' layout in memory changes: the cells kept and the blank ones are the same.
+- `crates/toilet/src/caca/mod.rs:190:46: replace > with >= in Canvas::resize`: only the rows' layout in memory changes: the cells kept and the blank ones are the same.
+- `crates/toilet/src/caca/mod.rs:190:50: replace * with + in Canvas::resize`: only the rows' layout in memory changes: the cells kept and the blank ones are the same.
+- `crates/toilet/src/caca/mod.rs:193:31: replace > with >= in Canvas::resize`: only the rows' layout in memory changes: the cells kept and the blank ones are the same.
+- `crates/toilet/src/caca/mod.rs:266:32: replace < with <= in Canvas::set_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:266:32: replace < with == in Canvas::set_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:267:42: replace | with & in Canvas::set_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:267:42: replace | with ^ in Canvas::set_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:275:22: replace || with && in Canvas::set_color_ansi`: toilet never passes a colour above 0x20.
+- `crates/toilet/src/caca/mod.rs:278:53: replace | with ^ in Canvas::set_color_ansi`: ansi_attr's value has none of the low four bits.
+- `crates/toilet/src/caca/mod.rs:293:28: replace || with && in Canvas::put_char`: a cell off the canvas is refused by index() after the test.
+- `crates/toilet/src/caca/mod.rs:293:37: replace || with && in Canvas::put_char`: a cell off the canvas is refused by index() after the test.
+- `crates/toilet/src/caca/mod.rs:331:33: replace < with <= in Canvas::put_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:331:33: replace < with == in Canvas::put_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:332:28: replace & with ^ in Canvas::put_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:332:28: replace & with | in Canvas::put_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:332:43: replace | with & in Canvas::put_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:332:43: replace | with ^ in Canvas::put_attr`: every attribute toilet passes is a colour pair, never a style value below 0x10.
+- `crates/toilet/src/caca/mod.rs:349:28: replace < with <= in Canvas::blit`: rows and columns outside either canvas are refused by index() in the loop.
+- `crates/toilet/src/caca/mod.rs:350:28: replace < with <= in Canvas::blit`: rows and columns outside either canvas are refused by index() in the loop.
+- `crates/toilet/src/caca/mod.rs:350:28: replace < with == in Canvas::blit`: rows and columns outside either canvas are refused by index() in the loop.
+- `crates/toilet/src/caca/mod.rs:350:28: replace < with > in Canvas::blit`: rows and columns outside either canvas are refused by index() in the loop.
+- `crates/toilet/src/caca/mod.rs:350:34: delete - in Canvas::blit`: rows and columns outside either canvas are refused by index() in the loop.
+- `crates/toilet/src/caca/mod.rs:373:24: replace + with * in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:373:24: replace + with - in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:373:28: replace != with == in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:373:33: replace && with || in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:373:52: replace == with != in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:374:32: replace - with + in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:374:32: replace - with / in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:376:26: replace < with > in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:376:64: replace == with != in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:377:32: replace + with * in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:377:32: replace + with - in Canvas::blit`: the destination is a new blank canvas, or the glyph canvas blitted from column 0 to its full width, so the fix-up's cell is never a fullwidth right half and anything it blanks is drawn over by the border.
+- `crates/toilet/src/caca/mod.rs:384:22: replace < with <= in Canvas::blit`: past the source's width get_char reads a space.
+- `crates/toilet/src/caca/mod.rs:402:14: replace < with <= in Canvas::set_boundaries`: crop and border always ask for a width and height of at least 1.
+- `crates/toilet/src/caca/mod.rs:402:14: replace < with == in Canvas::set_boundaries`: crop and border always ask for a width and height of at least 1.
+- `crates/toilet/src/caca/mod.rs:402:18: replace || with && in Canvas::set_boundaries`: crop and border always ask for a width and height of at least 1.
+- `crates/toilet/src/caca/mod.rs:402:23: replace < with <= in Canvas::set_boundaries`: crop and border always ask for a width and height of at least 1.
+- `crates/toilet/src/caca/mod.rs:402:23: replace < with == in Canvas::set_boundaries`: crop and border always ask for a width and height of at least 1.
+- `crates/toilet/src/caca/mod.rs:414:18: replace || with && in Canvas::draw_hline`: put_char refuses a row off the canvas.
+- `crates/toilet/src/caca/mod.rs:417:70: replace - with + in Canvas::draw_hline`: put_char refuses a column off the canvas.
+- `crates/toilet/src/caca/mod.rs:417:70: replace - with / in Canvas::draw_hline`: put_char refuses a column off the canvas.
+- `crates/toilet/src/caca/mod.rs:421:15: replace <= with > in Canvas::draw_hline`: spaces drawn in either order leave the same cells, fullwidth halves included.
+- `crates/toilet/src/caca/mod.rs:436:15: replace > with >= in Canvas::fill_box`: swapping equal values changes nothing.
+- `crates/toilet/src/caca/mod.rs:439:15: replace > with >= in Canvas::fill_box`: swapping equal values changes nothing.
+- `crates/toilet/src/caca/mod.rs:442:40: replace - with + in Canvas::fill_box`: put_char refuses a cell past the canvas, and x1 is never above the last column.
+- `crates/toilet/src/caca/mod.rs:442:40: replace - with / in Canvas::fill_box`: put_char refuses a cell past the canvas, and x1 is never above the last column.
+- `crates/toilet/src/caca/mod.rs:442:57: replace - with + in Canvas::fill_box`: put_char refuses a cell past the canvas, and x1 is never above the last column.
+- `crates/toilet/src/caca/mod.rs:442:57: replace - with / in Canvas::fill_box`: put_char refuses a cell past the canvas, and x1 is never above the last column.
+- `crates/toilet/src/caca/mod.rs:443:19: replace || with && in Canvas::fill_box`: without the early return the loop's ranges are empty for the same boxes.
+- `crates/toilet/src/caca/mod.rs:443:29: replace || with && in Canvas::fill_box`: without the early return the loop's ranges are empty for the same boxes.
+- `crates/toilet/src/caca/mod.rs:443:35: replace > with == in Canvas::fill_box`: x1 is 0, or -1 after a swap, and the last column is at least 1 then.
+- `crates/toilet/src/caca/mod.rs:443:35: replace > with >= in Canvas::fill_box`: x1 is 0, or -1 after a swap, and the last column is at least 1 then.
+- `crates/toilet/src/caca/mod.rs:443:42: replace || with && in Canvas::fill_box`: without the early return the loop's ranges are empty for the same boxes.
+- `crates/toilet/src/caca/mod.rs:458:15: replace > with >= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:461:15: replace > with == in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:461:15: replace > with >= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:464:40: replace - with + in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:464:40: replace - with / in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:464:57: replace - with + in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:464:57: replace - with / in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:15: replace < with <= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:15: replace < with == in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:19: replace || with && in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:25: replace < with <= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:25: replace < with == in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:29: replace || with && in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:35: replace > with == in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:35: replace > with >= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:42: replace || with && in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:48: replace > with == in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:465:48: replace > with >= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:468:28: replace < with <= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:468:28: replace < with == in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:468:28: replace < with > in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:468:48: replace + with * in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:468:48: replace + with - in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:469:28: replace < with <= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:469:28: replace < with == in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:469:28: replace < with > in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:469:48: replace + with * in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:469:48: replace + with - in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:471:53: replace < with <= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:476:53: replace < with <= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:481:53: replace < with <= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:486:53: replace < with <= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
+- `crates/toilet/src/caca/mod.rs:499:52: replace < with <= in Canvas::row`: row is called for rows 0 to height - 1 only.
+- `crates/toilet/src/caca/transform.rs:46:13: replace + with * in fix_fullwidth`: no row starts with a fullwidth character's right half, so after the reversal none ends with one and the extra step swaps nothing.
+- `crates/toilet/src/caca/transform.rs:46:17: replace < with <= in fix_fullwidth`: no row starts with a fullwidth character's right half, so after the reversal none ends with one and the extra step swaps nothing.
+- `crates/toilet/src/caca/transform.rs:83:19: replace + with * in flop`: the extra pass at the middle row turns the same cell over once, as the code after the loop does.
+- `crates/toilet/src/caca/transform.rs:83:23: replace < with <= in flop`: the extra pass at the middle row turns the same cell over once, as the code after the loop does.
+- `crates/toilet/src/caca/transform.rs:111:10: replace > with >= in rotate_180`: a canvas with cells has a width above zero.
+- `crates/toilet/src/caca/transform.rs:122:44: replace * with / in turn_pair_tables`: step is 1 or -1, so 2 / step equals 2 * step.
+- `crates/toilet/src/caca/transform.rs:123:14: replace | with ^ in turn_pair_tables`: base and next have no bit in common.
+- `crates/toilet/src/caca/transform.rs:176:32: replace > with >= in rotate`: step is 1 or -1, never 0.
+- `crates/toilet/src/caca/transform.rs:192:36: replace > with >= in rotate`: step is 1 or -1, never 0.
+- `crates/toilet/src/caca/transform.rs:194:17: replace * with + in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:194:17: replace * with / in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:194:29: replace - with + in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:194:29: replace - with / in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:194:33: replace - with + in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:194:39: replace / with % in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:194:39: replace / with * in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:199:22: replace - with + in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:199:22: replace - with / in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:199:26: replace - with + in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:199:32: replace * with + in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:199:32: replace * with / in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:199:40: replace / with % in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/caca/transform.rs:199:40: replace / with * in rotate`: the turned canvas's cursor is never read again: each line is imported into a new canvas, and no filter or export uses it.
+- `crates/toilet/src/render.rs:152:21: delete match arm 0x0d in Context::feed`: the term font's feed never gets CR, LF or a tab: the importer acts on them and puts no cell for them.
+- `crates/toilet/src/render.rs:153:21: delete match arm 0x0a in Context::feed`: the term font's feed never gets CR, LF or a tab: the importer acts on them and puts no cell for them.
+- `crates/toilet/src/render.rs:158:21: delete match arm 0x09 in Context::feed`: the term font's feed never gets CR, LF or a tab: the importer acts on them and puts no cell for them.
+- `crates/toilet/src/render.rs:159:36: replace & with ^ in Context::feed`: the term font's feed never gets CR, LF or a tab: the importer acts on them and puts no cell for them.
+- `crates/toilet/src/render.rs:159:36: replace & with | in Context::feed`: the term font's feed never gets CR, LF or a tab: the importer acts on them and puts no cell for them.
+- `crates/toilet/src/render.rs:159:38: delete ! in Context::feed`: the term font's feed never gets CR, LF or a tab: the importer acts on them and puts no cell for them.
+- `crates/toilet/src/render.rs:168:40: replace > with >= in Context::feed`: the term font's working canvas only grows sooner or by the same steps, staying at least the line's size, and the flush cuts it to the line.
+- `crates/toilet/src/render.rs:174:40: replace > with >= in Context::feed`: the term font's working canvas only grows sooner or by the same steps, staying at least the line's size, and the flush cuts it to the line.
+- `crates/toilet/src/render.rs:176:28: replace > with == in Context::feed`: the term font's working canvas only grows sooner or by the same steps, staying at least the line's size, and the flush cuts it to the line.
+- `crates/toilet/src/render.rs:176:28: replace > with >= in Context::feed`: the term font's working canvas only grows sooner or by the same steps, staying at least the line's size, and the flush cuts it to the line.
+- `crates/toilet/src/render.rs:371:20: replace || with && in crop`: crop's four bounds move together for any cell that isn't a space, so both pairs are inverted or neither is.

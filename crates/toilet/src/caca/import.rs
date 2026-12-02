@@ -496,6 +496,18 @@ mod tests {
         assert_eq!(cv.get_char(1, 0), 0xff);
     }
 
+    /// The erases may touch sixteen canvases' worth of cells
+    /// ([`MAX_WORK`]): over a whole canvas's worth is still drawn.
+    #[test]
+    fn erases_past_one_canvas_of_cells_are_drawn() {
+        let mut data = b"\x1b[4096Gx".to_vec();
+        data.extend(b"\x1b[2J".repeat(1100));
+        data.push(b'y');
+        let cv = imported(&data);
+        const { assert!(1100 * 4096 > super::super::MAX_CELLS) };
+        assert_eq!(cv.get_char(4096, 0), u32::from('y'));
+    }
+
     /// DCH over fullwidth characters in colours, as libcaca colours the
     /// cells (the golden case of the same input): the attribute is read
     /// after the character is put.

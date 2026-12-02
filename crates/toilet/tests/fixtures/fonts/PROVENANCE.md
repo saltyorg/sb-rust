@@ -12,7 +12,12 @@ files Ubuntu 22.04, 24.04 and 26.04 install in `/usr/share/figlet`, which
 `../here/mine.flf` and `../here/alt/wee.flf` are copies of `mini.flf`,
 unchanged, under other names, for the working directory's lookup.
 `../here/flat.flf` is invented for the tests: a font of one row whose
-layout (old 0, full 128) makes the default mode smush.
+layout (old 0, full 128) makes the default mode smush. So are
+`../here/h*.flf`: fonts of one row, a glyph a character, each with a
+header at an edge of what sscanf and the layout checks read, a layout
+for each mode and smush rule, a line length shorter than the glyphs,
+hardblanks at the glyphs' edges, glyphs in SGR colours, fullwidth
+glyphs, or one glyph fewer than the required 102.
 
 SHA-256:
 

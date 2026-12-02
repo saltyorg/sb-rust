@@ -137,6 +137,98 @@ cases() {
   add words-term - - -f term one two three
   add invalid-utf8 - - -f term 'a\xffb\xc3'
 
+  # The importer's controls, one a case, in the term font (each word is
+  # imported on its own and only its first row is drawn): CR, BS, tab,
+  # ESC ( B, OSCs whole and cut, each cursor move with and without its
+  # number, ED and EL in each mode, DCH, ECH, save and restore, unknown,
+  # private, intermediate and over-long sequences, a form feed, and
+  # fullwidth characters under the cursor.
+  local long99 long100
+  long99=$(printf '0%.0s' {1..99})
+  long100=$(printf '0%.0s' {1..100})
+  local ctl=('ab\rc' 'abc\bd' '\bx' 'a\e(Bb' 'a\e(Cb' 'ab\e(' 'ab\e[' 'ab\e[1;'
+    'x\e]12;ab\ay' 'x\e];t\ay' 'x\e]0t\ay' 'x\e]0;a\x01b\ay' 'x\e]0;t'
+    'abcdef\e[1;3Hx' 'abcdef\e[;4fx' 'abcdef\e[Hx' 'abcdef\e[0;0Hx' 'abc\e[2;1Hzz\e[1;5Hq' 'abc\e[3Hx\e[1;2Hy'
+    'ab\e[Bcd\e[Ax' 'ab\e[2Bcd\e[9Ax' 'ab\e[0Ax' 'ab\e[A\e[0Bx' 'ab\e[3Bc\e[2Ad\e[Ae'
+    'a\e[3Cb' 'a\e[Cb' 'a\e[0Cb' 'abc\e[Dx' 'abc\e[9Dx' 'abc\e[0Dx'
+    'abcdef\e[3Gx' 'abcdef\e[Gx' 'abcdef\e[0Gx'
+    'ab\e[2dcd\e[1dx' 'ab\e[3dcd\e[dx' 'ab\e[0dx'
+    'abcdef\e[3D\e[J' 'abcdef\e[3D\e[0Jx' 'abcdef\e[3D\e[1Jx' 'abcdef\e[2Jx' 'abcdef\e[3Jx'
+    'abcdef\e[B\e[1Jx' 'abcdef\e[2;3H\e[1J' 'abcdef\e[2;3H\e[J\e[Hx' 'abcdef\e[3;3Hgh\e[2;2H\e[0J\e[1;5Hy'
+    'abcdef\e[3D\e[1Kx' 'abcdef\e[3D\e[2Kx' 'abcdef\e[2K' 'abcdef\e[5Kx' 'abcdef\e[3D\e[0K'
+    'abcdef\e[4D\e[P' 'abcdef\e[4D\e[2P' 'abcdef\e[4D\e[0P' 'abcdef\e[9P' 'abcdef\e[5P'
+    'abcdef\e[4D\e[2X' 'abcdef\e[4D\e[Xy' 'abcdef\e[4D\e[0Xy' 'abcdef\e[2D\e[9X' 'abcdef\e[6D\e[1X'
+    'ab\e[scd\e[ux' 'ab\e[ux' 'ab\e[3C\e[sx\e[Hy\e[uz'
+    'ab\e[5Zc' 'ab\e[?25hc' 'ab\e[=1Dc' 'ab\e[<1Dc' 'ab\e[>1Dc' 'ab\e[;1Dc' 'ab\e[1 Dc' 'ab\e[1!"Dc'
+    "ab\\e[${long99}1Dc" "ab\\e[${long100}1Dc" 'ab\e[4294967297Dc' 'ab\fc'
+    '日\e[Dx' '日本\e[3Dx' 'ab\e[1;2H日' '日本\e[2D\e[P' 'x日\e[3D\e[1X' 'a日b\e[2K' '日本語\e[4D\e[K'
+    '\tx' 'ab\tc' '\f\nb' 'abcdefghij\e]12;t\ay' 'abcdefghij\e[1 Dc' 'ab\e[1\x01cd' 'abcdef\e[2;1Hz\e[1;4H\e[0Jx'
+    '\e[31mab\e[32mcd\e[33mef\e[4D\e[2P' '\e[31m日\e[32m本\e[33mx\e[3D\e[P')
+  for i in "${!ctl[@]}"; do add "ctl-$i" - - -f term "${ctl[$i]}"; done
+  # SGR: every colour range at both ends, bright, negative, concealed,
+  # bold on each kind of colour, the resets, ignored codes and a number
+  # past 32 bits; through the UTF-8 export and the ANSI one.
+  local sgr=('\e[40ma\e[41mb\e[46mc\e[47md\e[49me' '\e[30ma\e[37mb\e[39mc' '\e[90ma\e[91mb\e[96mc\e[97md'
+    '\e[100ma\e[101mb\e[106mc\e[107md' '\e[8ma\e[28mb' '\e[7;31;42ma\e[27mb' '\e[8;7;31mx\e[28my'
+    '\e[1ma\e[22mb' '\e[1;94ma\e[1;34mb' '\e[1;7;31;42ma' '\e[1;8;31ma' '\e[31;44m\e[mx'
+    '\e[38;5;1ma\e[48mb\e[4;5;9mc' '\e[0;1;7mx' '\e[4294967327mx' '\e[031;042mx\e[0;;1my' '\e[7ma\e[1mb'
+    '\e[1;90mx')
+  for i in "${!sgr[@]}"; do
+    add "sgr-$i" - - -f term "${sgr[$i]}"
+    add "sgr-ansi-$i" - - -f term -E ansi "${sgr[$i]}"
+  done
+  add sgr-standard - - -f standard '\e[1;31mS\e[7;44mb'
+  # UTF-8 at its edges: cut, five- and six-byte forms, overlong and
+  # surrogate forms, past U+10FFFF, C1 bytes; each length's first and
+  # last value.
+  local bad=('\xe6\x97x' '\xf0\x9f\x99x' '\xf8\x88\x80\x80\x80x' '\xfc\x84\x80\x80\x80\x80x' '\xc0\xafx'
+    '\xed\xa0\x80x' '\xf4\x90\x80\x80x' '\x80\x9f\xa0x' '\xc2\x80\xe0\xa0\x80\xf0\x90\x80\x80'
+    '\xdf\xbf\xef\xbf\xbf' '\xc3')
+  for i in "${!bad[@]}"; do
+    add "utf8-$i" - - -f term "${bad[$i]}"
+    add "utf8-ansi-$i" - - -f term -E ansi "${bad[$i]}"
+  done
+  # The term font's wrap at the width: rows past the canvas's first
+  # height, words, fullwidth characters, a row of exactly 80 cells.
+  add wrap-term-3 - - -f term -w 3 abcdefgh
+  add wrap-term-1 - - -f term -w 1 abcde
+  add wrap-term-words - - -f term -w 2 ab cd ef
+  add wrap-term-wide - - -f term -w 4 '日本語テ'
+  add wrap-term-flop - - -f term -w 3 -F flop abcdefg
+  add wrap-term-flop2 - - -f term -w 2 -F flop abcd
+  add wrap-term-80 - - -f term -w 80 -E ansi --gay "$(printf 'x%.0s' {1..100})"
+  add wrap-term-80-utf8 - - -f term -w 80 --metal "$(printf 'y%.0s' {1..100})"
+  # The quarter turns on odd and even widths and heights, and the
+  # filters after them (the turned canvas's handle moves what crop and
+  # border draw); colours carried through each turn; fullwidth cells
+  # through every transform.
+  for font in term standard wideterm; do
+    for t in Sbx Salt; do
+      add "turn-$font-left-$t" - - -f "$font" -F left "$t"
+      add "turn-$font-right-$t" - - -f "$font" -F right "$t"
+    done
+    for chain in left:border right:border left:crop right:crop gay:left metal:right left:left right:right:right:right \
+      right:flip 180:left border:left border:right border:180 border:flip border:flop left:center \
+      left:left:border right:right:border left:right:border right:left:border flip:gay 180:metal; do
+      add "turn-$font-${chain//:/-}" - - -f "$font" -w 40 -F "$chain" Sbxy
+    done
+  done
+  for f in flip flop 180 left right border crop gay metal center; do
+    add "wide-term-$f" - - -f term -F "$f" '日本語 x'
+    add "wide-term-odd-$f" - - -f term -F "$f" 'a日b'
+  done
+  for font in banner smshadow mini mnemonic; do add "flop-$font" - - -f "$font" -F flop Sb; done
+  for f in flip:gay 180:gay; do add "wide-term-${f//:/-}" - - -f term -F "$f" '日本語 x'; done
+  add center-one-short - - -f term -w 3 -F center Sb
+  add ansi-cp437 - - -f term -E ansi 'Çüé░▒▓│┤'
+  add ansi-border - - -f term -E ansi -F border Sb
+  # atoi's sign and range; a long option's separate argument.
+  add width-plus - - -f term -w +3 abcdef
+  add width-space - - -f term -w ' 3' abcdef
+  add width-huge - - -f term -w 99999999999999999999 abcdef
+  add width-huge-neg - - -f term -w -99999999999999999999 abcdef
+  add long-separate - - --font term --width 2 abcd
+
   # Options: each filter alone and chained, the render modes, the widths,
   # the exports kept, on fonts of each kind.
   for font in term ivrit standard mono9 smblock; do
@@ -215,6 +307,32 @@ cases() {
   for font in mini smshadow; do add "smush-$font" - - -f "$font" -S 'Hl|| lH x'; done
   add smush-flat here - -f flat -S 'Hl|lxH'
   add default-flat here - -f flat 'Hl|lxH'
+  # Invented fonts (here/h*.flf, one glyph a character): headers at
+  # the edges of sscanf's reading and of the layout checks, each layout's
+  # mode and smush rule, a line length shorter than the glyphs, hardblanks
+  # at the glyphs' edges, glyphs in colours, fullwidth ones too, one
+  # whose line length ends inside a fullwidth glyph, and one glyph short
+  # of the required ones.
+  local text='Sb[]_\x7c0!/\\><'
+  for font in hspace hhb6 hhb7 hx htf hhex hoct hdec hplus h0x hnone hold64 hfull32767 hfull32768 hfull128 \
+    hfull192 hfull320 hkern hsmush hsmushall hoverlap hfive hcomments hnarrow hblank32 hblank1 hcolour hwide hwedge \
+    hshort; do
+    add "font-$font" here - -f "$font" "$text"
+  done
+  for font in hhex hoct hdec hplus hoverlap hnarrow hblank32 hblank1 hsmush hcolour; do
+    add "font-$font-S" here - -f "$font" -S "$text"
+  done
+  for m in k W o; do
+    add "font-hcolour-$m" here - -f hcolour "-$m" "$text"
+    add "font-hwide-$m" here - -f hwide "-$m" "$text"
+  done
+  add font-hcolour-wrap here - -f hcolour -w 7 "$text"
+  add font-hwide-wrap here - -f hwide -w 7 "$text"
+  add font-hwide-gay here - -f hwide --gay -F flip "$text"
+  # FIGfonts wrapped by glyph at the width over several rows.
+  for font in standard mini smshadow ivrit banner; do
+    for w in 20 25; do add "wrap-$font-$w" - - -f "$font" -w "$w" 'Saltbox Media Server Example'; done
+  done
 }
 
 main() {
