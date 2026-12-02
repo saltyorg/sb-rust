@@ -1370,9 +1370,9 @@ command can corrupt a file Saltbox owns or race Saltbox while it writes.
     opens matching apps. The page opens expanded when it fits, otherwise
     folded to app names (threshold settled in the manual check).
   - Buttons along the bottom, each showing its key and clickable: Edit,
-    Add, Copy, Delete/Keep, Save changes, Keys, Quit (*amended
+    Add, Delete/Keep, Save changes, Keys, Quit (*amended
     2026-11-18:* Show/Hide gone, Keys added; "Keys: one map for every
-    screen").
+    screen"; *amended 2026-12-02:* Copy gone, Values below).
   - The "Unsaved changes" panel is always visible, with an undo per
     change. It sits on the right at 100 columns or more and at the bottom
     below that.
@@ -1400,15 +1400,21 @@ command can corrupt a file Saltbox owns or race Saltbox while it writes.
   - Quit with staged changes opens the save dialog: Save, Discard or
     Cancel (sb-go's Apply/Discard/Return).
   - Mouse: click selects, the wheel scrolls, right-click opens the menu.
-    Shift-drag is left to the terminal for native selection.
+    Shift-drag is left to the terminal for native selection, which is
+    how a value is copied off the page.
 - **Values** (*amended 2026-11-18, the maintainer:* values are shown, not
   hidden): every value shows as it is, in the page, the
   boxes, the changes panel and the dialogs. There is no masking and no
   Show key. Until then a value was masked by its key's name, with a
   per-value Show.
-  - **Copy** sends the selected value through crossterm's OSC 52
-    `CopyToClipboard`. The status line says "Copied <key> (if your
-    terminal allows it)", because success can't be confirmed.
+  - **No Copy** (*amended 2026-12-02, the maintainer;* decision 47).
+    Copy sent the selected value through crossterm's OSC 52
+    `CopyToClipboard`; it is gone, with its `c` key, its button and its
+    menu item. A value is copied with the terminal's own selection
+    (Shift-drag over it on the page), or printed by `sb fact get <app>
+    <instance> <key>`; the keys overlay names both, in a `Copy a value:`
+    line under its mouse line. `c` does nothing on the page ("Keys: one
+    map for every screen", rule 1).
   - Values are shown through term-ui's `DisplayText`, so control
     characters are escaped (as sb-go's `display()`).
   - **Never logged:** any fact value (map decision 11 names "fact
@@ -1530,7 +1536,8 @@ sb fact list [<app> [<instance>]] [--json]    # names only, never values
     (factui/view.go:37-49). Copy is Difference 31.
 30. Fact files over 1 MiB fail the open, naming the file (sb-go reads them
     whole).
-31. Copy to the clipboard (OSC 52) is new.
+31. *Withdrawn 2026-12-02* (decision 47): Copy to the clipboard (OSC 52)
+    was new; with it gone, sb matches sb-go here again.
 32. `sb fact` takes a role's `<role>.ini.lock` only while saving that
     role, checks for on-disk changes then, and releases the lock after
     the role's commit (decision 38). sb-go takes it at the role's first
@@ -1595,7 +1602,7 @@ crates. Each is confirmed at source in its task.
 | Concern | Crate | Version | Why | Docs |
 |---|---|---|---|---|
 | Screens | `ratatui` (+ `unstable-rendered-line-info`, ADR-001) | 0.30.2 | stack table | https://docs.rs/ratatui/0.30.2/ratatui/ |
-| Terminal, mouse, clipboard | `crossterm` with `event-stream`, `osc52` | 0.29.0 | stack table; `CopyToClipboard` | https://docs.rs/crossterm/0.29.0/crossterm/clipboard/struct.CopyToClipboard.html |
+| Terminal, mouse | `crossterm` with `event-stream` | 0.29.0 | stack table; `osc52` went with Copy (decision 47) | https://docs.rs/crossterm/0.29.0/crossterm/event/struct.EventStream.html |
 | Text inputs (search, edit, add) | `ratatui-textarea` | 0.9.3 | every input uses it (proto-facts, the Ctrl+H lesson) | https://docs.rs/ratatui-textarea/0.9.3/ratatui_textarea/ |
 | Dialogs | `tui-popup` (ratatui org) | 0.7.7 | proto-facts' verdict; **not in the stack table yet** (Amendments) | https://docs.rs/tui-popup/0.7.7/tui_popup/ |
 | Long dialog text (drift, outcome) | `tui-scrollview` | 0.6.8 | stack row "small content" | https://docs.rs/tui-scrollview/0.6.8/tui_scrollview/ |
@@ -1747,10 +1754,10 @@ the test's directory.
   folded page, search with and without matches, the changes panel at
   110 and 80 columns, every dialog, and the menu. Values: a snapshot
   with secret-named keys shows their values as they are (amended
-  2026-11-18). OSC 52: the emitted payload decodes to exactly the
-  value.
+  2026-11-18). `c` does nothing, and neither the buttons nor the menu
+  offer Copy (decision 47).
 - **Log:** a known fact value in a fixture never appears in the run log
-  after browsing, Copy, edit and save.
+  after browsing, edit and save.
 - **PTY smoke** (`portable-pty`): open, search, edit, save and quit
   against fixtures; the file has the intended bytes; the terminal is
   restored with no stray mouse bytes after `q`.
@@ -1808,8 +1815,7 @@ the test's directory.
 26. Adding a key to an existing copy writes it, and the limits refuse
     bad names before staging.
 27. Every value shows as it is, secret-named keys too (amended
-    2026-11-18); Copy's OSC 52 payload is the value; no known fact value
-    is in any log.
+    2026-11-18); no known fact value is in any log.
 28. The manual two-emulator check is done and the maintainer has looked
     at the picker and the fact editor.
 
@@ -1929,10 +1935,17 @@ the test's directory.
     and the read is in the root run log; no editor lock and no role lock,
     because the role's line shows during an install, when the user may
     run the command in another terminal (the maintainer, 2026-11-22).
+47. **No Copy in the fact editor** (the maintainer, 2026-12-02). Copy
+    sent the value through crossterm's OSC 52 `CopyToClipboard`. Most
+    users reach sb over SSH from terminals that ignore OSC 52, and sb
+    can't confirm that it worked, so in practice it rarely did. Two ways
+    to get a value out remain: the terminal's own Shift-drag selection
+    on the page, and `sb fact get`; the keys overlay names both. The
+    `osc52` feature goes with it. The log viewer's "OSC 52 copy later"
+    is its own note and is unchanged.
 
 ### Known limits
 
-- OSC 52 copy can't confirm success. The status line says so.
 - Blank on exit ("Keys: one map for every screen", decision 6) has two
   gaps. A panic on a screen on stdout leaves it through ratatui's own
   restore, which erases nothing (on the tty, sb's hook erases every row).
@@ -2354,7 +2367,6 @@ and the hint strings):
 | Key | Meaning | Screens | Change |
 |---|---|---|---|
 | `s`, Ctrl+S | save | fact editor: the staged changes (the save question) | was `v`, and `s` showed a secret; `s` and Ctrl+S are sb-go's; Ctrl+S no longer reveals in the boxes. The log viewer has no save since 2026-11-19 (the maintainer: save and print go), so `s` saves on one screen only |
-| `c` | copy the selected value (OSC 52) | fact editor | — |
 | `e` `a` `d` `u` | edit, add, delete or keep, undo | fact editor | — (decision 1) |
 | `m`, Menu | the row's menu | fact editor | — |
 | `f`, `F` | follow on, off | viewer | `F` is new: less's follow key, which `journalctl`'s pager users know |
@@ -2363,7 +2375,7 @@ and the hint strings):
 
 **Dialogs** (rule 3): the save question `y`/Enter, `n`/Esc; the quit
 question `y`/Enter, `d`, `n`/Esc; waiting for Saltbox, `Cancel (Esc)`
-(was `c`, which copies); the drift dialog, `Reload (r)` as today (sb-go's
+(was `c`); the drift dialog, `Reload (r)` as today (sb-go's
 key, and `r` means nothing else now that no key reveals) and `Cancel
 (Esc)` (was `c`); the outcome, `OK (Enter)`, closed by Enter, Esc or `q`
 as today. The fact editor's edit box reads `Enter keep · Alt+Enter new
@@ -2398,8 +2410,8 @@ print (`p`) are gone (the maintainer, 2026-11-19).
   today.
 - **The fact editor's buttons** are its footer: `Show/Hide` goes,
   `Keys (?)` joins them before `Quit (q)`. Narrow, the lowest buttons go
-  first (Copy, Add, Delete, Edit), and `Save changes` becomes `Save`
-  first, as today. Every dropped button still works by its key, in the menu (`m`)
+  first (Add, Delete, Edit; Copy went 2026-12-02, decision 47), and
+  `Save changes` becomes `Save` first, as today. Every dropped button still works by its key, in the menu (`m`)
   and in the overlay.
 - **Widths** are display widths (ratatui's `Span::width`, as the picker
   measures its filter line today).
@@ -2433,8 +2445,8 @@ Edit picker
  50 |Enter edit · / filter · ↑↓ move    ? keys · q quit|
 
 Fact editor (the buttons; the row is the screen less a column each side)
-120 |  Edit (e)   Add (a)   Copy (c)   Delete (d)   Save changes (s)   Keys (?)   Quit (q)                                   |
- 80 |  Edit (e)   Add (a)   Delete (d)   Save (s)   Keys (?)   Quit (q)              |
+120 |  Edit (e)   Add (a)   Delete (d)   Save changes (s)   Keys (?)   Quit (q)                                              |
+ 80 |  Edit (e)   Add (a)   Delete (d)   Save changes (s)   Keys (?)   Quit (q)      |
  50 |  Edit (e)   Save (s)   Keys (?)   Quit (q)       |
 
 Announcements (`q close` for both callers: the viewer closes)
@@ -2469,7 +2481,10 @@ its tail says `q quit`.
   bottom title), titled ` Keys: <screen> `, its body a `Paragraph` of
   groups (Move, Find, Show, Save, Change, Leave), each a heading and two
   columns: the keys, as wide as the column's widest, then the meaning. A
-  last line names the mouse. When one column is taller than the screen
+  last line names the mouse. *Amended 2026-12-02:* the fact editor's
+  overlay has one more line under it, `Copy a value: Shift-drag it, or
+  sb fact get <app> <instance> <key>` (decision 47), laid out as the
+  mouse's line. When one column is taller than the screen
   and two fit, the groups go in two columns; otherwise one column,
   wrapped, scrolled with tui-scrollview when it is taller than the
   screen, with `↑↓ scroll` on its bottom border (`any key closes` when it
@@ -2544,9 +2559,9 @@ Esc back · / search · f follow     ? keys · q quit
 The other overlays, by group: the log picker (Move; Find: `/`, Esc;
 Show: Tab, Shift-Tab kind; Leave: Enter open, Esc, `q`); the edit
 picker (Move; Find; Leave: Enter edit, `q`); the fact editor (Move, with
-← → `h` `l` to fold; Find; Change: `e` `a` `d` `u` `c`, `m` menu; Save:
+← → `h` `l` to fold; Find; Change: `e` `a` `d` `u`, `m` menu; Save:
 `s` Ctrl+S; In a box: Enter keep, Alt+Enter new line, Esc cancel;
-Leave); the announcement viewer (Move: ↑↓ ← → `h`
+Leave; then the mouse's line and the `Copy a value:` line); the announcement viewer (Move: ↑↓ ← → `h`
 `l` the entry, the page keys and Home End the text; Leave); the restore
 review (Move; Tab parts; Enter, Esc; Leave).
 
@@ -2619,7 +2634,7 @@ is sb's).
 - **Fact editor** (`factui/update.go`): `s` and Ctrl+S save (back),
   `q`, `/`, Esc clearing the search (back), ↑↓ `k` `j`, Home End PgUp
   PgDn, ← → fold, Enter, `a` `e` `d` (kept). Not kept: `x` and `c`
-  (expand and collapse all; sb's page folds per app and `c` copies), `[`
+  (expand and collapse all; sb's page folds per app), `[`
   `]` (no inspector pane), the review dialog's `a` and `r` (sb's
   question is `y`, `d`, `n`).
 - **Announcement viewer** (`saltbox/announcements.go`, bubbles
