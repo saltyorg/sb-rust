@@ -1,0 +1,27 @@
+[package]
+name = "sb-boxes"
+version = "0.1.0"
+description = "sb's port of the drawing half of boxes 2.3.2 (boxes spec; ADR-035)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Replace rules: lookaround and backreferences as PCRE2 has them, the
+# rest on regex's engine (boxes spec, Tech Stack).
+fancy-regex.workspace = true
+# Emoji properties for boxes 2.3.2's sequence widths: regex-syntax's
+# Unicode tables, already in the tree through regex.
+regex-syntax.workspace = true
+# Design files opened without blocking, then fstat (a FIFO can't hang a
+# login).
+rustix = { workspace = true, features = ["fs"] }
+thiserror.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

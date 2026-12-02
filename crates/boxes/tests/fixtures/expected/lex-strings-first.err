@@ -1,0 +1,10 @@
+code 1
+boxes: tests/fixtures/designs/lex-strings.cfg: line 3: Unterminated String -- "one
+boxes: tests/fixtures/designs/lex-strings.cfg: line 3: syntax error
+boxes: tests/fixtures/designs/lex-strings.cfg: line 3: skipping to next design
+boxes: tests/fixtures/designs/lex-strings.cfg: line 4: Unterminated String -- "two
+boxes: tests/fixtures/designs/lex-strings.cfg: line 5: Unterminated String -- "three
+boxes: tests/fixtures/designs/lex-strings.cfg: line 6: Unterminated String -- "four
+boxes: tests/fixtures/designs/lex-strings.cfg: line 7: Unterminated String -- "five
+boxes: tests/fixtures/designs/lex-strings.cfg: line 11: Unterminated String -- "seven
+boxes: unknown box design -- first

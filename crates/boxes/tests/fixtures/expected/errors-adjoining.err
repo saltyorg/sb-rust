@@ -1,0 +1,5 @@
+code 1
+boxes: tests/fixtures/designs/errors.cfg: line 98: Two adjoining shapes may not be elastic
+boxes: tests/fixtures/designs/errors.cfg: line 98: skipping to next design
+boxes: tests/fixtures/designs/errors.cfg: line 195: box design name must consist of printable standard ASCII characters.
+boxes: unknown box design -- adjoining

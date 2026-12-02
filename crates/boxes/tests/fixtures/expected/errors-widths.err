@@ -1,0 +1,6 @@
+code 1
+boxes: tests/fixtures/designs/errors.cfg: line 65: All shapes on vertical sides must be of equal width (NE: 1, E: 2)
+
+boxes: tests/fixtures/designs/errors.cfg: line 65: skipping to next design
+boxes: tests/fixtures/designs/errors.cfg: line 195: box design name must consist of printable standard ASCII characters.
+boxes: unknown box design -- widths

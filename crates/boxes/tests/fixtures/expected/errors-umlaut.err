@@ -1,0 +1,3 @@
+code 1
+boxes: tests/fixtures/designs/errors.cfg: line 195: box design name must consist of printable standard ASCII characters.
+boxes: unknown box design -- größe

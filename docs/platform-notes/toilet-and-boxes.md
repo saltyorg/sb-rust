@@ -70,6 +70,8 @@ was downloaded), one per release, with the packages above:
   exit 255; an unknown filter ``unknown filter near `<text>'``, exit 255;
   getopt's errors glibc's lines with ``Try `toilet --help' for more
   information.`` on stdout, exit 1. The default font is `ascii9`.
+- **`-E troff`** crashes toilet 0.3 (SIGSEGV, exit 139) on 26.04's
+  package and on the newest build alike.
 - **`-t`** asks fds 1, 2 and 0 for the terminal's width. Run as a child
   with all three on pipes or `/dev/null`, it keeps 80 (or `-w`'s).
 - **libcaca** beta19 (22.04) and beta20 (24.04, 26.04) gave the same
@@ -124,3 +126,10 @@ was downloaded), one per release, with the packages above:
   U+FE0F): 2.1.1, 2.2.1 and 2.3.1 count each pair one column wide, 2.3.2
   two, so its box is one column wider (`c`, `parchment`, `peek`; `headline`
   is the same). Text without them was identical.
+- **boxes 2.3.2 built on each release** (the matrix's reference): on
+  22.04 and 24.04 it links libunistring 1.0 and 1.1 and PCRE2 10.39 and
+  10.42, which turn an encoded surrogate or a code point past U+10FFFF into
+  one `?` (26.04's libunistring 1.3: one per byte) and refuse some
+  replacement forms 10.46 takes (`$&`, `$<name>`, `\1`, `\g<1>`).
+- **boxes 2.3.2 crashes** (SIGSEGV, exit 139) on a control character it
+  refuses in the text, a shape or a tag, after printing its message.

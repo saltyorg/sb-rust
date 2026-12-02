@@ -1,0 +1,4 @@
+code 0
+boxes: tests/fixtures/designs/parent-bad.cfg: line 2: parent reference is empty
+boxes: tests/fixtures/designs/parent-bad.cfg: line 3: parent config file not found: tests/fixtures/designs/none.cfg
+boxes: tests/fixtures/designs/parent-bad.cfg: line 4: parent reference contains invalid characters: [1mx[0m

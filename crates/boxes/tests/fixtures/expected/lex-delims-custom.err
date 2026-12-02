@@ -1,0 +1,4 @@
+code 0
+boxes: tests/fixtures/designs/lex-delims.cfg: line 3: invalid string delimiter specification -- abc
+boxes: tests/fixtures/designs/lex-delims.cfg: line 4: string delimiter and escape char may not be the same
+boxes: tests/fixtures/designs/lex-delims.cfg: line 5: invalid string delimiter -- x (try one of "~'!|)

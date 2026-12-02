@@ -1,0 +1,14 @@
+BOX where
+sample
+  x
+ends
+shapes { nw ("9") n ("-") ne ("9") e ("|") se ("9") s ("-") sw ("9") w ("|") }
+elastic (n, e, s, w)
+END where
+BOX global-one
+sample
+  x
+ends
+shapes { nw ("G") n ("-") ne ("G") e ("|") se ("G") s ("-") sw ("G") w ("|") }
+elastic (n, e, s, w)
+END global-one

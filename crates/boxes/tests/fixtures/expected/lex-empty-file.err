@@ -1,0 +1,4 @@
+code 1
+boxes: tests/fixtures/designs/empty.cfg: line 1: syntax error
+boxes: tests/fixtures/designs/empty.cfg: line 1: skipping to next design
+boxes: unknown box design -- good

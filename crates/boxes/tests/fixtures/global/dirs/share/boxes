@@ -1,0 +1,7 @@
+BOX where
+sample
+  x
+ends
+shapes { nw ("S") n ("-") ne ("S") e ("|") se ("S") s ("-") sw ("S") w ("|") }
+elastic (n, e, s, w)
+END where

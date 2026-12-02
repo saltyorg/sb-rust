@@ -1,0 +1,5 @@
+code 1
+boxes: tests/fixtures/designs/errors.cfg: line 41: must specify at least one non-empty shape per design
+boxes: tests/fixtures/designs/errors.cfg: line 41: skipping to next design
+boxes: tests/fixtures/designs/errors.cfg: line 195: box design name must consist of printable standard ASCII characters.
+boxes: unknown box design -- noshape

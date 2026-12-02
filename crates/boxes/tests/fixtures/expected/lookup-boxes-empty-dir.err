@@ -1,0 +1,2 @@
+code 1
+boxes: Couldn't find config file in directory 'tests/fixtures/lookup/empty-dir' from BOXES environment variable

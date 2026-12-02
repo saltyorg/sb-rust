@@ -1,0 +1,5 @@
+code 1
+boxes: tests/fixtures/designs/errors.cfg: line 49: all elements of a shape spec must be of equal length
+boxes: tests/fixtures/designs/errors.cfg: line 49: skipping to next design
+boxes: tests/fixtures/designs/errors.cfg: line 195: box design name must consist of printable standard ASCII characters.
+boxes: unknown box design -- unequal

@@ -1,0 +1,2 @@
+code 1
+boxes: tests/fixtures/designs/rule-errors.cfg: line 19: requested value is not set

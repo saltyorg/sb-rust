@@ -85,6 +85,8 @@ deny = [
     { crate = "sb-journal", wrappers = ["sb-host", "sb-journal"] },
     # sb's toilet port (ADR-035): motd's banner alone.
     { crate = "sb-toilet", wrappers = ["sb-motd"] },
+    # sb's boxes port (ADR-035): motd's banner alone.
+    { crate = "sb-boxes", wrappers = ["sb-motd"] },
     # repo: git on Saltbox's checkouts (repo spec); used by ops' branch
     # commands (and later update and setup) and ansible. Its own name is
     # its self dev-dependency, which turns `testing` on for its tests (as

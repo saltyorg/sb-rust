@@ -1,0 +1,6 @@
+code 1
+boxes: tests/fixtures/designs/errors.cfg: line 57: All shapes on horizontal sides must be of equal height (NW: 2, N: 1)
+
+boxes: tests/fixtures/designs/errors.cfg: line 57: skipping to next design
+boxes: tests/fixtures/designs/errors.cfg: line 195: box design name must consist of printable standard ASCII characters.
+boxes: unknown box design -- heights

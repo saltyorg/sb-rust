@@ -1,0 +1,5 @@
+code 0
+boxes: Can't find config file.
+boxes: tests/fixtures/designs/parent-global.cfg: line 2: parent reference to global config which cannot be found
+boxes: Can't find config file.
+boxes: tests/fixtures/designs/parent-global.cfg: line 3: parent reference to global config which cannot be found

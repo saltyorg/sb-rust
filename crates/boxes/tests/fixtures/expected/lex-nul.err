@@ -1,0 +1,2 @@
+code 0
+boxes: tests/fixtures/designs/lex-nul.cfg: line 3: Unterminated String -- "a

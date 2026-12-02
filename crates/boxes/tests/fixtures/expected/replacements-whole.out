@@ -1,0 +1,5 @@
++--------------------------------------------------------------------------------------------------+
+|        Salt [b|Salt |ox|Salt box]ox                                                              |
+|        a[b|a| abc bcd|ab abc bcd] a[b|ab a|c bcd|ab abc bcd]c [b|ab abc |cd|ab abc bcd]cd        |
+|        a[b|a|cdefghijklm x|abcdefghijklm x]cdefghijklm x                                         |
++--------------------------------------------------------------------------------------------------+

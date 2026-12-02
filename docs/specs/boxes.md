@@ -168,7 +168,8 @@ pub enum Error {
 - **Replace rules** (`src/regulex.c`): applied to each input line in
   order, each globally unless `once`, with PCRE2's semantics for boxes'
   options: no UTF or UCP mode, so `\d`, `\w`, `\s`, `\b` and caseless
-  matching are ASCII; the replacement in `PCRE2_SUBSTITUTE_EXTENDED`
+  matching are ASCII (caseless matching aside: Known limits); the
+  replacement in `PCRE2_SUBSTITUTE_EXTENDED`
   syntax (`$n`, `${n}`, `${name}`, `$$`, backslash escapes, `\U`, `\L`,
   `\u`, `\l`, `\E`).
 - **Generation** (`src/generate.c`, `src/shape.c`): the shapes and their
@@ -241,7 +242,14 @@ Ubuntu's largest is 82 KB.
 | a shape | 256 lines of 1,024 columns | the design's fault, boxes' message form |
 | the text | 1 MiB (motd gives toilet's output, itself capped at 1 MiB) | `box too large` |
 | the box drawn | 1 MiB, as sb-exec kept boxes' stdout | `box too large` |
-| a replace rule | regex's compiled size limit (10 MiB) and fancy-regex's backtrack limit (1,000,000 steps) | the rule's error |
+| the box before it is built | 16 Mi cells | `box too large` |
+| a replace rule | regex's compiled size limit (10 MiB), fancy-regex's backtrack limit (1,000,000 steps) and program size (100,000) | the rule's error |
+| a replace rule's pattern | 4,096 characters | `boxes: <file>: line <n>: pattern longer than 4096 characters` |
+| a rule's result for one line | 1 MiB | `boxes: box too large` |
+| the rules' searches in one drawing | 128 Mi units, each search counting the rest of the line from where it starts, plus one | `boxes: <file>: line <n>: replace rules past sb's work limit` |
+| the text's lines | 65,536 | `boxes: box too large` |
+| the messages kept | 1 MiB, then `boxes: <N> more messages left out (sb keeps 1048576 bytes of them)` and the last message | — |
+| parents past the file limit | one note: `boxes: <N> parent config files skipped: sb reads at most 16 config files` | — |
 
 No timeout: the limits bound the work (Success criterion 5).
 
@@ -251,7 +259,8 @@ No timeout: the limits bound the work (Success criterion 5).
 |---|---|---|---|---|
 | fancy-regex | 0.20.2 (latest, 2026-11-11; 120.9M downloads in 90 days) | replace rules: lookaround and backreferences as PCRE2 has them; patterns without them run on regex's engine | https://docs.rs/fancy-regex/0.20.2/fancy_regex/ | **no** (0.11.0 is in the lock for an optional dependency, not built) |
 | regex | 1.13.1 | through fancy-regex | https://docs.rs/regex/1.13.1/regex/ | yes |
-| unicode-width | 0.2.3 | widths (above) | https://docs.rs/unicode-width/0.2.3/unicode_width/ | yes |
+| unicode-width | 0.2.3 | widths (above); its tables are Unicode 18.0.0, two versions past 26.04's libunistring 1.3 (Unicode 16.0), so a character assigned in 17 or 18 may differ | https://docs.rs/unicode-width/0.2.3/unicode_width/ | yes |
+| regex-syntax | 0.8.11 | the emoji properties boxes 2.3.2's widths read, from its Unicode 16.0.0 tables, libunistring 1.3's version (icu_properties 2.4's data is Unicode 18.0.0) | https://docs.rs/regex-syntax/0.8.11/regex_syntax/ | yes (sb-config) |
 | rustix (`fs`) | 1.1.6 | the `O_NONBLOCK` open and `fstat` | https://docs.rs/rustix/1.1.6/rustix/fs/fn.open.html | yes |
 | thiserror | workspace | `Error` | — | yes |
 
@@ -269,8 +278,8 @@ No timeout: the limits bound the work (Success criterion 5).
 - The choice: fancy-regex, so a user's edited design with a lookaround or
   a backreference, or an edited `headline`, keeps working (decision 2); a
   special case covers only the shipped `headline` and refuses every other
-  such rule. 0.20.2 is re-measured in the plan's size task; if it costs
-  much more than 0.14.0 did, the special case comes back as a question.
+  such rule. 0.20.2, measured 2026-12-02 the same way: +285,128 bytes
+  (1,754,112 to 2,039,240), under the 400 KB line, so it stays.
 - Not used: the `pcre2` crate (links the C library, not on a default
   install, `unsafe`); regex alone (above).
 
@@ -283,7 +292,8 @@ research's crates.io searches for boxes, ASCII boxes and text box drawing,
 ```
 Check:    scripts/check.sh fast | task | full
 Test:     cargo test -p sb-boxes
-Capture:  crates/boxes/tests/capture.sh <22.04|24.04|26.04|all>   (throwaway containers, by hand)
+Capture:  crates/boxes/tests/capture.sh RELEASE OUT [--all-designs]   (a throwaway container, by hand)
+Matrix:   SB_BOXES_GOLDEN=OUT cargo test -p sb-boxes --test golden
 ```
 
 ## Project Structure
@@ -301,7 +311,9 @@ crates/boxes/                   sb-boxes
   tests/golden.rs               every golden case
   tests/capture.sh              builds boxes v2.3.2 and captures the goldens per release
   tests/fixtures/designs/       design files copied unchanged (24.04's, 26.04's), PROVENANCE.md; invented ones
-  tests/fixtures/golden/        cases (design, text, colour) and their expected stdout, stderr, exit code
+  tests/fixtures/cases.txt      the cases; expected/ their outputs from boxes 2.3.2; decided/ the
+                                decided differences, written from this spec; designs/, stdin/,
+                                lookup/, global/ their inputs
 ```
 
 Workspace: `sb-boxes = { path = "crates/boxes" }`. deny.toml: an entry for
@@ -375,8 +387,16 @@ every text is invented (CLAUDE.md, "Public repository rules").
 
 1. Every golden case passes: stdout, stderr and exit code identical to
    boxes 2.3.2's.
-2. The matrix run is identical for every design of 22.04's, 24.04's and
-   26.04's files and every text.
+2. The matrix run is identical for every design of each release's file
+   and every text, against boxes 2.3.2 built on that release, but where
+   the build links an older library than 26.04's: on 22.04 and 24.04,
+   libunistring 1.0 and 1.1 turn an encoded surrogate or a code point past
+   U+10FFFF into one `?` (1.3 and sb: one per byte), and PCRE2 10.39 and
+   10.42 refuse some replacement forms 10.46 takes (`$&`, `$<name>`, `\1`,
+   `\g<1>`) or combine case forcing differently. sb follows 26.04's
+   libraries, the newest; no shipped design uses those forms. Measured
+   2026-12-02: 1921 of 1921 cases on 26.04, 1662 of 1789 on 24.04, 1640
+   of 1765 on 22.04, every difference one of these.
 3. `Error::NoConfig` only when no config is found; every boxes message
    above byte for byte.
 4. No design file or text panics or allocates past the limits: the
@@ -407,6 +427,26 @@ every text is invented (CLAUDE.md, "Public repository rules").
    text and code.
 
 ## Known limits
+
+- The rules' work budget counts each search as reading to the line's
+  end, the only count that holds for any pattern, so a rule that matches
+  empty everywhere is refused on a line of more than about 16,000
+  characters, where boxes would draw it. Shipped designs' rules stay far
+  below it (a mebibyte of text through `headline` uses about a sixth).
+- 1 MiB through `headline` takes 220 to 270 ms on the production build,
+  around the 250 ms of success criterion 5 depending on the host's load;
+  motd's 5 s backstop bounds it in any case.
+- Caseless matching (`(?i)`) folds Unicode, where boxes' PCRE2 without
+  UCP folds ASCII only, and `$` doesn't also match before a final line
+  break as PCRE2's does. No shipped design uses either.
+- Where boxes 2.3.2 crashes (a control character it refuses in the text,
+  a shape or a tag: SIGSEGV), sb prints the message boxes printed first
+  and exits 1 (the `decided/` cases). A directory named as a parent is
+  read as not found, a note, where boxes stops with a scanner error.
+- Messages sb had to word itself, as the spec's Errors table allows:
+  `config file too large`, `skipped, more than 16 config files`, `shape
+  too large (more than 256 lines or 1024 columns)`, `box too large`; a
+  message holding bytes that aren't UTF-8 is converted lossily.
 
 - A replace rule written in PCRE2 syntax that fancy-regex doesn't accept
   (`\Q…\E`, recursion, callouts, some verbs) fails that design with the

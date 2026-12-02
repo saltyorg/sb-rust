@@ -1,0 +1,2 @@
+code 0
+boxes: tests/fixtures/designs/parent-b.cfg: line 15: parent config file not found: tests/fixtures/designs/none.cfg

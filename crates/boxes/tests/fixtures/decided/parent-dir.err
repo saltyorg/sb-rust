@@ -1,0 +1,2 @@
+code 0
+boxes: tests/fixtures/designs/parent-dir.cfg: line 2: parent config file not found: tests/fixtures/designs

@@ -1,0 +1,3 @@
+code 0
+boxes: tests/fixtures/designs/lex-comment-eof.cfg: line 3: syntax error
+boxes: tests/fixtures/designs/lex-comment-eof.cfg: line 3: skipping to next design

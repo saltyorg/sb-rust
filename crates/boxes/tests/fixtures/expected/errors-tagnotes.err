@@ -1,0 +1,9 @@
+code 0
+boxes: tests/fixtures/designs/errors.cfg: line 161: invalid tag -- Bad
+boxes: tests/fixtures/designs/errors.cfg: line 161: duplicate tag -- simple
+boxes: tests/fixtures/designs/errors.cfg: line 161: invalid tag -- nonesuch
+boxes: tests/fixtures/designs/errors.cfg: line 161: invalid tag -- a--b
+boxes: tests/fixtures/designs/errors.cfg: line 161: invalid tag -- x-
+boxes: tests/fixtures/designs/errors.cfg: line 161: invalid tag -- -y
+boxes: tests/fixtures/designs/errors.cfg: line 161: invalid tag -- 
+boxes: tests/fixtures/designs/errors.cfg: line 162: invalid tag

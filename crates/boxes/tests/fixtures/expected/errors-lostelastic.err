@@ -1,0 +1,5 @@
+code 1
+boxes: tests/fixtures/designs/errors.cfg: line 106: There must be exactly one or two elastic shapes per side
+boxes: tests/fixtures/designs/errors.cfg: line 106: skipping to next design
+boxes: tests/fixtures/designs/errors.cfg: line 195: box design name must consist of printable standard ASCII characters.
+boxes: unknown box design -- lostelastic

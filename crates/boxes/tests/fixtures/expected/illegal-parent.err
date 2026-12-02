@@ -1,0 +1,3 @@
+code 0
+boxes: illegal character '' (0x00000085) encountered in string
+boxes: tests/fixtures/designs/illegal-parent.cfg: line 2: parent reference is empty

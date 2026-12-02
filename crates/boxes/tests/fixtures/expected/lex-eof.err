@@ -1,0 +1,4 @@
+code 1
+boxes: tests/fixtures/designs/lex-eof.cfg: line 8: syntax error
+boxes: tests/fixtures/designs/lex-eof.cfg: line 8: skipping to next design
+boxes: unknown box design -- tail

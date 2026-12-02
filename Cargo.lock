@@ -351,10 +351,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec 0.8.0",
+]
+
+[[package]]
 name = "bit-vec"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "349f9b6a179ed607305526ca489b34ad0a41aed5f7980fa90eb03160b69598fb"
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
 
 [[package]]
 name = "bit-vec"
@@ -1158,8 +1173,19 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b95f7c0680e4142284cf8b22c14a476e87d61b004a3a0861872b32ef7ead40a2"
 dependencies = [
- "bit-set",
+ "bit-set 0.5.3",
  "regex",
+]
+
+[[package]]
+name = "fancy-regex"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -3233,6 +3259,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb-boxes"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex 0.20.2",
+ "regex-syntax",
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicode-width 0.2.3",
+]
+
+[[package]]
 name = "sb-cli-core"
 version = "0.1.0"
 dependencies = [
@@ -3439,12 +3477,14 @@ dependencies = [
  "reqwest",
  "rustix",
  "rustls",
+ "sb-boxes",
  "sb-cli-core",
  "sb-config",
  "sb-docker",
  "sb-exec",
  "sb-host",
  "sb-term-ui",
+ "sb-toilet",
  "serde",
  "serde_json",
  "shlex",
@@ -3611,6 +3651,17 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vt100",
+]
+
+[[package]]
+name = "sb-toilet"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "flate2",
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4207,7 +4258,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bitflags 2.13.2",
- "fancy-regex",
+ "fancy-regex 0.11.0",
  "filedescriptor",
  "finl_unicode",
  "fixedbitset",

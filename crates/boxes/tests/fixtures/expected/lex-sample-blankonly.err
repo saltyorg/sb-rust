@@ -1,0 +1,5 @@
+code 1
+boxes: tests/fixtures/designs/lex-sample.cfg: line 6: SAMPLE block must not be empty
+boxes: tests/fixtures/designs/lex-sample.cfg: line 29: SAMPLE block must not be empty
+boxes: tests/fixtures/designs/lex-sample.cfg: line 29: skipping to next design
+boxes: unknown box design -- blankonly

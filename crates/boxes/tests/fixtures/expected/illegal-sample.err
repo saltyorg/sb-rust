@@ -1,0 +1,5 @@
+code 1
+boxes: illegal character '' (0x00000085) encountered in string
+boxes: tests/fixtures/designs/illegal-sample.cfg: line 5: SAMPLE block must not be empty
+boxes: tests/fixtures/designs/illegal-sample.cfg: line 5: skipping to next design
+boxes: unknown box design -- a

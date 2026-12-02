@@ -1,0 +1,2 @@
+code 1
+boxes: tests/fixtures/designs/rule-errors.cfg: line 3: Parsing error at position 2: Opening parenthesis without closing parenthesis
