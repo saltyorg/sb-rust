@@ -1,0 +1,4 @@
+Available export formats:
+"ansi": ANSI
+"utf8": UTF-8 with ANSI escape codes
+"utf8cr": UTF-8 with ANSI escape codes and MS-DOS \r

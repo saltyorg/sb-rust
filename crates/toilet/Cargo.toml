@@ -1,0 +1,27 @@
+[package]
+name = "sb-toilet"
+version = "0.1.0"
+description = "sb's port of toilet 0.3 and the parts of libcaca 0.99.beta20 it draws with (toilet spec; ADR-035)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The zipped and gzipped fonts: MultiGzDecoder as zlib's gzread reads
+# them, DeflateDecoder for a ZIP entry's raw DEFLATE (toilet spec, Tech
+# Stack).
+flate2.workspace = true
+# Fonts opened without blocking, then fstat (a FIFO can't hang a login).
+rustix = { workspace = true, features = ["fs"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+# The hostile tests' seeded mutations, as sb-journal's fuzz harness.
+fastrand.workspace = true
+# The hostile tests' FIFO.
+rustix = { workspace = true, features = ["fs"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

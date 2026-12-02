@@ -119,7 +119,7 @@ impl FontPaths {
 ///
 /// # Errors
 /// [`Failure`] where toilet ends with a non-zero exit code.
-pub fn run(args: &[OsString], stdin: &[u8], fonts: &FontPaths) -> Result<Vec<u8>, Failure>;
+pub fn run<A: AsRef<OsStr>>(args: &[A], stdin: &[u8], fonts: &FontPaths) -> Result<Vec<u8>, Failure>;
 
 /// How toilet would have ended: its exit code, what it had written to
 /// stdout and to stderr, byte for byte, and why, for the run log.
@@ -226,9 +226,11 @@ A file is read as libcaca's `caca_file_open` reads it: plain, gzip
 whose first entry is inflated from its local header (libcaca skips the
 30-byte header, the name and the extra field, and inflates raw DEFLATE
 from there). A directory or anything else that isn't a regular file
-doesn't open; this is checked with `fstat` after an `O_NONBLOCK` open, as
-cli-core opens Saltbox's files, so a FIFO can't hang a login. libcaca would
-block on a FIFO; sb's 5 s timeout used to end that.
+opens but doesn't parse, as a directory does upstream (the lookup stops at
+it): the path is checked with `stat` before it is opened, so no device's
+driver is ever opened, then opened with `O_NONBLOCK` and checked with
+`fstat` to be the same regular file, so a FIFO can't hang a login. libcaca
+would block on a FIFO; sb's 5 s timeout used to end that.
 
 ## Errors and exit codes
 
@@ -269,9 +271,12 @@ tallest font has 19 rows):
 | a font file as read | 4 MiB | the font doesn't load |
 | a font after inflating | 8 MiB, inflation stopped there | the font doesn't load |
 | a font's height | 256 rows | the font doesn't load |
-| a glyph line | 1,024 cells | the font doesn't load |
-| a canvas | 4,194,304 cells | `error: banner too large`, exit 255 |
-| the output | 1 MiB, as sb-exec kept a child's stdout | rendering stops; the error above |
+| a font's line length (its header's, end marks included; cells past it are never read) | 1,026 | the font doesn't load |
+| a font's glyph slots (blank and negative-code lines count, as upstream counts them) | 65,638 | the font doesn't load |
+| a canvas | 4,194,304 cells, a row counting as at least one | `error: banner too large`, exit 255 |
+| the cells the input's erase sequences (ED, EL, DCH, ECH) touch | 16 canvases' worth per import | the error above |
+| the cursor, moved by the input's control sequences | kept within 0 to 4,194,304 | — |
+| the output | 1 MiB, as sb-exec kept a child's stdout, checked after each row | rendering stops; the error above |
 | stdin | the caller's (motd's banner file: 1 MiB) | — |
 
 No limit is a timeout: each bounds the work, so a run's time is bounded
@@ -311,7 +316,8 @@ No new crate enters the tree. Not used:
 ```
 Check:    scripts/check.sh fast | task | full
 Test:     cargo test -p sb-toilet
-Capture:  crates/toilet/tests/capture.sh <22.04|24.04|26.04|all>   (throwaway containers, by hand)
+Capture:  crates/toilet/tests/capture.sh RELEASE OUT [--all-fonts]   (a throwaway container, by hand)
+Matrix:   SB_TOILET_GOLDEN=OUT cargo test -p sb-toilet --test golden    (after a --all-fonts capture)
 ```
 
 ## Project Structure
@@ -320,21 +326,23 @@ Capture:  crates/toilet/tests/capture.sh <22.04|24.04|26.04|all>   (throwaway co
 crates/toilet/                  sb-toilet
   src/lib.rs                    run(), FontPaths, Failure, the limits
   src/args.rs                   toilet's options, glibc getopt_long's rules and messages
-  src/render.rs                 words and stdin, line flushes, the filter chain, export
-  src/term.rs                   the built-in term font
-  src/filter.rs                 crop, gay, metal, flip, flop, 180, left, right, border
+  src/render.rs                 words and stdin, the term font, line flushes, the filters, export
   src/caca/mod.rs               the canvas: cells, attributes, put_char, blit, resize, boundaries
   src/caca/charset.rs           UTF-8 and UTF-32, fullwidth, CP437
   src/caca/file.rs              font files: plain, gzip, ZIP's first entry, the caps
   src/caca/figfont.rs           FIGfont parsing, glyph placement, smushing, wrapping
   src/caca/import.rs            the utf8 importer (ANSI parsed)
   src/caca/export.rs            utf8, utf8cr, ansi
-  src/caca/transform.rs         flip, flop, rotations, their tables
-  src/caca/frame.rs             the CP437 box for border
+  src/caca/transform.rs         flip, flop, rotations
+  src/caca/tables.rs            libcaca's transform and CP437 tables
   tests/golden.rs               every golden case
   tests/capture.sh              builds the newest upstream releases and captures the goldens
   tests/fixtures/fonts/         font files copied unchanged, with PROVENANCE.md
-  tests/fixtures/golden/        cases (args, stdin) and their expected stdout, stderr, exit code
+  tests/hostile.rs              the limits and mutated input
+  tests/fixtures/cases.txt      the cases: name, working directory, stdin, arguments
+  tests/fixtures/expected/      each case's stdout, and its exit code and stderr, from the real toilet
+  tests/fixtures/decided/       the decided differences, written from this spec
+  tests/fixtures/here/, stdin/  the cases' working directory and inputs
 ```
 
 Workspace: `sb-toilet = { path = "crates/toilet" }`. deny.toml: an entry
@@ -369,8 +377,11 @@ rules").
 
 - **Goldens** (`tests/golden.rs`, the gate): each case is the arguments,
   the stdin and the expected stdout, stderr and exit code, compared byte
-  for byte with insta's file snapshots turned off (plain fixture files, so
-  a mismatch prints a diff and nothing is auto-accepted).
+  for byte (plain fixture files, not insta, so a mismatch prints both
+  outputs and nothing is accepted from sb's output). Where sb differs on purpose
+  (the refused exports and `-E list`), the case's expected output is
+  written from this spec in `tests/fixtures/decided/` and replaces the
+  captured one.
   - Titles: the five of the research (`Saltbox`, `Mediabox Feeder`,
     `Saltbox Media Server Example`, `Grüße ÄÖÜ ß é 日本`,
     `|/\[]{}()<>_ x`) and edge ones (a tab, an SGR colour, a cursor move,
@@ -389,8 +400,9 @@ rules").
   rule), `banner` (hardblanks), `mini`, `mnemonic` (one row),
   `smshadow`, `smblock` (Unicode in a `.tlf`), `mono9` (ZIP), `bigmono12`
   (the largest ZIP), `wideterm` (fullwidth glyphs), `pagga` (CP437
-  glyphs), `bubble` (Latin-1 bytes, not UTF-8), `circle`. About
-  384 KB.
+  glyphs), `bubble` (Latin-1 bytes, not UTF-8), `circle`, and `ascii9`
+  (toilet's default font, a ZIP); and two copies of `mini.flf` in
+  `here/` for the working directory's lookup. About 450 KB.
 - **Capture** (`tests/capture.sh`, run by hand when the cases change):
   for each of 22.04, 24.04 and 26.04, a throwaway `ubuntu:<release>`
   container (`--rm`, its CPUs pinned) installs the release's `figlet` and
@@ -400,9 +412,10 @@ rules").
   release's files byte for byte, runs every case, and writes the
   expected files. It also runs the release's packaged toilet on the same
   cases and prints where the two differ, for the motd spec's Differences
-  and the platform note; that output isn't committed. The three releases'
-  expected files must be identical (the fonts are); the script fails
-  otherwise. Run-specific values: none (toilet's output has none).
+  and the platform note; that output isn't committed. The committed
+  expected files are one release's capture; the matrix run of each
+  release (below) checks sb against that release's own capture, so the
+  three must agree. Run-specific values: none (toilet's output has none).
 - **Matrix** (by hand at the checkpoints): the same script with every
   font file of the release and the test binary mounted into the container,
   comparing sb-toilet's output with the newest build's for every case.

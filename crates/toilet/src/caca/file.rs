@@ -1,0 +1,303 @@
+//! Font files as libcaca 0.99.beta20's `caca/file.c` reads them
+//! (Copyright Sam Hocevar, WTFPL-2): plain, gzip (zlib's `gzopen`, which
+//! reads a plain file as it is), or a ZIP archive whose first entry is
+//! inflated from its local header; then line by line, as
+//! `caca_file_gets` and `caca_file_eof` give them to the `FIGfont` parser.
+//!
+//! The file is opened without blocking and must be a regular file, and
+//! both its size and what it inflates to are capped (toilet spec,
+//! "Limits"): a FIFO, a device or a file over the caps opens but doesn't
+//! parse, as a directory does upstream, so a login can't hang on one.
+
+use std::io::Read as _;
+use std::path::Path;
+
+use rustix::fs::{FileType, Mode, OFlags};
+
+/// The most bytes read from a font file.
+pub(crate) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// The most bytes a font file may inflate to.
+pub(crate) const MAX_INFLATED_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A font file opened: its content as the parser reads it, or why it
+/// can't be read (it opened, so the lookup stops at it, as upstream's).
+#[derive(Debug)]
+pub(crate) enum Opened {
+    Lines(Lines),
+    Unreadable(String),
+}
+
+/// `caca_file_open(path, "r")`: `None` when the file doesn't open (the
+/// lookup tries the next name).
+///
+/// The path is checked to be a regular file before it is opened, so a
+/// device's driver (a watchdog, a tape, a serial port) isn't opened unless
+/// the path is swapped in between, and the descriptor is checked to be the
+/// same regular file after.
+pub(crate) fn open(path: &Path) -> Option<Opened> {
+    let unreadable = |why: &str| Some(Opened::Unreadable(format!("{}: {why}", path.display())));
+    // stat follows symbolic links, as the open does.
+    let before = rustix::fs::stat(path).ok()?;
+    if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile {
+        return unreadable("not a regular file");
+    }
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let fd = rustix::fs::open(path, flags, Mode::empty()).ok()?;
+    let stat = match rustix::fs::fstat(&fd) {
+        Ok(stat) => stat,
+        Err(errno) => return unreadable(&errno.to_string()),
+    };
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        || (stat.st_dev, stat.st_ino) != (before.st_dev, before.st_ino)
+    {
+        return unreadable("not a regular file");
+    }
+    let mut raw = Vec::new();
+    if let Err(err) = std::fs::File::from(fd)
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut raw)
+    {
+        return Some(Opened::Unreadable(format!("{}: {err}", path.display())));
+    }
+    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
+        return Some(Opened::Unreadable(format!(
+            "{}: larger than {MAX_FILE_BYTES} bytes",
+            path.display()
+        )));
+    }
+    Some(match decode(&raw) {
+        Ok(lines) => Opened::Lines(lines),
+        Err(why) => Opened::Unreadable(format!("{}: {why}", path.display())),
+    })
+}
+
+/// The bytes as `gzread` gives them, then ZIP's first entry when they
+/// start with a local file header.
+pub(crate) fn decode(raw: &[u8]) -> Result<Lines, String> {
+    let stream = if raw.starts_with(&[0x1f, 0x8b]) {
+        inflate(flate2::read::MultiGzDecoder::new(raw))?.0
+    } else {
+        raw.to_vec()
+    };
+    if !stream.starts_with(b"PK\x03\x04") {
+        return Ok(Lines {
+            data: stream,
+            pos: 0,
+            eof: false,
+            zip: None,
+        });
+    }
+    // file.c: skip the signature and 22 bytes, read the name's and the
+    // extra field's lengths, skip both, then raw DEFLATE. Why not the zip
+    // crate: libcaca reads only the first local header, ignoring the
+    // method, the sizes and the central directory (toilet spec, Tech
+    // Stack), and sb must read the same files the same way.
+    let le = |at: usize| {
+        usize::from(u16::from_le_bytes([
+            byte(&stream, at),
+            byte(&stream, at + 1),
+        ]))
+    };
+    let start = 30 + le(26) + le(28);
+    let rest = stream.get(start..).unwrap_or(&[]);
+    let (data, clean_end) = inflate(flate2::read::DeflateDecoder::new(rest))?;
+    Ok(Lines {
+        data,
+        pos: 0,
+        eof: false,
+        zip: Some(clean_end),
+    })
+}
+
+fn byte(data: &[u8], at: usize) -> u8 {
+    data.get(at).copied().unwrap_or(0)
+}
+
+/// What a decoder gives up to its error or its end, and whether it
+/// reached the end; past the cap, an error. `read_to_end` keeps what was
+/// read before an error and retries an interruption.
+fn inflate(reader: impl std::io::Read) -> Result<(Vec<u8>, bool), String> {
+    let mut out = Vec::new();
+    let clean_end = reader
+        .take(MAX_INFLATED_BYTES + 1)
+        .read_to_end(&mut out)
+        .is_ok();
+    if u64::try_from(out.len()).unwrap_or(u64::MAX) > MAX_INFLATED_BYTES {
+        return Err(format!("inflates past {MAX_INFLATED_BYTES} bytes"));
+    }
+    Ok((out, clean_end))
+}
+
+/// A font's bytes, read line by line.
+#[derive(Debug)]
+pub(crate) struct Lines {
+    data: Vec<u8>,
+    pos: usize,
+    eof: bool,
+    /// For a ZIP entry, whether its DEFLATE stream ended cleanly.
+    zip: Option<bool>,
+}
+
+impl Lines {
+    /// `caca_file_gets(f, buf, 2048)`: the next line with its `\n`, at
+    /// most 2047 bytes (2048 from a ZIP entry, whose reader leaves no room
+    /// for the NUL), cut at a NUL as the parser's `strchr` cuts it; `None`
+    /// past the end.
+    pub(crate) fn gets(&mut self) -> Option<Vec<u8>> {
+        let limit = if self.zip.is_some() { 2048 } else { 2047 };
+        if self.pos >= self.data.len() {
+            // gzgets: a read past the end sets gzeof.
+            if self.zip.is_none() {
+                self.eof = true;
+            }
+            return None;
+        }
+        let rest = &self.data[self.pos..];
+        let mut len = rest.len().min(limit);
+        if let Some(nl) = rest[..len].iter().position(|&b| b == b'\n') {
+            len = nl + 1;
+        }
+        let line = &rest[..len];
+        self.pos += len;
+        if self.pos >= self.data.len() {
+            match self.zip {
+                // zipread sets eof with the stream's last byte.
+                Some(clean_end) => self.eof = clean_end,
+                // gzgets sets it when the line ran into the end.
+                None => self.eof = line.last() != Some(&b'\n') && len < limit,
+            }
+        }
+        let cut = line.iter().position(|&b| b == 0).unwrap_or(line.len());
+        Some(line[..cut].to_vec())
+    }
+
+    /// `caca_file_eof`.
+    pub(crate) fn eof(&self) -> bool {
+        self.eof
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    fn all_lines(mut lines: Lines) -> (Vec<Vec<u8>>, bool) {
+        let mut out = Vec::new();
+        while let Some(line) = lines.gets() {
+            out.push(line);
+        }
+        (out, lines.eof())
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    /// A ZIP archive's local header (with an extra field) and the entry's
+    /// raw DEFLATE data, as libcaca reads it (no central directory needed).
+    fn zip(data: &[u8]) -> Vec<u8> {
+        let mut enc =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(data).unwrap();
+        let body = enc.finish().unwrap();
+        let mut out = b"PK\x03\x04".to_vec();
+        out.extend_from_slice(&[0; 22]);
+        out.extend_from_slice(&3u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(b"f.tx!");
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn plain_lines_keep_their_breaks() {
+        let (lines, eof) = all_lines(decode(b"a\nb\n").unwrap());
+        assert_eq!(lines, [b"a\n".to_vec(), b"b\n".to_vec()]);
+        assert!(eof);
+        let (lines, _) = all_lines(decode(b"a\0b\nc").unwrap());
+        assert_eq!(lines, [b"a".to_vec(), b"c".to_vec()]);
+    }
+
+    #[test]
+    fn eof_comes_with_a_last_line_without_its_break() {
+        let mut lines = decode(b"a\nb").unwrap();
+        lines.gets();
+        assert!(!lines.eof());
+        lines.gets();
+        assert!(lines.eof());
+    }
+
+    #[test]
+    fn gzip_and_its_members_are_inflated() {
+        let mut two = gzip(b"a\n");
+        two.extend(gzip(b"b\n"));
+        let (lines, _) = all_lines(decode(&two).unwrap());
+        assert_eq!(lines, [b"a\n".to_vec(), b"b\n".to_vec()]);
+    }
+
+    #[test]
+    fn a_zip_entry_is_inflated_past_its_header() {
+        let mut lines = decode(&zip(b"x\ny\n")).unwrap();
+        assert_eq!(lines.gets().unwrap(), b"x\n");
+        assert!(!lines.eof());
+        assert_eq!(lines.gets().unwrap(), b"y\n");
+        assert!(lines.eof());
+    }
+
+    #[test]
+    fn a_truncated_zip_gives_what_inflated_and_no_eof() {
+        let mut data = zip(&b"line\n".repeat(400));
+        data.truncate(data.len() - 4);
+        let (lines, eof) = all_lines(decode(&data).unwrap());
+        assert!(!eof);
+        assert!(lines.len() < 400);
+    }
+
+    #[test]
+    fn long_lines_split_at_upstreams_sizes() {
+        let (lines, _) = all_lines(decode(&[b'x'; 5000]).unwrap());
+        assert_eq!(
+            lines.iter().map(Vec::len).collect::<Vec<_>>(),
+            [2047, 2047, 906]
+        );
+    }
+
+    #[test]
+    fn an_inflation_past_the_cap_is_refused() {
+        let big = vec![b'a'; usize::try_from(MAX_INFLATED_BYTES).unwrap() + 1];
+        assert!(decode(&gzip(&big)).is_err());
+    }
+
+    #[test]
+    fn files_that_arent_regular_or_too_large_open_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(open(&dir.path().join("missing")).is_none());
+        assert!(matches!(open(dir.path()), Some(Opened::Unreadable(_))));
+        let fifo = dir.path().join("fifo");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            FileType::Fifo,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        assert!(
+            matches!(open(&fifo), Some(Opened::Unreadable(why)) if why.ends_with("not a regular file"))
+        );
+        let big = dir.path().join("big");
+        std::fs::write(
+            &big,
+            vec![b'a'; usize::try_from(MAX_FILE_BYTES).unwrap() + 1],
+        )
+        .unwrap();
+        assert!(matches!(open(&big), Some(Opened::Unreadable(_))));
+        let small = dir.path().join("small");
+        std::fs::write(&small, b"x\n").unwrap();
+        assert!(matches!(open(&small), Some(Opened::Lines(_))));
+    }
+}

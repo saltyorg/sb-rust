@@ -1,0 +1,357 @@
+title-term-0|-|-|-f|term|Saltbox
+title-term-1|-|-|-f|term|Mediabox Feeder
+title-term-2|-|-|-f|term|Saltbox Media Server Example
+title-term-3|-|-|-f|term|Grüße ÄÖÜ ß é 日本
+title-term-4|-|-|-f|term|\x7c/\\[]{}()<>_ x
+title-ascii9-0|-|-|-f|ascii9|Saltbox
+title-ascii9-1|-|-|-f|ascii9|Mediabox Feeder
+title-ascii9-2|-|-|-f|ascii9|Saltbox Media Server Example
+title-ascii9-3|-|-|-f|ascii9|Grüße ÄÖÜ ß é 日本
+title-ascii9-4|-|-|-f|ascii9|\x7c/\\[]{}()<>_ x
+title-ivrit-0|-|-|-f|ivrit|Saltbox
+title-ivrit-1|-|-|-f|ivrit|Mediabox Feeder
+title-ivrit-2|-|-|-f|ivrit|Saltbox Media Server Example
+title-ivrit-3|-|-|-f|ivrit|Grüße ÄÖÜ ß é 日本
+title-ivrit-4|-|-|-f|ivrit|\x7c/\\[]{}()<>_ x
+title-standard-0|-|-|-f|standard|Saltbox
+title-standard-1|-|-|-f|standard|Mediabox Feeder
+title-standard-2|-|-|-f|standard|Saltbox Media Server Example
+title-standard-3|-|-|-f|standard|Grüße ÄÖÜ ß é 日本
+title-standard-4|-|-|-f|standard|\x7c/\\[]{}()<>_ x
+title-banner-0|-|-|-f|banner|Saltbox
+title-banner-1|-|-|-f|banner|Mediabox Feeder
+title-banner-2|-|-|-f|banner|Saltbox Media Server Example
+title-banner-3|-|-|-f|banner|Grüße ÄÖÜ ß é 日本
+title-banner-4|-|-|-f|banner|\x7c/\\[]{}()<>_ x
+title-mini-0|-|-|-f|mini|Saltbox
+title-mini-1|-|-|-f|mini|Mediabox Feeder
+title-mini-2|-|-|-f|mini|Saltbox Media Server Example
+title-mini-3|-|-|-f|mini|Grüße ÄÖÜ ß é 日本
+title-mini-4|-|-|-f|mini|\x7c/\\[]{}()<>_ x
+title-mnemonic-0|-|-|-f|mnemonic|Saltbox
+title-mnemonic-1|-|-|-f|mnemonic|Mediabox Feeder
+title-mnemonic-2|-|-|-f|mnemonic|Saltbox Media Server Example
+title-mnemonic-3|-|-|-f|mnemonic|Grüße ÄÖÜ ß é 日本
+title-mnemonic-4|-|-|-f|mnemonic|\x7c/\\[]{}()<>_ x
+title-smshadow-0|-|-|-f|smshadow|Saltbox
+title-smshadow-1|-|-|-f|smshadow|Mediabox Feeder
+title-smshadow-2|-|-|-f|smshadow|Saltbox Media Server Example
+title-smshadow-3|-|-|-f|smshadow|Grüße ÄÖÜ ß é 日本
+title-smshadow-4|-|-|-f|smshadow|\x7c/\\[]{}()<>_ x
+title-smblock-0|-|-|-f|smblock|Saltbox
+title-smblock-1|-|-|-f|smblock|Mediabox Feeder
+title-smblock-2|-|-|-f|smblock|Saltbox Media Server Example
+title-smblock-3|-|-|-f|smblock|Grüße ÄÖÜ ß é 日本
+title-smblock-4|-|-|-f|smblock|\x7c/\\[]{}()<>_ x
+title-mono9-0|-|-|-f|mono9|Saltbox
+title-mono9-1|-|-|-f|mono9|Mediabox Feeder
+title-mono9-2|-|-|-f|mono9|Saltbox Media Server Example
+title-mono9-3|-|-|-f|mono9|Grüße ÄÖÜ ß é 日本
+title-mono9-4|-|-|-f|mono9|\x7c/\\[]{}()<>_ x
+title-bigmono12-0|-|-|-f|bigmono12|Saltbox
+title-bigmono12-1|-|-|-f|bigmono12|Mediabox Feeder
+title-bigmono12-2|-|-|-f|bigmono12|Saltbox Media Server Example
+title-bigmono12-3|-|-|-f|bigmono12|Grüße ÄÖÜ ß é 日本
+title-bigmono12-4|-|-|-f|bigmono12|\x7c/\\[]{}()<>_ x
+title-wideterm-0|-|-|-f|wideterm|Saltbox
+title-wideterm-1|-|-|-f|wideterm|Mediabox Feeder
+title-wideterm-2|-|-|-f|wideterm|Saltbox Media Server Example
+title-wideterm-3|-|-|-f|wideterm|Grüße ÄÖÜ ß é 日本
+title-wideterm-4|-|-|-f|wideterm|\x7c/\\[]{}()<>_ x
+title-pagga-0|-|-|-f|pagga|Saltbox
+title-pagga-1|-|-|-f|pagga|Mediabox Feeder
+title-pagga-2|-|-|-f|pagga|Saltbox Media Server Example
+title-pagga-3|-|-|-f|pagga|Grüße ÄÖÜ ß é 日本
+title-pagga-4|-|-|-f|pagga|\x7c/\\[]{}()<>_ x
+title-bubble-0|-|-|-f|bubble|Saltbox
+title-bubble-1|-|-|-f|bubble|Mediabox Feeder
+title-bubble-2|-|-|-f|bubble|Saltbox Media Server Example
+title-bubble-3|-|-|-f|bubble|Grüße ÄÖÜ ß é 日本
+title-bubble-4|-|-|-f|bubble|\x7c/\\[]{}()<>_ x
+title-circle-0|-|-|-f|circle|Saltbox
+title-circle-1|-|-|-f|circle|Mediabox Feeder
+title-circle-2|-|-|-f|circle|Saltbox Media Server Example
+title-circle-3|-|-|-f|circle|Grüße ÄÖÜ ß é 日本
+title-circle-4|-|-|-f|circle|\x7c/\\[]{}()<>_ x
+edge-term-0|-|-|-f|term|a\tb
+edge-term-1|-|-|-f|term|x\e[31my\e[0mz
+edge-term-2|-|-|-f|term|ab\e[2Dc
+edge-term-3|-|-|-f|term|abcdef\e[3D\e[K
+edge-term-4|-|-|-f|term|🙂 ok
+edge-term-5|-|-|-f|term|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+edge-term-6|-|-|-f|term|日本語テキスト
+edge-term-7|-|-|-f|term|line1\nline2
+edge-term-8|-|-|-f|term|  lead
+edge-term-9|-|-|-f|term|\xc2\xa0nbsp
+edge-term-10|-|-|-f|term|x\e]0;t\ay
+edge-term-11|-|-|-f|term|a\f\nb
+edge-term-12|-|-|-f|term|\e[1;32mBold\e[22m it
+edge-term-13|-|-|-f|term|\e[7mneg\e[27m
+edge-term-14|-|-|-f|term|שלום abc
+edge-ivrit-0|-|-|-f|ivrit|a\tb
+edge-ivrit-1|-|-|-f|ivrit|x\e[31my\e[0mz
+edge-ivrit-2|-|-|-f|ivrit|ab\e[2Dc
+edge-ivrit-3|-|-|-f|ivrit|abcdef\e[3D\e[K
+edge-ivrit-4|-|-|-f|ivrit|🙂 ok
+edge-ivrit-5|-|-|-f|ivrit|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+edge-ivrit-6|-|-|-f|ivrit|日本語テキスト
+edge-ivrit-7|-|-|-f|ivrit|line1\nline2
+edge-ivrit-8|-|-|-f|ivrit|  lead
+edge-ivrit-9|-|-|-f|ivrit|\xc2\xa0nbsp
+edge-ivrit-10|-|-|-f|ivrit|x\e]0;t\ay
+edge-ivrit-11|-|-|-f|ivrit|a\f\nb
+edge-ivrit-12|-|-|-f|ivrit|\e[1;32mBold\e[22m it
+edge-ivrit-13|-|-|-f|ivrit|\e[7mneg\e[27m
+edge-ivrit-14|-|-|-f|ivrit|שלום abc
+edge-standard-0|-|-|-f|standard|a\tb
+edge-standard-1|-|-|-f|standard|x\e[31my\e[0mz
+edge-standard-2|-|-|-f|standard|ab\e[2Dc
+edge-standard-3|-|-|-f|standard|abcdef\e[3D\e[K
+edge-standard-4|-|-|-f|standard|🙂 ok
+edge-standard-5|-|-|-f|standard|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+edge-standard-6|-|-|-f|standard|日本語テキスト
+edge-standard-7|-|-|-f|standard|line1\nline2
+edge-standard-8|-|-|-f|standard|  lead
+edge-standard-9|-|-|-f|standard|\xc2\xa0nbsp
+edge-standard-10|-|-|-f|standard|x\e]0;t\ay
+edge-standard-11|-|-|-f|standard|a\f\nb
+edge-standard-12|-|-|-f|standard|\e[1;32mBold\e[22m it
+edge-standard-13|-|-|-f|standard|\e[7mneg\e[27m
+edge-standard-14|-|-|-f|standard|שלום abc
+edge-smblock-0|-|-|-f|smblock|a\tb
+edge-smblock-1|-|-|-f|smblock|x\e[31my\e[0mz
+edge-smblock-2|-|-|-f|smblock|ab\e[2Dc
+edge-smblock-3|-|-|-f|smblock|abcdef\e[3D\e[K
+edge-smblock-4|-|-|-f|smblock|🙂 ok
+edge-smblock-5|-|-|-f|smblock|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+edge-smblock-6|-|-|-f|smblock|日本語テキスト
+edge-smblock-7|-|-|-f|smblock|line1\nline2
+edge-smblock-8|-|-|-f|smblock|  lead
+edge-smblock-9|-|-|-f|smblock|\xc2\xa0nbsp
+edge-smblock-10|-|-|-f|smblock|x\e]0;t\ay
+edge-smblock-11|-|-|-f|smblock|a\f\nb
+edge-smblock-12|-|-|-f|smblock|\e[1;32mBold\e[22m it
+edge-smblock-13|-|-|-f|smblock|\e[7mneg\e[27m
+edge-smblock-14|-|-|-f|smblock|שלום abc
+edge-mono9-0|-|-|-f|mono9|a\tb
+edge-mono9-1|-|-|-f|mono9|x\e[31my\e[0mz
+edge-mono9-2|-|-|-f|mono9|ab\e[2Dc
+edge-mono9-3|-|-|-f|mono9|abcdef\e[3D\e[K
+edge-mono9-4|-|-|-f|mono9|🙂 ok
+edge-mono9-5|-|-|-f|mono9|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+edge-mono9-6|-|-|-f|mono9|日本語テキスト
+edge-mono9-7|-|-|-f|mono9|line1\nline2
+edge-mono9-8|-|-|-f|mono9|  lead
+edge-mono9-9|-|-|-f|mono9|\xc2\xa0nbsp
+edge-mono9-10|-|-|-f|mono9|x\e]0;t\ay
+edge-mono9-11|-|-|-f|mono9|a\f\nb
+edge-mono9-12|-|-|-f|mono9|\e[1;32mBold\e[22m it
+edge-mono9-13|-|-|-f|mono9|\e[7mneg\e[27m
+edge-mono9-14|-|-|-f|mono9|שלום abc
+edge-wideterm-0|-|-|-f|wideterm|a\tb
+edge-wideterm-1|-|-|-f|wideterm|x\e[31my\e[0mz
+edge-wideterm-2|-|-|-f|wideterm|ab\e[2Dc
+edge-wideterm-3|-|-|-f|wideterm|abcdef\e[3D\e[K
+edge-wideterm-4|-|-|-f|wideterm|🙂 ok
+edge-wideterm-5|-|-|-f|wideterm|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+edge-wideterm-6|-|-|-f|wideterm|日本語テキスト
+edge-wideterm-7|-|-|-f|wideterm|line1\nline2
+edge-wideterm-8|-|-|-f|wideterm|  lead
+edge-wideterm-9|-|-|-f|wideterm|\xc2\xa0nbsp
+edge-wideterm-10|-|-|-f|wideterm|x\e]0;t\ay
+edge-wideterm-11|-|-|-f|wideterm|a\f\nb
+edge-wideterm-12|-|-|-f|wideterm|\e[1;32mBold\e[22m it
+edge-wideterm-13|-|-|-f|wideterm|\e[7mneg\e[27m
+edge-wideterm-14|-|-|-f|wideterm|שלום abc
+words-standard|-|-|-f|standard|Salt|box
+words-term|-|-|-f|term|one|two|three
+invalid-utf8|-|-|-f|term|a\xffb\xc3
+opt-term-crop|-|-|-f|term|-F|crop|Salt box
+opt-term-gay|-|-|-f|term|--gay|Salt box
+opt-term-metal|-|-|-f|term|--metal|Salt box
+opt-term-flip|-|-|-f|term|-F|flip|Saltbox
+opt-term-flop|-|-|-f|term|-F|flop|Saltbox
+opt-term-rotate|-|-|-f|term|-F|rotate|Saltbox
+opt-term-180|-|-|-f|term|-F|180|Saltbox
+opt-term-border|-|-|-f|term|-F|border|Saltbox
+opt-term-center|-|-|-f|term|-F|center|Saltbox
+opt-term-left|-|-|-f|term|-F|left|Sb
+opt-term-right|-|-|-f|term|-F|right|Sb
+opt-term-chain|-|-|-f|term|-F|crop:border:gay|-F|metal|Saltbox
+opt-term-c|-|-|-f|term|-c|Sb
+opt-term-c100|-|-|-f|term|-c|-w|100|Sb
+opt-term-w30|-|-|-f|term|-w|30|Saltbox Media Server
+opt-term-w0|-|-|-f|term|-w|0|Sb
+opt-term-wabc|-|-|-f|term|-w|abc|Sb
+opt-term-t|-|-|-f|term|-t|Saltbox Media Server Example
+opt-term-s|-|-|-f|term|-s|Saltbox
+opt-term-S|-|-|-f|term|-S|Saltbox
+opt-term-k|-|-|-f|term|-k|Saltbox
+opt-term-W|-|-|-f|term|-W|Saltbox
+opt-term-o|-|-|-f|term|-o|Saltbox
+opt-term-utf8cr|-|-|-f|term|-E|utf8cr|--gay|Saltbox
+opt-term-ansi|-|-|-f|term|-E|ansi|--metal|Salt é
+opt-term-utf8|-|-|-f|term|-E|utf8|Saltbox
+opt-ivrit-crop|-|-|-f|ivrit|-F|crop|Salt box
+opt-ivrit-gay|-|-|-f|ivrit|--gay|Salt box
+opt-ivrit-metal|-|-|-f|ivrit|--metal|Salt box
+opt-ivrit-flip|-|-|-f|ivrit|-F|flip|Saltbox
+opt-ivrit-flop|-|-|-f|ivrit|-F|flop|Saltbox
+opt-ivrit-rotate|-|-|-f|ivrit|-F|rotate|Saltbox
+opt-ivrit-180|-|-|-f|ivrit|-F|180|Saltbox
+opt-ivrit-border|-|-|-f|ivrit|-F|border|Saltbox
+opt-ivrit-center|-|-|-f|ivrit|-F|center|Saltbox
+opt-ivrit-left|-|-|-f|ivrit|-F|left|Sb
+opt-ivrit-right|-|-|-f|ivrit|-F|right|Sb
+opt-ivrit-chain|-|-|-f|ivrit|-F|crop:border:gay|-F|metal|Saltbox
+opt-ivrit-c|-|-|-f|ivrit|-c|Sb
+opt-ivrit-c100|-|-|-f|ivrit|-c|-w|100|Sb
+opt-ivrit-w30|-|-|-f|ivrit|-w|30|Saltbox Media Server
+opt-ivrit-w0|-|-|-f|ivrit|-w|0|Sb
+opt-ivrit-wabc|-|-|-f|ivrit|-w|abc|Sb
+opt-ivrit-t|-|-|-f|ivrit|-t|Saltbox Media Server Example
+opt-ivrit-s|-|-|-f|ivrit|-s|Saltbox
+opt-ivrit-S|-|-|-f|ivrit|-S|Saltbox
+opt-ivrit-k|-|-|-f|ivrit|-k|Saltbox
+opt-ivrit-W|-|-|-f|ivrit|-W|Saltbox
+opt-ivrit-o|-|-|-f|ivrit|-o|Saltbox
+opt-ivrit-utf8cr|-|-|-f|ivrit|-E|utf8cr|--gay|Saltbox
+opt-ivrit-ansi|-|-|-f|ivrit|-E|ansi|--metal|Salt é
+opt-ivrit-utf8|-|-|-f|ivrit|-E|utf8|Saltbox
+opt-standard-crop|-|-|-f|standard|-F|crop|Salt box
+opt-standard-gay|-|-|-f|standard|--gay|Salt box
+opt-standard-metal|-|-|-f|standard|--metal|Salt box
+opt-standard-flip|-|-|-f|standard|-F|flip|Saltbox
+opt-standard-flop|-|-|-f|standard|-F|flop|Saltbox
+opt-standard-rotate|-|-|-f|standard|-F|rotate|Saltbox
+opt-standard-180|-|-|-f|standard|-F|180|Saltbox
+opt-standard-border|-|-|-f|standard|-F|border|Saltbox
+opt-standard-center|-|-|-f|standard|-F|center|Saltbox
+opt-standard-left|-|-|-f|standard|-F|left|Sb
+opt-standard-right|-|-|-f|standard|-F|right|Sb
+opt-standard-chain|-|-|-f|standard|-F|crop:border:gay|-F|metal|Saltbox
+opt-standard-c|-|-|-f|standard|-c|Sb
+opt-standard-c100|-|-|-f|standard|-c|-w|100|Sb
+opt-standard-w30|-|-|-f|standard|-w|30|Saltbox Media Server
+opt-standard-w0|-|-|-f|standard|-w|0|Sb
+opt-standard-wabc|-|-|-f|standard|-w|abc|Sb
+opt-standard-t|-|-|-f|standard|-t|Saltbox Media Server Example
+opt-standard-s|-|-|-f|standard|-s|Saltbox
+opt-standard-S|-|-|-f|standard|-S|Saltbox
+opt-standard-k|-|-|-f|standard|-k|Saltbox
+opt-standard-W|-|-|-f|standard|-W|Saltbox
+opt-standard-o|-|-|-f|standard|-o|Saltbox
+opt-standard-utf8cr|-|-|-f|standard|-E|utf8cr|--gay|Saltbox
+opt-standard-ansi|-|-|-f|standard|-E|ansi|--metal|Salt é
+opt-standard-utf8|-|-|-f|standard|-E|utf8|Saltbox
+opt-mono9-crop|-|-|-f|mono9|-F|crop|Salt box
+opt-mono9-gay|-|-|-f|mono9|--gay|Salt box
+opt-mono9-metal|-|-|-f|mono9|--metal|Salt box
+opt-mono9-flip|-|-|-f|mono9|-F|flip|Saltbox
+opt-mono9-flop|-|-|-f|mono9|-F|flop|Saltbox
+opt-mono9-rotate|-|-|-f|mono9|-F|rotate|Saltbox
+opt-mono9-180|-|-|-f|mono9|-F|180|Saltbox
+opt-mono9-border|-|-|-f|mono9|-F|border|Saltbox
+opt-mono9-center|-|-|-f|mono9|-F|center|Saltbox
+opt-mono9-left|-|-|-f|mono9|-F|left|Sb
+opt-mono9-right|-|-|-f|mono9|-F|right|Sb
+opt-mono9-chain|-|-|-f|mono9|-F|crop:border:gay|-F|metal|Saltbox
+opt-mono9-c|-|-|-f|mono9|-c|Sb
+opt-mono9-c100|-|-|-f|mono9|-c|-w|100|Sb
+opt-mono9-w30|-|-|-f|mono9|-w|30|Saltbox Media Server
+opt-mono9-w0|-|-|-f|mono9|-w|0|Sb
+opt-mono9-wabc|-|-|-f|mono9|-w|abc|Sb
+opt-mono9-t|-|-|-f|mono9|-t|Saltbox Media Server Example
+opt-mono9-s|-|-|-f|mono9|-s|Saltbox
+opt-mono9-S|-|-|-f|mono9|-S|Saltbox
+opt-mono9-k|-|-|-f|mono9|-k|Saltbox
+opt-mono9-W|-|-|-f|mono9|-W|Saltbox
+opt-mono9-o|-|-|-f|mono9|-o|Saltbox
+opt-mono9-utf8cr|-|-|-f|mono9|-E|utf8cr|--gay|Saltbox
+opt-mono9-ansi|-|-|-f|mono9|-E|ansi|--metal|Salt é
+opt-mono9-utf8|-|-|-f|mono9|-E|utf8|Saltbox
+opt-smblock-crop|-|-|-f|smblock|-F|crop|Salt box
+opt-smblock-gay|-|-|-f|smblock|--gay|Salt box
+opt-smblock-metal|-|-|-f|smblock|--metal|Salt box
+opt-smblock-flip|-|-|-f|smblock|-F|flip|Saltbox
+opt-smblock-flop|-|-|-f|smblock|-F|flop|Saltbox
+opt-smblock-rotate|-|-|-f|smblock|-F|rotate|Saltbox
+opt-smblock-180|-|-|-f|smblock|-F|180|Saltbox
+opt-smblock-border|-|-|-f|smblock|-F|border|Saltbox
+opt-smblock-center|-|-|-f|smblock|-F|center|Saltbox
+opt-smblock-left|-|-|-f|smblock|-F|left|Sb
+opt-smblock-right|-|-|-f|smblock|-F|right|Sb
+opt-smblock-chain|-|-|-f|smblock|-F|crop:border:gay|-F|metal|Saltbox
+opt-smblock-c|-|-|-f|smblock|-c|Sb
+opt-smblock-c100|-|-|-f|smblock|-c|-w|100|Sb
+opt-smblock-w30|-|-|-f|smblock|-w|30|Saltbox Media Server
+opt-smblock-w0|-|-|-f|smblock|-w|0|Sb
+opt-smblock-wabc|-|-|-f|smblock|-w|abc|Sb
+opt-smblock-t|-|-|-f|smblock|-t|Saltbox Media Server Example
+opt-smblock-s|-|-|-f|smblock|-s|Saltbox
+opt-smblock-S|-|-|-f|smblock|-S|Saltbox
+opt-smblock-k|-|-|-f|smblock|-k|Saltbox
+opt-smblock-W|-|-|-f|smblock|-W|Saltbox
+opt-smblock-o|-|-|-f|smblock|-o|Saltbox
+opt-smblock-utf8cr|-|-|-f|smblock|-E|utf8cr|--gay|Saltbox
+opt-smblock-ansi|-|-|-f|smblock|-E|ansi|--metal|Salt é
+opt-smblock-utf8|-|-|-f|smblock|-E|utf8|Saltbox
+default-words|-|-|Saltbox
+default-stdin|-|lines.txt
+stdin-term|-|lines.txt|-f|term
+stdin-mini|-|lines.txt|-f|mini
+stdin-long|-|long.txt|-f|term|-w|2000
+stdin-nul|-|nul.txt|-f|term
+help|-|-|-h
+help-long|-|-|--help
+version|-|-|-v
+info-0|-|-|-I|0
+info-1|-|-|-I|1
+info-3|-|-|-I|3|-f|big
+info-4|-|-|-w|7|-I4
+info-9|-|-|-I|9
+info-minus|-|-|-I|-1|-f|term|x
+list-filters|-|-|-F|list
+list-exports|-|-|-E|list
+export-svg|-|-|-E|svg|x
+export-html|-|-|-E|html|x
+export-ps|-|-|-E|ps|x
+export-tga|-|-|-E|tga|x
+export-irc|-|-|-E|irc|x
+export-caca|-|-|-E|caca|x
+export-bbfr|-|-|-E|bbfr|x
+export-html3|-|-|-E|html3|x
+export-bogus|-|-|-E|bogus|x
+export-UTF8|-|-|-E|UTF8|x
+irc|-|-|--irc|x
+html|-|-|--html|x
+filter-bogus|-|-|-F|bogus|x
+filter-partial|-|-|-F|crop:bogus|x
+filter-prefix|-|-|-F|cropx|x
+filter-empty|-|-|-F|::crop::|-f|term|x
+getopt-invalid|-|-|-z
+getopt-missing|-|-|-f
+getopt-unknown|-|-|--zz
+getopt-unknown-value|-|-|--zz=1
+getopt-ambiguous|-|-|--f
+getopt-ambiguous-h|-|-|--h
+getopt-no-arg|-|-|--help=x
+getopt-needs-arg|-|-|--font
+getopt-help-first|-|-|-h|-z
+getopt-error-first|-|-|-z|-h
+long-prefix|-|-|--fo=term|x
+long-metal|-|-|--met|-f|term|x
+attached|-|-|-fterm|x
+dashdash|-|-|-f|term|--|-x
+permuted|-|-|x|-f|term|y
+clustered|-|-|-tSfterm|x
+cwd-font|here|-|-f|mine|x
+cwd-dot|here|-|-f|./mine|x
+cwd-dir|here|-|-d|alt|-f|wee|x
+cwd-missing-dir|here|-|-d|nowhere|-f|nofont|x
+font-missing|-|-|-f|nofont|x
+font-with-suffix|-|-|-f|mini.flf|x
+smush-mini|-|-|-f|mini|-S|Hl|| lH x
+smush-smshadow|-|-|-f|smshadow|-S|Hl|| lH x
+smush-flat|here|-|-f|flat|-S|Hl|lxH
+default-flat|here|-|-f|flat|Hl|lxH
