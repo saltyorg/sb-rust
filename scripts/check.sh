@@ -529,6 +529,13 @@ declare -A MUTATION_TESTERS=()
 MUTATION_TESTERS[sb-journal]="sb-host sb"
 # sb-tui: its own tests and sb's end-to-end screens (tui spec).
 MUTATION_TESTERS[sb-tui]="sb"
+# sb-toilet and sb-boxes, the banner's ports (ADR-035): their own golden
+# and unit tests, and sb-motd's banner tests, the one crate that calls
+# them. Each port is thousands of mutants of new code, and every crate's
+# tests per mutant would take days; sb's end-to-end banner runs go through
+# the same motd code its tests cover.
+MUTATION_TESTERS[sb-toilet]="sb-motd"
+MUTATION_TESTERS[sb-boxes]="sb-motd"
 
 # The temp directory of the mutation pass under way, swept on exit too.
 mutation_tmp=
