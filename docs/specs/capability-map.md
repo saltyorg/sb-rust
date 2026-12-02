@@ -463,7 +463,10 @@ To discuss with the maintainer once every module is done, not before:
     hostname, URL, `yamlStyleFloat` and `[n]` item (1.9 M, 8% of
     validate-config). regex-lite wasn't taken: a crate new to the tree
     for a few lines each. Patterns a schema or the redaction gives
-    stay with regex.
+    stay with regex. An eighth since 2026-12-02: the name sb runs under
+    (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, completion's `is_name`), checked in
+    every command and every Tab (0.36 M instructions, 5% of `sb
+    version`).
   - **Size: the build profile stays as it is** (maintainer, 2026-11-17).
     The production binary of 90e9d4f is 20,303,872 bytes (11,843,920 on
     964f963). The growth is the features added since, spread over the

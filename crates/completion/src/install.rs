@@ -24,12 +24,22 @@ const ZSH_PROBE: &str = r#"printf '%s\n' "${fpath[@]}""#;
 /// `fishProbeCommand`).
 const FISH_PROBE: &str = r#"printf '%s\n%s\n' "$version" "$__fish_sysconf_dir""#;
 
-/// A name sb runs under (sb-go's `commandName`, manager.go).
-pub(crate) static NAME: LazyLock<Regex> = LazyLock::new(|| {
-    // A literal pattern: it compiles (regex's own example:
-    // <https://docs.rs/regex/1.13.1/regex/#avoid-re-compiling-regexes-especially-in-a-loop>).
-    Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").expect("a valid pattern")
-});
+/// Whether `name` is a name sb runs under: sb-go's `commandName`
+/// (manager.go), `^[A-Za-z0-9][A-Za-z0-9._-]*$`, its classes ASCII.
+///
+/// Matched by hand, as the fixed patterns are (capability map, "Fixed
+/// patterns matched by hand", 2026-11-20); the tests compare it with
+/// regex's match on every short text of the characters that matter. Why
+/// not regex: the check runs in every command and every Tab, and
+/// compiling the pattern was 5% of `sb version`'s instructions (6.94 →
+/// 6.58 M without it; the performance pass, 2026-12-02).
+pub(crate) fn is_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
 
 /// A fish version (sb-go's `versionPattern`, detection.go).
 static FISH_VERSION: LazyLock<Regex> = LazyLock::new(|| {
@@ -194,7 +204,7 @@ pub fn names(paths: &Paths, invoked: &str, executable: &Path) -> Result<Vec<Name
         // Free there: the file calls the executable itself.
         None => real,
     };
-    if !NAME.is_match(invoked) {
+    if !is_name(invoked) {
         return Err(format!("invalid executable name {invoked:?}"));
     }
     carried(&path)?;
@@ -553,8 +563,7 @@ fn retire(
             let Some(name) = alias_from_file(shell, &file, legacy) else {
                 continue;
             };
-            if !NAME.is_match(name) || names.iter().any(|known| known.name == name) || is_ours(name)
-            {
+            if !is_name(name) || names.iter().any(|known| known.name == name) || is_ours(name) {
                 continue;
             }
             let path = dir.join(&file);
@@ -925,6 +934,44 @@ mod tests {
     use std::os::unix::ffi::OsStrExt as _;
 
     use super::*;
+
+    /// The name check by hand answers as regex's match of sb-go's
+    /// pattern, on every text of up to four of the characters that matter
+    /// (30,941 of them) and on a few longer names.
+    #[test]
+    fn the_name_check_is_sb_gos_pattern() {
+        let pattern = Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$").expect("compiles");
+        let parts = [
+            "a", "Z", "0", "9", ".", "_", "-", " ", "\n", "é", "/", "+", "\0",
+        ];
+        let mut texts = vec![String::new()];
+        let mut last = texts.clone();
+        for _ in 0..4 {
+            last = last
+                .iter()
+                .flat_map(|text| parts.iter().map(move |part| format!("{text}{part}")))
+                .collect();
+            texts.extend(last.iter().cloned());
+        }
+        assert_eq!(texts.len(), 30_941);
+        texts.extend(
+            [
+                "sb",
+                "sb2",
+                "sb-dev",
+                "sb_1.2",
+                "Sb.Beta-3",
+                ".sb",
+                "-sb",
+                "sb ",
+                "sb\u{2212}",
+            ]
+            .map(String::from),
+        );
+        for text in &texts {
+            assert_eq!(is_name(text), pattern.is_match(text), "{text:?}");
+        }
+    }
 
     #[test]
     fn fish_metadata_is_read_as_sb_go_reads_it() {

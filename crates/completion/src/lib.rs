@@ -62,7 +62,7 @@ pub fn invoked_name<'a>(given: impl IntoIterator<Item = &'a OsStr>) -> String {
     given
         .into_iter()
         .filter_map(|path| Path::new(path).file_name()?.to_str())
-        .find(|name| install::NAME.is_match(name))
+        .find(|name| install::is_name(name))
         .unwrap_or("sb")
         .to_owned()
 }
