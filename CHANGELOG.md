@@ -28,8 +28,9 @@ you could trip over.
   containers, search across the whole log, wrap and mouse support. A log's text comes from `journalctl -u` or `docker
   logs`, as Saltbox's docs use. Piped, `sb logs | head` ends when head
   does, even on a quiet log, as `journalctl -f` does.
-- **`sb fact`'s editor**, a settings page with search, a changes panel
-  and Copy (clipboard through OSC 52).
+- **`sb fact`'s editor**, a settings page with search and a changes
+  panel. To get a value out, select it with Shift-drag or use `sb fact
+  get`.
 - **`sb fact get <app> <instance> <key>`** prints one fact's value alone
   on stdout, so `TOKEN=$(sb fact get plex plex token)` works, and
   **`sb fact list`** lists the apps, instances and keys (never values).

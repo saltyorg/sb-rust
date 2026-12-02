@@ -136,7 +136,8 @@ completion files call a command sb doesn't have.
   get a log's text out, use `journalctl -u <unit>` or `docker logs
   <name>`.
 - **Editors:** `sb edit` validates after editing, and `sb fact` is a
-  settings page with search, a changes panel and Copy.
+  settings page with search and a changes panel. To get a value out,
+  select it with Shift-drag or use `sb fact get`.
 - **motd** gains a Certificates line (with `--traefik`) and a safer
   `--share`.
 - **A theme file** for sb's colours.

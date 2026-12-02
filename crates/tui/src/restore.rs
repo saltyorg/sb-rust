@@ -94,6 +94,7 @@ pub(crate) const FORM_KEYS: Keys = Keys {
         ],
     }],
     mouse: "none in the form",
+    notes: &[],
 };
 
 /// The live list's keys.
@@ -115,6 +116,7 @@ pub(crate) const RUN_KEYS: Keys = Keys {
         ],
     }],
     mouse: "none while the files come",
+    notes: &[],
 };
 
 /// The viewer's keys.
@@ -188,6 +190,7 @@ pub(crate) const REVIEW_KEYS: Keys = Keys {
         },
     ],
     mouse: "a click selects a file or a line, or presses Continue; the wheel moves",
+    notes: &[],
 };
 
 /// Lines the wheel moves the pane's cursor by.

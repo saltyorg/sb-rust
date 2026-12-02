@@ -172,6 +172,7 @@ pub(crate) const KEYS: Keys = Keys {
         },
     ],
     mouse: "a click on the list chooses; the wheel moves the list or scrolls the text",
+    notes: &[],
 };
 
 impl Viewer {

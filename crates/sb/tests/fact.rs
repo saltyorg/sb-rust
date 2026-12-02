@@ -502,10 +502,10 @@ fn ctrl_c_exits_130() {
     pty.assert_restored();
 }
 
-/// Copy on the secret: the screen shows it, the run log names the fact
-/// and never holds its value.
+/// The secret on the page: the screen shows it, the run log never holds
+/// it, and `c` does nothing (Copy is gone, tui spec decision 47).
 #[test]
-fn a_shown_and_copied_secret_never_reaches_the_run_log() {
+fn a_shown_secret_never_reaches_the_run_log() {
     if !root_gate::requested() {
         return;
     }
@@ -516,17 +516,20 @@ fn a_shown_and_copied_secret_never_reaches_the_run_log() {
     // password.
     pty.send(b"jjjj");
     assert!(pty.showing(SECRET), "{}", pty.contents());
-    pty.send(b"c");
+    // `c`, then the overlay, which shows once `c` has been read: no OSC
+    // 52 was written.
+    pty.send(b"c?");
+    assert!(pty.showing("Keys: fact editor"), "{}", pty.contents());
     assert!(
-        pty.showing("Copied database_password"),
+        !pty.raw.windows(4).any(|w| w == b"\x1b]52"),
         "{}",
         pty.contents()
     );
-    pty.send(b"q");
+    // `q` closes the overlay, then quits.
+    pty.send(b"qq");
     assert_eq!(pty.exit().exit_code(), 0, "{}", pty.contents());
     let log = world.log();
-    assert!(log.contains("fact copied"), "{log}");
-    assert!(log.contains("key=database_password"), "{log}");
+    assert!(log.contains("fact editor opened"), "{log}");
     assert!(!log.contains(SECRET), "{log}");
 }
 

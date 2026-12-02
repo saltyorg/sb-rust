@@ -187,6 +187,7 @@ pub(crate) const KEYS: Keys = Keys {
         },
     ],
     mouse: "the wheel scrolls; Shift+wheel goes sideways",
+    notes: &[],
 };
 
 use whole::{Hit, Whole};

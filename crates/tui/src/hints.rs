@@ -55,7 +55,6 @@ pub(crate) enum Meaning {
     Stop,
     Help,
     Save,
-    Copy,
     Edit,
     Add,
     Delete,
@@ -83,13 +82,16 @@ pub(crate) struct Group {
     pub(crate) keys: &'static [Key],
 }
 
-/// A screen's keys: its name in the overlay's title, its groups, and a
-/// last line on the mouse.
+/// A screen's keys: its name in the overlay's title, its groups, a line
+/// on the mouse, and the lines under it.
 #[derive(Debug)]
 pub(crate) struct Keys {
     pub(crate) screen: &'static str,
     pub(crate) groups: &'static [Group],
     pub(crate) mouse: &'static str,
+    /// Lines under the mouse's, each a label and its text, laid out as
+    /// the mouse's line (the fact editor's `Copy a value:`).
+    pub(crate) notes: &'static [(&'static str, &'static str)],
 }
 
 impl Keys {
@@ -292,21 +294,28 @@ impl Overlay {
         let screen = frame.area();
         let room = screen.inner(Margin::new(1, 1));
         let style = |role| Style::from(theme.style(role));
-        // One column, its descriptions and the mouse's line wrapped to
-        // `text` columns with each continuation under its own column
-        // (none: as long as they are).
+        // One column, its descriptions, the mouse's line and the notes
+        // wrapped to `text` columns with each continuation under its own
+        // column (none: as long as they are).
         let one_column = |text: Option<usize>| {
             let mut lines = column(keys.groups, theme, text);
             lines.push(Line::raw(""));
-            lines.extend(mouse_lines(keys.mouse, theme, text));
+            lines.extend(last_lines(keys, theme, text));
             lines
         };
+        // In two columns the mouse's line and the notes go one row each
+        // under both.
+        let last = last_lines(keys, theme, None);
         let unwrapped = one_column(None);
         let two = (rows(unwrapped.len()) > room.height)
             .then(|| two_columns(keys, theme, room))
             .flatten();
         let content_width = match &two {
-            Some((left, right)) => line_width(left) + 3 + line_width(right),
+            // As wide as the mouse's line and the notes too, which go
+            // under both columns unwrapped.
+            Some((left, right)) => {
+                (line_width(left) + 3 + line_width(right)).max(line_width(&last))
+            }
             None => line_width(&unwrapped),
         };
         let width = u16::try_from(content_width + 3)
@@ -330,7 +339,7 @@ impl Overlay {
             None => one_column(Some(usize::from(inside))),
         };
         let content_rows = match &two {
-            Some((left, right)) => left.len().max(right.len()) + 2,
+            Some((left, right)) => left.len().max(right.len()) + 1 + last.len(),
             None => wrapped(&one, inside),
         };
         let fits = rows(content_rows) <= room.height;
@@ -359,25 +368,7 @@ impl Overlay {
         frame.render_widget(Clear, area);
         frame.render_widget(block, area);
         match two {
-            Some((left, right)) => {
-                // The columns, a blank row, the mouse's line.
-                let [columns, _, mouse_row] = Layout::vertical([
-                    Constraint::Fill(1),
-                    Constraint::Length(1),
-                    Constraint::Length(1),
-                ])
-                .areas(inner);
-                let [left_area, right_area] = Layout::horizontal([
-                    Constraint::Length(u16::try_from(line_width(&left)).unwrap_or(u16::MAX)),
-                    Constraint::Fill(1),
-                ])
-                .spacing(3)
-                .areas(columns);
-                frame.render_widget(Paragraph::new(left), left_area);
-                frame.render_widget(Paragraph::new(right), right_area);
-                let mouse = mouse_lines(keys.mouse, theme, None);
-                frame.render_widget(Paragraph::new(mouse), mouse_row);
-            }
+            Some((left, right)) => draw_two_columns(frame, inner, left, right, last),
             None if fits => {
                 frame.render_widget(Paragraph::new(one).wrap(Wrap { trim: false }), inner);
             }
@@ -399,6 +390,32 @@ impl Overlay {
     }
 }
 
+/// The overlay's inside in two columns: the columns, a blank row, then
+/// the mouse's line and the notes (`last`), a row each.
+fn draw_two_columns(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    left: Vec<Line<'static>>,
+    right: Vec<Line<'static>>,
+    last: Vec<Line<'static>>,
+) {
+    let [columns, _, last_rows] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(u16::try_from(last.len()).unwrap_or(u16::MAX)),
+    ])
+    .areas(inner);
+    let [left_area, right_area] = Layout::horizontal([
+        Constraint::Length(u16::try_from(line_width(&left)).unwrap_or(u16::MAX)),
+        Constraint::Fill(1),
+    ])
+    .spacing(3)
+    .areas(columns);
+    frame.render_widget(Paragraph::new(left), left_area);
+    frame.render_widget(Paragraph::new(right), right_area);
+    frame.render_widget(Paragraph::new(last), last_rows);
+}
+
 /// A box of `n` lines' rows with its borders.
 fn rows(n: usize) -> u16 {
     u16::try_from(n).unwrap_or(u16::MAX).saturating_add(2)
@@ -415,7 +432,7 @@ fn line_width(lines: &[Line<'_>]) -> usize {
 const LEAST_DESCRIPTION: usize = 8;
 
 /// The mouse's line's label.
-const MOUSE_LABEL: &str = " Mouse: ";
+const MOUSE_LABEL: &str = "Mouse";
 
 /// `text` wrapped at words to `room` columns, its pieces trimmed at the
 /// breaks, for a continuation hung under its column. Why not the
@@ -434,23 +451,40 @@ fn pieces(text: &str, room: usize) -> Vec<String> {
     sb_term_ui::wrap_line(text, room, true)
 }
 
-/// The mouse's line, ` Mouse: <how>`, its text wrapped to `text` columns
-/// with each continuation under it (none: one line).
-fn mouse_lines(mouse: &str, theme: &Theme, text: Option<usize>) -> Vec<Line<'static>> {
+/// A labelled line, ` <label>: <text>` (the mouse's, ` Mouse: <how>`),
+/// its text wrapped to `room` columns with each continuation under it
+/// (none: one line).
+fn labelled_lines(
+    label: &str,
+    text: &str,
+    theme: &Theme,
+    room: Option<usize>,
+) -> Vec<Line<'static>> {
     let style = Style::from(theme.style(Role::Muted));
-    let room = text.map_or(usize::MAX, |text| text.saturating_sub(width(MOUSE_LABEL)));
-    pieces(mouse, room)
+    let label = format!(" {label}: ");
+    let room = room.map_or(usize::MAX, |room| room.saturating_sub(width(&label)));
+    pieces(text, room)
         .into_iter()
         .enumerate()
         .map(|(i, piece)| {
             let lead = if i == 0 {
-                MOUSE_LABEL.to_owned()
+                label.clone()
             } else {
-                " ".repeat(width(MOUSE_LABEL))
+                " ".repeat(width(&label))
             };
             Line::styled(format!("{lead}{piece}"), style)
         })
         .collect()
+}
+
+/// The lines under the groups: the mouse's, then each note's, wrapped to
+/// `room` columns (none: one line each).
+fn last_lines(keys: &Keys, theme: &Theme, room: Option<usize>) -> Vec<Line<'static>> {
+    let mut lines = labelled_lines(MOUSE_LABEL, keys.mouse, theme, room);
+    for (label, text) in keys.notes {
+        lines.extend(labelled_lines(label, text, theme, room));
+    }
+    lines
 }
 
 /// `groups` as the overlay's lines: each heading, then its keys, as wide
@@ -499,7 +533,8 @@ fn column(groups: &[Group], theme: &Theme, text: Option<usize>) -> Vec<Line<'sta
 }
 
 /// The groups in two columns, when two fit in `room` with the mouse's
-/// line under them: the split that makes the taller column shortest.
+/// line and the notes under them: the split that makes the taller column
+/// shortest.
 fn two_columns(
     keys: &Keys,
     theme: &Theme,
@@ -515,7 +550,8 @@ fn two_columns(
         .min_by_key(|(left, right)| left.len().max(right.len()))
         .filter(|(left, right)| {
             line_width(left) + 3 + line_width(right) + 3 <= usize::from(room.width)
-                && rows(left.len().max(right.len()) + 2) <= room.height
+                && rows(left.len().max(right.len()) + 1 + last_lines(keys, theme, None).len())
+                    <= room.height
         })
 }
 

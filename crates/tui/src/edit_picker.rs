@@ -134,6 +134,7 @@ pub(crate) const KEYS: Keys = Keys {
         },
     ],
     mouse: "a click selects, a second click edits; the wheel moves",
+    notes: &[],
 };
 
 /// One file the picker offers.

@@ -180,6 +180,7 @@ const TEST_KEYS: Keys = Keys {
     screen: "test screen",
     groups: GROUPS,
     mouse: "the wheel scrolls",
+    notes: &[],
 };
 
 fn plain_key(code: KeyCode) -> KeyEvent {
@@ -355,6 +356,45 @@ fn a_wide_short_screen_puts_the_groups_in_two_columns() {
     assert!(all.contains("Mouse: the wheel scrolls"), "{all}");
 }
 
+/// A note goes under the mouse's line, laid out as it: in one column and,
+/// a row each, under two columns.
+#[test]
+fn a_note_goes_under_the_mouse_s_line() {
+    const NOTED: Keys = Keys {
+        notes: &[("Copy a value", "Shift-drag it, or ask the tool")],
+        ..TEST_KEYS
+    };
+    for height in [24, 12] {
+        let mut overlay = Overlay::default();
+        overlay.open();
+        let rows = drawn_keys(&mut overlay, &NOTED, 80, height);
+        let all = rows.join("\n");
+        assert!(all.contains("any key closes"), "{height}: {all}");
+        // At 12 rows one column is too tall: the groups go side by side.
+        let moves = rows.iter().find(|r| r.contains("Move")).expect("Move");
+        let side_by_side = moves.contains("Leave") || moves.contains("Find");
+        assert_eq!(side_by_side, height == 12, "{all}");
+        let mouse = rows
+            .iter()
+            .position(|r| r.contains("│ Mouse: the wheel scrolls"))
+            .expect("the mouse's line");
+        assert!(
+            rows[mouse + 1].contains("│ Copy a value: Shift-drag it, or ask the tool"),
+            "{height}: {all}"
+        );
+    }
+    // One row fewer: two columns no longer hold the note's row (without
+    // it they fit, as above), so the groups stay in one column, which
+    // scrolls.
+    let mut overlay = Overlay::default();
+    overlay.open();
+    let rows = drawn_keys(&mut overlay, &NOTED, 80, 11);
+    let all = rows.join("\n");
+    assert!(all.contains("↑↓ scroll"), "{all}");
+    let moves = rows.iter().find(|r| r.contains("Move")).expect("Move");
+    assert!(!moves.contains("Find") && !moves.contains("Leave"), "{all}");
+}
+
 /// Every screen's key table, for rule 1.
 fn every_screen() -> [&'static Keys; 8] {
     [
@@ -450,7 +490,8 @@ fn a_long_description_hangs_under_its_column() {
     assert_eq!(column(LONG, &plain(), Some(20)).len(), 3);
     assert_eq!(column(LONG, &plain(), Some(24)).len(), 3);
     assert!(column(LONG, &plain(), Some(25)).len() > 3);
-    let mouse: Vec<String> = mouse_lines(
+    let mouse: Vec<String> = labelled_lines(
+        MOUSE_LABEL,
         "the wheel scrolls; Shift+wheel goes sideways",
         &plain(),
         Some(30),
@@ -530,6 +571,7 @@ const HANGING: Keys = Keys {
         },
     ],
     mouse: "the wheel scrolls; Shift+wheel goes sideways",
+    notes: &[],
 };
 
 /// Scrolled, the column is wrapped one narrower for its scrollbar, so

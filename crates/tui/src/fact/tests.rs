@@ -1,12 +1,11 @@
 //! The fact editor's page (tui spec, editors, Testing Strategy, "Fact
 //! screen"): the headings and settings, folding, search with and without
-//! matches, every value shown as it is, Copy's OSC 52 payload, the run
-//! log without a value, and `TestBackend` snapshots at 110 and 80 columns (M54); the
+//! matches, every value shown as it is, no Copy, the run log without a
+//! value, and `TestBackend` snapshots at 110 and 80 columns (M54); the
 //! changes, the panel, the save and every dialog, on real facts
 //! directories through sb-config's session (M55).
 
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex};
 
 use insta::assert_snapshot;
 use ratatui::Terminal;
@@ -90,27 +89,6 @@ fn roles() -> Vec<App> {
     ]
 }
 
-/// Where a test's Copy goes.
-#[derive(Clone, Default)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Sink {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("sink").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Sink {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().expect("sink").clone()).expect("utf-8")
-    }
-}
-
 /// `roles` as Saltbox's files in `dir`: a section per copy, `key = value`
 /// lines, continuation lines after a tab (the writer's form).
 fn write_roles(dir: &std::path::Path, roles: &[App]) {
@@ -129,24 +107,20 @@ fn write_roles(dir: &std::path::Path, roles: &[App]) {
 }
 
 /// A page over `roles` written to a facts directory and opened by
-/// sb-config's session, in `theme`, its Copy into `out`. The directory
-/// goes at once: the session has read it, and these tests save nothing.
-fn page_in(roles: &[App], theme: Theme, out: Box<dyn Write + Send>) -> Page {
+/// sb-config's session, in `theme`. The directory goes at once: the
+/// session has read it, and these tests save nothing.
+fn page_in(roles: &[App], theme: Theme) -> Page {
     let dir = tempfile::tempdir().expect("temp dir");
     write_roles(dir.path(), roles);
-    Page::new(Session::open(dir.path()).expect("session"), theme, out)
+    Page::new(Session::open(dir.path()).expect("session"), theme)
 }
 
-fn page_with(roles: &[App], sink: &Sink) -> Page {
-    page_in(
-        roles,
-        Theme::resolve(&Palette::default(), Profile::Ascii),
-        Box::new(sink.clone()),
-    )
+fn page_with(roles: &[App]) -> Page {
+    page_in(roles, Theme::resolve(&Palette::default(), Profile::Ascii))
 }
 
 fn page() -> Page {
-    page_with(&roles(), &Sink::default())
+    page_with(&roles())
 }
 
 fn press(page: &mut Page, code: KeyCode) -> Flow {
@@ -207,7 +181,7 @@ fn logged(f: impl FnOnce()) -> String {
         static RECORDS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
     struct ThisThread;
-    impl Write for ThisThread {
+    impl io::Write for ThisThread {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             RECORDS.with(|records| records.borrow_mut().extend_from_slice(buf));
             Ok(buf.len())
@@ -270,20 +244,17 @@ fn each_app_is_a_heading_with_its_settings_and_values() {
     );
     assert_eq!(
         rows[23],
-        "  Edit (e)   Add (a)   Delete (d)   Save (s)   Keys (?)   Quit (q)"
+        "  Edit (e)   Add (a)   Delete (d)   Save changes (s)   Keys (?)   Quit (q)"
     );
 }
 
 /// A copy heading shows for one copy not named after its app, too.
 #[test]
 fn a_lone_copy_not_named_after_its_app_has_a_heading() {
-    let mut p = page_with(
-        &[role(
-            "sonarr",
-            vec![("sonarr4k", vec![fact("port", "8990")])],
-        )],
-        &Sink::default(),
-    );
+    let mut p = page_with(&[role(
+        "sonarr",
+        vec![("sonarr4k", vec![fact("port", "8990")])],
+    )]);
     let rows = screen(&drawn(&mut p, 60, 14));
     assert_eq!(
         rows[3..6],
@@ -295,13 +266,10 @@ fn a_lone_copy_not_named_after_its_app_has_a_heading() {
 /// the terminal.
 #[test]
 fn control_characters_are_escaped() {
-    let mut p = page_with(
-        &[role(
-            "app\x1b]0;x\x07",
-            vec![("app", vec![fact("k", "v\x1b[31mred\x1b]0;x\x07")])],
-        )],
-        &Sink::default(),
-    );
+    let mut p = page_with(&[role(
+        "app\x1b]0;x\x07",
+        vec![("app", vec![fact("k", "v\x1b[31mred\x1b]0;x\x07")])],
+    )]);
     let terminal = drawn(&mut p, 60, 10);
     let buffer = terminal.backend().buffer();
     assert!(
@@ -346,13 +314,10 @@ fn a_page_too_long_for_the_screen_opens_folded() {
 /// One fact is "1 setting".
 #[test]
 fn a_folded_app_counts_its_settings() {
-    let mut p = page_with(
-        &[role(
-            "sure",
-            vec![("sure", vec![fact("secret_key", SECRET)])],
-        )],
-        &Sink::default(),
-    );
+    let mut p = page_with(&[role(
+        "sure",
+        vec![("sure", vec![fact("secret_key", SECRET)])],
+    )]);
     press(&mut p, KeyCode::Enter);
     assert!(shows(&mut p, 60, 10, "▸ Sure  1 setting"));
 }
@@ -568,72 +533,56 @@ fn every_value_shows_as_it_is() {
     assert!(!rows.contains("Show"), "{rows}");
 }
 
-/// Copy acts on settings only; on a heading it says so.
+/// `c` does nothing on the page, on a heading or a setting: Copy is gone
+/// (tui spec, editors, Values, decision 47), and a key that does nothing
+/// changes nothing (keys rule 1).
 #[test]
-fn copy_on_a_heading_says_to_pick_a_setting() {
-    let sink = Sink::default();
-    let mut p = page_with(&roles(), &sink);
-    press(&mut p, KeyCode::Char('c'));
-    assert!(shows(&mut p, 80, 24, "Pick a setting to copy"));
-    assert_eq!(sink.text(), "");
-}
-
-/// Copy sends exactly the value through OSC 52 and says it can't confirm
-/// it worked.
-#[test]
-fn copy_sends_the_value_through_osc_52() {
-    let sink = Sink::default();
-    let mut p = page_with(&roles(), &sink);
+fn c_does_nothing_on_the_page() {
+    let mut p = page();
     drawn(&mut p, 80, 24);
+    assert_eq!(press(&mut p, KeyCode::Char('c')), Flow::Unchanged);
     down(&mut p, 5);
-    press(&mut p, KeyCode::Char('c'));
-    // base64 of "not-a-real-password".
-    assert_eq!(sink.text(), "\x1b]52;c;bm90LWEtcmVhbC1wYXNzd29yZA==\x1b\\");
-    // Whole on an 80-column screen.
-    let rows = screen(&drawn(&mut p, 80, 24));
+    assert_eq!(p.selected(), Some(Row::Setting((1, 0, 0))));
+    assert_eq!(press(&mut p, KeyCode::Char('c')), Flow::Unchanged);
+    assert_eq!(p.status, "");
+    assert!(matches!(p.popup, Popup::None));
+    std::assert_matches!(p.menu, None);
+    assert!(p.pending.is_empty());
+}
+
+/// Neither the buttons nor any row's menu offer Copy (decision 47).
+#[test]
+fn neither_the_buttons_nor_the_menus_offer_copy() {
+    let mut p = page();
+    down(&mut p, 5);
+    let rows = screen(&drawn(&mut p, 120, 24));
     assert_eq!(
-        rows[22],
-        " Copied database_password (if your terminal allows it)"
+        rows[23],
+        "  Edit (e)   Add (a)   Delete (d)   Save changes (s)   Keys (?)   Quit (q)"
     );
-}
-
-/// A copy that can't be written says why.
-#[test]
-fn a_copy_that_fails_says_so() {
-    struct Broken;
-    impl Write for Broken {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::Error::other("no terminal"))
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+    for row in [Row::App(1), Row::Copy(2, 1), Row::Setting((1, 0, 0))] {
+        let items = p.menu_items(row);
+        assert!(
+            items
+                .iter()
+                .all(|(label, key, _)| !label.starts_with("Copy") && *key != 'c'),
+            "{row:?}: {items:?}"
+        );
     }
-    let mut p = page_in(&roles(), Theme::plain(), Box::new(Broken));
-    down(&mut p, 5);
-    press(&mut p, KeyCode::Char('c'));
-    assert_eq!(p.status, "Couldn't copy database_password: no terminal");
 }
 
-/// The run log gets what was copied, by name, never a value, though the
-/// screen shows it.
+/// The keys overlay names the two ways to get a value out: the terminal's
+/// Shift-drag and `sb fact get` (decision 47); it lists no `c`.
 #[test]
-fn the_log_names_what_was_copied_without_a_value() {
-    let text = logged(|| {
-        let mut p = page();
-        drawn(&mut p, 80, 24);
-        down(&mut p, 5);
-        press(&mut p, KeyCode::Char('c'));
-        press(&mut p, KeyCode::Char('/'));
-        type_text(&mut p, "pass");
-        drawn(&mut p, 80, 24);
-    });
-    assert!(text.contains("fact copied"), "{text}");
+fn the_keys_overlay_names_the_ways_to_copy_a_value() {
+    let mut p = page();
+    press(&mut p, KeyCode::Char('?'));
+    let all = screen(&drawn(&mut p, 80, 24)).join("\n");
     assert!(
-        text.contains("role=komodo copy=komodo key=database_password"),
-        "{text}"
+        all.contains("│ Copy a value: Shift-drag it, or sb fact get <app> <instance> <key>"),
+        "{all}"
     );
-    assert!(!text.contains(SECRET), "{text}");
+    assert!(!all.contains("copy the value"), "{all}");
 }
 
 /// At 100 columns and more the changes panel sits on the right.
@@ -663,7 +612,7 @@ fn a_narrow_screen_shows_the_changes_panel_at_the_bottom() {
     assert!(rows[27].starts_with("╰─"), "{rows:?}");
     assert_eq!(
         rows[29],
-        "  Edit (e)   Add (a)   Copy (c)   Delete (d)   Save changes (s)   Keys (?)   Quit (q)"
+        "  Edit (e)   Add (a)   Delete (d)   Save changes (s)   Keys (?)   Quit (q)"
     );
 }
 
@@ -675,15 +624,15 @@ fn buttons_that_cannot_act_are_faint() {
     let faint = colours(p.style(Role::Faint).patch(p.bg(Role::ButtonDisabledBg)));
     let on = colours(p.style(Role::Text).patch(p.bg(Role::ButtonBg)));
     // On an app's heading (at 100 columns, every button shown): Edit
-    // (column 2) and Copy (23) faint; Add (13, the app has one copy) and
-    // Delete (34) not.
+    // (column 2) faint; Add (13, the app has one copy) and Delete (23)
+    // not; Save (36) faint with nothing staged.
     let terminal = drawn(&mut p, 100, 24);
     let buffer = terminal.backend().buffer();
     assert_eq!(cell(buffer, 2, 23), faint);
     assert_eq!(cell(buffer, 13, 23), on);
-    assert_eq!(cell(buffer, 23, 23), faint);
-    assert_eq!(cell(buffer, 34, 23), on);
-    // On a setting: Edit and Copy can act.
+    assert_eq!(cell(buffer, 23, 23), on);
+    assert_eq!(cell(buffer, 36, 23), faint);
+    // On a setting: Edit and Delete can act.
     down(&mut p, 5);
     let terminal = drawn(&mut p, 100, 24);
     let buffer = terminal.backend().buffer();
@@ -724,7 +673,6 @@ impl EditStyle {
         page_in(
             &roles(),
             Theme::resolve(&Palette::default(), Profile::TrueColor),
-            Box::new(Sink::default()),
         )
     }
 }
@@ -747,16 +695,13 @@ fn the_fold_keys_do_nothing_while_searching() {
 /// name matches the search shows, settings or not.
 #[test]
 fn empty_copies_show_and_match_by_name() {
-    let mut p = page_with(
-        &[role(
-            "sonarr",
-            vec![
-                ("sonarr", vec![fact("port", "8989")]),
-                ("sonarr4k", Vec::new()),
-            ],
-        )],
-        &Sink::default(),
-    );
+    let mut p = page_with(&[role(
+        "sonarr",
+        vec![
+            ("sonarr", vec![fact("port", "8989")]),
+            ("sonarr4k", Vec::new()),
+        ],
+    )]);
     let rows = screen(&drawn(&mut p, 60, 12));
     assert_eq!(
         rows[3..7],
@@ -772,7 +717,7 @@ fn empty_copies_show_and_match_by_name() {
     let rows = screen(&drawn(&mut p, 60, 12));
     assert_eq!(rows[3..6], ["› ▾ Sonarr", "    sonarr4k", ""]);
     // An app with no copy at all shows by its name.
-    let mut p = page_with(&[role("lidarr", Vec::new())], &Sink::default());
+    let mut p = page_with(&[role("lidarr", Vec::new())]);
     press(&mut p, KeyCode::Char('/'));
     type_text(&mut p, "lid");
     assert!(shows(&mut p, 60, 12, "▾ Lidarr"));
@@ -783,13 +728,10 @@ fn empty_copies_show_and_match_by_name() {
 #[test]
 fn keys_past_the_cap_push_only_their_own_value() {
     let long = "a_name_well_past_the_cap_of_the_column";
-    let mut p = page_with(
-        &[role(
-            "app",
-            vec![("app", vec![fact(long, "one"), fact("short", "two")])],
-        )],
-        &Sink::default(),
-    );
+    let mut p = page_with(&[role(
+        "app",
+        vec![("app", vec![fact(long, "one"), fact("short", "two")])],
+    )]);
     let rows = screen(&drawn(&mut p, 100, 12));
     // Values start after the indent (2) and the cap (28), then two
     // spaces: 25 spaces after `short`, past the mark's two columns.
@@ -809,32 +751,10 @@ fn keys_past_the_cap_push_only_their_own_value() {
 #[test]
 fn the_status_line_clears_when_the_selection_moves() {
     let mut p = page();
-    press(&mut p, KeyCode::Char('c'));
-    assert_eq!(p.status, "Pick a setting to copy");
+    press(&mut p, KeyCode::Char('u'));
+    assert_eq!(p.status, "Nothing to undo here");
     press(&mut p, KeyCode::Down);
     assert_eq!(p.status, "");
-}
-
-/// A copy that couldn't be sent is logged as such, without the value.
-#[test]
-fn a_failed_copy_is_logged_as_not_copied() {
-    struct Broken;
-    impl Write for Broken {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::Error::other("no terminal"))
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let text = logged(|| {
-        let mut p = page_in(&roles(), Theme::plain(), Box::new(Broken));
-        down(&mut p, 5);
-        press(&mut p, KeyCode::Char('c'));
-    });
-    assert!(text.contains("fact not copied"), "{text}");
-    assert!(!text.contains("fact copied"), "{text}");
-    assert!(!text.contains(SECRET), "{text}");
 }
 
 /// The page's `Debug` holds no value.
@@ -849,7 +769,7 @@ fn the_page_s_debug_holds_no_value() {
 
 #[test]
 fn an_empty_catalog_says_so() {
-    let mut p = page_with(&[], &Sink::default());
+    let mut p = page_with(&[]);
     assert!(shows(&mut p, 80, 24, "No settings found"));
     press(&mut p, KeyCode::Down);
     assert_eq!(p.selected(), None);
@@ -912,11 +832,7 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("temp dir");
         write_roles(dir.path(), roles);
         let session = Session::open(dir.path()).expect("session");
-        let page = Page::new(
-            session,
-            Theme::resolve(&Palette::default(), Profile::Ascii),
-            Box::new(Sink::default()),
-        );
+        let page = Page::new(session, Theme::resolve(&Palette::default(), Profile::Ascii));
         Self { dir, page }
     }
 
@@ -1528,7 +1444,7 @@ fn a_drift_cancel_keeps_the_change() {
         assert_eq!(press(&mut f.page, code), Flow::Redraw, "{code:?}");
         assert!(matches!(f.page.popup, Popup::Drift { .. }), "{code:?}");
     }
-    // `c` copies on the page: it doesn't cancel here (tui spec, "Keys").
+    // `c` doesn't cancel here (tui spec, "Keys"): Esc does.
     assert_eq!(press(&mut f.page, KeyCode::Char('c')), Flow::Unchanged);
     assert!(shows(&mut f.page, 100, 40, "Cancel (Esc)"));
     press(&mut f.page, KeyCode::Esc);
@@ -1902,8 +1818,8 @@ fn delete_is_faint_inside_a_deleted_app() {
     let on = colours(f.page.style(Role::Text).patch(f.page.bg(Role::ButtonBg)));
     select(&mut f.page, "▾ Komodo");
     press(&mut f.page, KeyCode::Char('d'));
-    // Delete (or Keep), after Edit, Add and Copy.
-    let at = |p: &mut Page| cell(drawn(p, 100, 40).backend().buffer(), 34, 39);
+    // Delete (or Keep), after Edit and Add.
+    let at = |p: &mut Page| cell(drawn(p, 100, 40).backend().buffer(), 23, 39);
     assert_eq!(at(&mut f.page), on);
     press(&mut f.page, KeyCode::Down);
     assert_eq!(at(&mut f.page), faint);
@@ -2099,10 +2015,11 @@ fn a_click_on_the_search_box_focuses_it() {
 #[test]
 fn a_click_on_a_button_acts() {
     let mut f = Fixture::new(&roles());
-    // On an app's heading Copy can't act.
-    let copy = find(&mut f.page, "Copy (c)");
-    left_click(&mut f.page, copy);
+    // On an app's heading Edit can't act.
+    let edit = find(&mut f.page, "Edit (e)");
+    left_click(&mut f.page, edit);
     assert_eq!(f.page.status, "");
+    assert!(matches!(f.page.popup, Popup::None));
     let delete = find(&mut f.page, "Delete (d)");
     left_click(&mut f.page, delete);
     assert_eq!(f.page.pending.len(), 1);
@@ -2185,25 +2102,25 @@ fn a_right_click_opens_the_row_s_menu() {
     let y = usize::from(at.y);
     assert!(rows[y].contains("database_password"), "{rows:?}");
     assert!(rows[y + 1].contains('╭'), "{rows:?}");
-    assert!(rows[y + 2].contains("Copy"), "{rows:?}");
+    assert!(rows[y + 2].contains("Edit"), "{rows:?}");
     assert!(
-        menu.iter().any(|r| r.contains("Copy") && r.contains('c')),
+        menu.iter().any(|r| r.contains("Edit") && r.contains('e')),
         "{rows:?}"
     );
-    // Copy, Edit, Delete: no Undo change without a change.
+    // Edit, Delete: no Undo change without a change.
     assert_eq!(
         f.page
             .menu_items(Row::Setting((1, 0, 0)))
             .iter()
             .map(|(l, k, _)| (l.as_str(), *k))
             .collect::<Vec<_>>(),
-        [("Copy", 'c'), ("Edit", 'e'), ("Delete", 'd')]
+        [("Edit", 'e'), ("Delete", 'd')]
     );
     // A hover over Delete lights it; a click on it deletes.
     let delete = find(&mut f.page, "Delete d");
     f.page
         .input(mouse_at(crossterm::event::MouseEventKind::Moved, delete));
-    assert_eq!(f.page.menu.expect("open").lit, 2);
+    assert_eq!(f.page.menu.expect("open").lit, 1);
     left_click(&mut f.page, delete);
     std::assert_matches!(f.page.menu, None);
     assert_eq!(
@@ -2271,9 +2188,8 @@ fn m_opens_the_menu_from_the_keyboard() {
             .iter()
             .map(|(l, _, _)| l.as_str())
             .collect::<Vec<_>>(),
-        ["Copy", "Edit", "Delete"]
+        ["Edit", "Delete"]
     );
-    press(&mut f.page, KeyCode::Down);
     press(&mut f.page, KeyCode::Enter);
     std::assert_matches!(f.page.menu, None);
     assert!(matches!(f.page.popup, Popup::Edit { .. }));
@@ -2493,20 +2409,23 @@ fn with_no_room_below_the_menu_opens_over_the_row() {
     assert_eq!(f.page.hits.menu.bottom(), at.y);
 }
 
-/// The buttons fit the row by dropping the least used first (Copy, Add,
+/// The buttons fit the row by dropping the least used first (Add,
 /// Delete, Edit), "Save changes" shortening to "Save" before any goes;
 /// Save, Keys and Quit always stay (tui spec, "Keys", Hints).
 #[test]
 fn the_buttons_fit_the_width_and_keep_save_keys_and_quit() {
     let mut p = page();
     let last = |p: &mut Page, width| screen(&drawn(p, width, 24))[23].clone();
+    // 80 columns leave 78 for the row: every button, "Save changes"
+    // whole; 77 leave 75, so it shortens first.
+    for width in [120, 80] {
+        assert_eq!(
+            last(&mut p, width),
+            "  Edit (e)   Add (a)   Delete (d)   Save changes (s)   Keys (?)   Quit (q)"
+        );
+    }
     assert_eq!(
-        last(&mut p, 120),
-        "  Edit (e)   Add (a)   Copy (c)   Delete (d)   Save changes (s)   Keys (?)   Quit (q)"
-    );
-    // 80 columns leave 78 for the row: Copy goes first.
-    assert_eq!(
-        last(&mut p, 80),
+        last(&mut p, 77),
         "  Edit (e)   Add (a)   Delete (d)   Save (s)   Keys (?)   Quit (q)"
     );
     assert_eq!(

@@ -1533,7 +1533,7 @@ sb fact list [<app> [<instance>]] [--json]    # names only, never values
     before applying" becomes "Changes are listed in the changes panel until
     you save".
 29. *Withdrawn 2026-11-18:* values show as they are, as in sb-go
-    (factui/view.go:37-49). Copy is Difference 31.
+    (factui/view.go:37-49). Copy is Difference 31 (withdrawn).
 30. Fact files over 1 MiB fail the open, naming the file (sb-go reads them
     whole).
 31. *Withdrawn 2026-12-02* (decision 47): Copy to the clipboard (OSC 52)
@@ -2581,7 +2581,7 @@ review (Move; Tab parts; Enter, Esc; Leave).
   wrap, `t` timestamps, Ctrl+S save, `c` copy, `s` autoscroll, `q` and
   Esc back
   ([internal/view/log.go](https://github.com/derailed/k9s/blob/master/internal/view/log.go),
-  `bindKeys`). sb matches `w`, `t`, `c`, `?`, Esc. Its `s` is sb's
+  `bindKeys`). sb matches `w`, `t`, `?`, Esc. Its `s` is sb's
   `f`; sb keeps `s` for the fact editor's save (sb-go's) and `q` for
   quit (sb-go's); the log viewer has no save (2026-11-19).
 - **lazygit:** `?` opens the keybindings menu, Esc cancels, `q` and
@@ -2655,7 +2655,7 @@ which only the maintainer's checks have used; sb-go is what users know.
 | Log picker | `?`, `/` filter (new in sb already), Shift-Tab; `u` `d` `f` `h` `l` no longer page | `g` `G` `b` Space, Shift-Tab, `?` added |
 | Log viewer | `u` `d` no longer page (PgUp PgDn, `b` Space do); keys in a footer | `b` Space `h` `l`, `F`, `?` added; `u` `d` gone; save (`s`) and print (`p`) gone (2026-11-19); keys in a footer, one log row fewer |
 | Edit picker | `/` and `?` as before; `v` no longer leaves | page keys, Home End `g` `G`, `/`, `?` added |
-| Fact editor | `s` and Ctrl+S save again; every value shows, as in sb-go; Esc clears a search before it quits, as sb-go; `x`, `c` collapse, `[` `]` gone | `h` `l` fold, `g` `G` `b` Space, `?` added; **save is `s`, not `v`; nothing is masked, and Show/Hide and the boxes' Ctrl+S are gone**; Esc clears a search first; dialogs cancel with Esc, not `c` |
+| Fact editor | `s` and Ctrl+S save again; every value shows, as in sb-go; Esc clears a search before it quits, as sb-go; `x`, `c` collapse, `[` `]` gone | `h` `l` fold, `g` `G` `b` Space, `?` added; **save is `s`, not `v`; nothing is masked, and Show/Hide and the boxes' Ctrl+S are gone**; Esc clears a search first; dialogs cancel with Esc, not `c`; Copy (`c`) gone (decision 47) |
 | Announcements | ← → `h` `l` move again; ↑↓ choose the entry | ← → `h` `l` added; `?` |
 | Restore | the form as sb-go | the files show as they are; `s`, `a` and `c` gone (Continue by Enter on it, `q`, Esc); ← → previous, next file, not out of and into the pane; Space no longer presses Continue |
 

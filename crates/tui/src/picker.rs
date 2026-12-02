@@ -155,6 +155,7 @@ pub(crate) const KEYS: Keys = Keys {
         },
     ],
     mouse: "a click selects, a second click opens; the wheel moves",
+    notes: &[],
 };
 
 /// The kinds the picker shows (tui spec, "Entry points": `sb logs` opens

@@ -1,7 +1,7 @@
 //! The fact editor (tui spec, "Editors", `sb fact`, Screen; the settings
 //! page of docs/ideas/fact-editor.md and proto-facts' reviewed design):
-//! the apps and their settings, search, folding and Copy (module build
-//! M54); the changes, the changes panel with undo, saving
+//! the apps and their settings, search and folding (module build M54);
+//! the changes, the changes panel with undo, saving
 //! and the dialogs (M55); the mouse and the right-click menu ([`mouse`],
 //! M56).
 //!
@@ -30,9 +30,9 @@
 //!   folds the selected row's app, Right opens it. While a search shows
 //!   every match open, these keys do nothing, so no fold changes unseen.
 //! - **Values** show as they are, a secret's too (tui spec, editors,
-//!   Values: the maintainer, 2026-11-18). **Copy** (`c`) sends the
-//!   selected value through crossterm's OSC 52 `CopyToClipboard`
-//!   (<https://docs.rs/crossterm/0.29.0/crossterm/clipboard/struct.CopyToClipboard.html>).
+//!   Values: the maintainer, 2026-11-18). There is no Copy (decision
+//!   47): a value is copied with the terminal's own Shift-drag
+//!   selection, or printed by `sb fact get`, as the keys overlay says.
 //!   Values, keys and names reach the screen through term-ui's
 //!   `DisplayText`, which drops control sequences.
 //! - **Changes** ([`changes`]): Edit (`e`, or Enter on a setting), Add a
@@ -56,8 +56,8 @@
 //!   ([`crate::hints`]); the buttons fit the row by dropping the least
 //!   used first.
 //! - **Never logged:** a fact's value. The run log gets the role, copy and
-//!   key of what is copied and staged, the change's kind, and
-//!   whether the copy was sent; sb-config logs the save.
+//!   key of what is staged and the change's kind; sb-config logs the
+//!   save.
 
 mod changes;
 mod dialog;
@@ -66,10 +66,9 @@ mod mouse;
 mod save;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::io;
 use std::sync::Arc;
 
-use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{
     Event as Input, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind,
 };
@@ -111,19 +110,13 @@ const PANEL_WIDTH: u16 = 36;
 /// (proto-facts' four).
 const BAND_ROWS: usize = 4;
 
-/// The status line's note after a copy: OSC 52 can't confirm it (tui
-/// spec, Known limits).
-/// Short enough for an 80-column status line with most keys (the
-/// maintainer, 2026-11-16).
-const COPIED: &str = "(if your terminal allows it)";
-
 /// How long Saltbox's lock is waited for before the waiting dialog shows:
 /// a shorter hold would only flash it.
 const WAIT_SHOWN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The status line's note after a Delete (tui spec, Screen), short
 /// enough for an 80-column line after most labels (the maintainer,
-/// 2026-11-16, as Copy's).
+/// 2026-11-16).
 const DELETED: &str = "deleted on save; Saltbox recreates it next run";
 
 /// What the save question says of deletions (tui spec, Screen).
@@ -140,7 +133,7 @@ const REGENERATED: &str = "Saltbox creates a new value next time it runs.";
 /// The I/O error when the screen can't be set up, drawn or read, or
 /// can't be restored (reported whatever the ending, cli-L5).
 pub async fn browse(shutdown: &Shutdown, session: Session, theme: Theme) -> io::Result<Ending> {
-    let mut page = Page::new(session, theme, Box::new(io::stdout()));
+    let mut page = Page::new(session, theme);
     tracing::info!(roles = page.roles.len(), "fact editor opened");
     let mut tui = Tui::enter(shutdown)?;
     page.wake = Some(tui.waker());
@@ -178,7 +171,6 @@ enum Row {
 enum Action {
     Edit,
     Add,
-    Copy,
     Delete,
     Save,
     Quit,
@@ -242,11 +234,6 @@ pub(crate) const KEYS: Keys = Keys {
                     keys: &["a"],
                     what: "add a setting",
                     meaning: Meaning::Add,
-                },
-                Key {
-                    keys: &["c"],
-                    what: "copy the value",
-                    meaning: Meaning::Copy,
                 },
                 Key {
                     keys: &["d"],
@@ -325,6 +312,12 @@ pub(crate) const KEYS: Keys = Keys {
         },
     ],
     mouse: "a click selects, the wheel scrolls, a right click opens the menu",
+    // Copy went (tui spec, decision 47): the two ways a value still gets
+    // out.
+    notes: &[(
+        "Copy a value",
+        "Shift-drag it, or sb fact get <app> <instance> <key>",
+    )],
 };
 
 /// A setting as the page shows it: the catalog's, with its staged value,
@@ -362,8 +355,6 @@ struct Page {
     saving: Option<save::Running>,
     /// Quit once the save the quit dialog started has saved everything.
     quit_after_save: bool,
-    /// Where Copy's OSC 52 goes: the terminal (stdout), or a test's sink.
-    out: Box<dyn Write + Send>,
     /// What a save's thread wakes the screen with ([`Tui::waker`]).
     wake: Option<Arc<Notify>>,
     /// The list's height in the last frame (the page keys' step).
@@ -445,7 +436,7 @@ fn newline(key: &KeyEvent) -> bool {
 }
 
 impl Page {
-    fn new(session: Session, theme: Theme, out: Box<dyn Write + Send>) -> Self {
+    fn new(session: Session, theme: Theme) -> Self {
         let roles = session.catalog();
         Self {
             list: ListState::default().with_selected((!roles.is_empty()).then_some(0)),
@@ -462,7 +453,6 @@ impl Page {
             popup: Popup::None,
             saving: None,
             quit_after_save: false,
-            out,
             wake: None,
             height: 0,
             hits: mouse::Hits::default(),
@@ -743,7 +733,6 @@ impl Page {
             KeyCode::Char('m') | KeyCode::Menu => self.open_menu(None),
             KeyCode::Char('e') => return self.act(Action::Edit),
             KeyCode::Char('a') => return self.act(Action::Add),
-            KeyCode::Char('c') => return self.act(Action::Copy),
             KeyCode::Char('d') => return self.act(Action::Delete),
             KeyCode::Char('s') => return self.act(Action::Save),
             // Esc goes back one step: a search in effect first, as
@@ -772,33 +761,8 @@ impl Page {
             Action::Add => self.start_add(),
             Action::Delete => self.toggle_delete(),
             Action::Keys => self.overlay.open(),
-            Action::Copy => match self.selected_setting() {
-                Some(id) => self.copy(id),
-                None => "Pick a setting to copy".clone_into(&mut self.status),
-            },
         }
         Flow::Redraw
-    }
-
-    /// Copy setting `id`'s value to the clipboard through OSC 52.
-    fn copy(&mut self, id: Id) {
-        let setting = self.setting(id);
-        let copied = crossterm::execute!(
-            self.out,
-            CopyToClipboard::to_clipboard_from(setting.value.as_str())
-        );
-        let shown = one_line(&setting.key);
-        let (role, copy, key) = names(&self.target(Row::Setting(id)));
-        self.status = match copied {
-            Ok(()) => {
-                tracing::info!(role = %role, copy = %copy, key = %key, "fact copied");
-                format!("Copied {shown} {COPIED}")
-            }
-            Err(err) => {
-                tracing::warn!(role = %role, copy = %copy, key = %key, error = %err, "fact not copied");
-                format!("Couldn't copy {shown}: {err}")
-            }
-        };
     }
 
     /// `target` as the changes panel and the status line name it:
@@ -1165,7 +1129,6 @@ impl Page {
             vec![
                 ("Edit", "e", Action::Edit, on_setting.is_some() && live),
                 ("Add", "a", Action::Add, can_add),
-                ("Copy", "c", Action::Copy, on_setting.is_some()),
                 (delete, "d", Action::Delete, can_delete),
                 (save, "s", Action::Save, !self.pending.is_empty()),
                 ("Keys", KEYS.help_key(), Action::Keys, true),
@@ -1187,7 +1150,7 @@ impl Page {
         }
         // Narrower still, the least used go first (tui spec, "Keys",
         // Hints); Save, Keys and Quit stay.
-        for dropped in [Action::Copy, Action::Add, Action::Delete, Action::Edit] {
+        for dropped in [Action::Add, Action::Delete, Action::Edit] {
             if fits(&shown) {
                 break;
             }
