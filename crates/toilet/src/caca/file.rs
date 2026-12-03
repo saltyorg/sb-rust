@@ -52,7 +52,10 @@ pub(crate) fn open(path: &Path) -> Option<Opened> {
     {
         return unreadable("not a regular file");
     }
-    let mut raw = Vec::new();
+    // Room for the size fstat gave, within the cap: `take` hides it from
+    // `read_to_end`.
+    let size = u64::try_from(stat.st_size).unwrap_or(0).min(MAX_FILE_BYTES);
+    let mut raw = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
     if let Err(err) = std::fs::File::from(fd)
         .take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut raw)
@@ -75,7 +78,10 @@ pub(crate) fn open(path: &Path) -> Option<Opened> {
 /// start with a local file header.
 pub(crate) fn decode(raw: &[u8]) -> Result<Lines, String> {
     let stream = if raw.starts_with(&[0x1f, 0x8b]) {
-        inflate(flate2::read::MultiGzDecoder::new(raw))?.0
+        // gzip's trailer holds the last member's size, which zlib doesn't
+        // read: a size hint only.
+        let hint = raw.len().checked_sub(4).map_or(0, |at| le32(raw, at));
+        inflate(flate2::read::MultiGzDecoder::new(raw), hint)?.0
     } else {
         raw.to_vec()
     };
@@ -100,7 +106,15 @@ pub(crate) fn decode(raw: &[u8]) -> Result<Lines, String> {
     };
     let start = 30 + le(26) + le(28);
     let rest = stream.get(start..).unwrap_or(&[]);
-    let (data, clean_end) = inflate(flate2::read::DeflateDecoder::new(rest))?;
+    // The local header's uncompressed size, or ZIP64's in the extra field
+    // (as toilet's zipped fonts have it), which libcaca doesn't read: a
+    // size hint only.
+    let mut hint = le32(&stream, 22);
+    let extra = 30 + le(26);
+    if hint == 0xffff_ffff && le(extra) == 1 {
+        hint = le32(&stream, extra + 4);
+    }
+    let (data, clean_end) = inflate(flate2::read::DeflateDecoder::new(rest), hint)?;
     Ok(Lines {
         data,
         pos: 0,
@@ -109,15 +123,23 @@ pub(crate) fn decode(raw: &[u8]) -> Result<Lines, String> {
     })
 }
 
+/// The little-endian `u32` at `at` (0 past the end), as a size.
+fn le32(data: &[u8], at: usize) -> usize {
+    let bytes = [0, 1, 2, 3].map(|k| byte(data, at + k));
+    usize::try_from(u32::from_le_bytes(bytes)).unwrap_or(0)
+}
+
 fn byte(data: &[u8], at: usize) -> u8 {
     data.get(at).copied().unwrap_or(0)
 }
 
 /// What a decoder gives up to its error or its end, and whether it
 /// reached the end; past the cap, an error. `read_to_end` keeps what was
-/// read before an error and retries an interruption.
-fn inflate(reader: impl std::io::Read) -> Result<(Vec<u8>, bool), String> {
-    let mut out = Vec::new();
+/// read before an error and retries an interruption. `hint` sizes the
+/// buffer, within the cap, and changes nothing else.
+fn inflate(reader: impl std::io::Read, hint: usize) -> Result<(Vec<u8>, bool), String> {
+    let cap = usize::try_from(MAX_INFLATED_BYTES).unwrap_or(0);
+    let mut out = Vec::with_capacity(hint.min(cap));
     let clean_end = reader
         .take(MAX_INFLATED_BYTES + 1)
         .read_to_end(&mut out)
@@ -213,6 +235,55 @@ mod tests {
         out.extend_from_slice(b"f.tx!");
         out.extend_from_slice(&body);
         out
+    }
+
+    /// A ZIP archive's local header recording `size` as the entry's
+    /// uncompressed size, and with `zip64` a ZIP64 extra field recording
+    /// that, then the entry's raw DEFLATE data.
+    fn zip_recording(data: &[u8], size: u32, zip64: Option<u64>) -> Vec<u8> {
+        let mut enc =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(data).unwrap();
+        let body = enc.finish().unwrap();
+        let mut extra = Vec::new();
+        if let Some(size) = zip64 {
+            extra.extend_from_slice(&1u16.to_le_bytes());
+            extra.extend_from_slice(&16u16.to_le_bytes());
+            extra.extend_from_slice(&size.to_le_bytes());
+            extra.extend_from_slice(&0u64.to_le_bytes());
+        }
+        let mut out = b"PK\x03\x04".to_vec();
+        out.extend_from_slice(&[0; 18]);
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&u16::try_from(extra.len()).unwrap().to_le_bytes());
+        out.push(b'f');
+        out.extend_from_slice(&extra);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    /// The size an archive records sizes the inflated text's buffer, once
+    /// when it is right; whatever it says, the text is the same.
+    #[test]
+    fn the_recorded_size_sizes_the_inflated_buffer() {
+        let text = b"line\n".repeat(300);
+        let n = text.len();
+        let gz = decode(&gzip(&text)).unwrap();
+        assert_eq!((&gz.data, gz.data.capacity()), (&text, n));
+        let recorded = u32::try_from(n).unwrap();
+        for (size, zip64, exact) in [
+            (recorded, None, true),
+            (0xffff_ffff, Some(u64::try_from(n).unwrap()), true),
+            (0, None, false),
+            (7, None, false),
+            (0xffff_ffff, None, false),
+            (recorded, Some(7), true),
+        ] {
+            let lines = decode(&zip_recording(&text, size, zip64)).unwrap();
+            assert_eq!(lines.data, text);
+            assert_eq!(lines.data.capacity() == n, exact, "{size} {zip64:?}");
+        }
     }
 
     #[test]

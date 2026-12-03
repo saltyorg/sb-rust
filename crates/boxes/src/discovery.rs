@@ -68,7 +68,8 @@ pub(crate) fn read_config(path: &Path) -> Result<Vec<u8>, Unread> {
     if size > MAX_CONFIG_BYTES {
         return Err(Unread::TooLarge);
     }
-    let mut buf = Vec::new();
+    // Room for the size fstat gave: `take` hides it from `read_to_end`.
+    let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
     // One byte past the limit shows a file that grew since its fstat.
     file.take(MAX_CONFIG_BYTES + 1)
         .read_to_end(&mut buf)
@@ -312,6 +313,16 @@ mod tests {
             read_config(&dir.path().join("edge")).unwrap().len(),
             4 * 1024 * 1024
         );
+    }
+
+    /// The buffer is sized once, from the file's size.
+    #[test]
+    fn a_config_is_read_into_a_buffer_of_its_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("c");
+        std::fs::write(&file, "BOX x\n".repeat(100)).unwrap();
+        let read = read_config(&file).unwrap();
+        assert_eq!((read.len(), read.capacity()), (600, 600));
     }
 
     #[test]
