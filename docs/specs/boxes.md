@@ -152,7 +152,10 @@ pub enum Error {
   `created`, `revdate`); comments and the quoting rules. Speed mode is
   kept: designs before the one asked for are checked for syntax but not
   built, and the search stops at the first design whose name or alias
-  matches, case-insensitively.
+  matches, case-insensitively. The strings and samples the parser drops
+  there are not built either, only checked for a character
+  `bxs_from_unicode` refuses, whose message comes at the same moment
+  (the maintainer, 2026-12-03).
 - **Parent configs:** `parent <file>` and `parent :global:` (the global
   locations only), each file read once, in boxes' order; a parent that
   isn't there is a note and the search goes on, as boxes does.
@@ -175,7 +178,9 @@ pub enum Error {
 - **Generation** (`src/generate.c`, `src/shape.c`): the shapes and their
   elastic sides, the design's minimum size and padding with `-p h<n>`
   overriding the left and right, each line centred (`-a hc`), trailing
-  blanks cut, output in UTF-8.
+  blanks cut, output in UTF-8. sb cuts a line's trailing blanks without
+  measuring its columns, which neither the cut nor the output reads (the
+  maintainer, 2026-12-03).
 
 ## Config lookup (boxes' order, `src/discovery.c`)
 

@@ -3,7 +3,8 @@
 ## Status
 
 Accepted (the maintainer, 2026-12-02, with the toilet and boxes specs;
-Debian's `-c` ported and the fallback warnings reworded the same day). Supersedes motd decision 1 (toilet and boxes as children);
+Debian's `-c` ported and the fallback warnings reworded the same day);
+amended 2026-12-03 (see Amendments). Supersedes motd decision 1 (toilet and boxes as children);
 motd decision 30 records the change in the motd spec.
 
 ## Date
@@ -192,3 +193,17 @@ the fallback if fancy-regex 0.20.2 measures much larger (boxes spec).
   release is checked by running the capture scripts on it.
 - deny.toml gains `sb-toilet` and `sb-boxes` with `sb-motd` as their only
   wrapper, and fancy-regex enters the tree.
+
+## Amendments
+
+- **2026-12-03, the ports made faster** (the maintainer, with the toilet
+  and boxes specs' notes of the same day): toilet builds a plain font's
+  glyphs when they are first drawn, and boxes neither builds the
+  strings its parser drops nor measures the box's lines it only trims;
+  the output is byte for byte the same. Evidence's "loading `ivrit`
+  takes about 0.37 ms" becomes: `-f ivrit Saltbox`, the font read and
+  the title drawn, takes a median 0.09 ms in process, 0.25 ms before
+  (the production profile, `sb_toilet::run` as motd calls it, in a
+  throwaway ubuntu:24.04 container on four pinned CPUs with the
+  release's fonts, sides alternating over 10 rounds); with the
+  `parchment` box around it, 0.19 ms, 0.38 ms before.

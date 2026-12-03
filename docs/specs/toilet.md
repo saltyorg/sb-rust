@@ -198,6 +198,18 @@ Rendering, as toilet's `src/render.c`, `figlet.c` and `term.c`:
   code-tagged glyphs; the smushing rules libcaca has (the six horizontal
   ones and the default/kern/smush/full/overlap modes); wrapping by glyph at
   the width. The right-to-left print direction is ignored, as libcaca does.
+  - **Glyphs built on demand** (the maintainer, 2026-12-03): libcaca
+    imports a font's glyph rows onto one canvas at load and takes every
+    row's end marks off. sb does so only for a font whose glyph rows hold
+    a byte the importer acts on (CR, TAB, BS, FF or ESC). For any other
+    font it finds the canvas's rows and size at load, as the import does
+    (sb's canvas limit included), and builds a glyph's rows, with the
+    canvas's first row, when the glyph is first drawn: the same cells,
+    attributes and widths. Once the glyphs built would hold more cells
+    than the whole canvas, it imports the font whole and carries on from
+    that, so a title of nearly every glyph costs at most about twice the
+    import. A unit test compares every glyph built on demand with the
+    whole canvas, cell by cell.
 - **Filters** (`src/filter.c` and libcaca's `transform.c`, `box.c`,
   `attr.c`): `crop` to the used cells; `gay` and `metal` colour each
   non-space cell by its position and the line count; `flip`, `flop`,
