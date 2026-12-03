@@ -162,7 +162,7 @@ impl FigFont {
         let mut fontcv = Canvas::new(0, 0)?;
         import::utf8(&mut fontcv, &data)?;
         strip_end_marks(&mut fontcv, &mut lookup, &header)?;
-        let mut first = HashMap::new();
+        let mut first = HashMap::with_capacity(lookup.len());
         for (slot, &(code, _)) in lookup.iter().enumerate() {
             first.entry(code).or_insert(slot);
         }
