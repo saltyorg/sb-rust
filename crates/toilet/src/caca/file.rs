@@ -143,7 +143,7 @@ impl Lines {
     /// most 2047 bytes (2048 from a ZIP entry, whose reader leaves no room
     /// for the NUL), cut at a NUL as the parser's `strchr` cuts it; `None`
     /// past the end.
-    pub(crate) fn gets(&mut self) -> Option<Vec<u8>> {
+    pub(crate) fn gets(&mut self) -> Option<&[u8]> {
         let limit = if self.zip.is_some() { 2048 } else { 2047 };
         if self.pos >= self.data.len() {
             // gzgets: a read past the end sets gzeof.
@@ -152,23 +152,25 @@ impl Lines {
             }
             return None;
         }
-        let rest = &self.data[self.pos..];
+        let start = self.pos;
+        let rest = &self.data[start..];
         let mut len = rest.len().min(limit);
         if let Some(nl) = rest[..len].iter().position(|&b| b == b'\n') {
             len = nl + 1;
         }
         let line = &rest[..len];
+        let ends_line = line.last() == Some(&b'\n');
+        let cut = line.iter().position(|&b| b == 0).unwrap_or(len);
         self.pos += len;
         if self.pos >= self.data.len() {
             match self.zip {
                 // zipread sets eof with the stream's last byte.
                 Some(clean_end) => self.eof = clean_end,
                 // gzgets sets it when the line ran into the end.
-                None => self.eof = line.last() != Some(&b'\n') && len < limit,
+                None => self.eof = !ends_line && len < limit,
             }
         }
-        let cut = line.iter().position(|&b| b == 0).unwrap_or(line.len());
-        Some(line[..cut].to_vec())
+        Some(&self.data[start..start + cut])
     }
 
     /// `caca_file_eof`.
@@ -186,7 +188,7 @@ mod tests {
     fn all_lines(mut lines: Lines) -> (Vec<Vec<u8>>, bool) {
         let mut out = Vec::new();
         while let Some(line) = lines.gets() {
-            out.push(line);
+            out.push(line.to_vec());
         }
         (out, lines.eof())
     }
@@ -228,6 +230,17 @@ mod tests {
         lines.gets();
         assert!(!lines.eof());
         lines.gets();
+        assert!(lines.eof());
+    }
+
+    /// A last line that fills gzgets' buffer leaves eof unset, as one with
+    /// its break does; the read past it sets it.
+    #[test]
+    fn a_last_line_filling_the_buffer_leaves_eof_unset() {
+        let mut lines = decode(&[b'x'; 2047]).unwrap();
+        assert_eq!(lines.gets().unwrap().len(), 2047);
+        assert!(!lines.eof());
+        assert!(lines.gets().is_none());
         assert!(lines.eof());
     }
 

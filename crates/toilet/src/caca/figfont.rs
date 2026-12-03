@@ -145,7 +145,7 @@ impl FigFont {
         hmode: HMode,
         term_width: i32,
     ) -> Result<Result<Self, LoadError>, TooLarge> {
-        let header = match Header::parse(&f.gets().unwrap_or_default()) {
+        let header = match Header::parse(f.gets().unwrap_or_default()) {
             Ok(header) => header,
             Err(why) => return Ok(Err(why)),
         };
@@ -451,14 +451,14 @@ fn read_glyphs(f: &mut Lines, height: i32) -> Result<(Vec<Glyph>, Vec<u8>), Load
                     lookup.push((0, 0));
                     continue;
                 }
-                Some(c) if c.is_ascii_digit() => scan_code(&line),
+                Some(c) if c.is_ascii_digit() => scan_code(line),
                 _ => return Err(format!("glyph #{glyph} has no valid code")),
             }
         };
         lookup.push((code, 0));
         for _ in 0..height {
             if let Some(line) = f.gets() {
-                data.extend_from_slice(&line);
+                data.extend_from_slice(line);
             }
         }
     }
@@ -676,5 +676,9 @@ mod tests {
         assert!(load(b"flf2a$ 2 1 4 64 0\n").is_err());
         assert!(load(b"flf2a$ 300 1 4 0 0\n").is_err());
         assert!(load(b"flf2a$ 2 1 4 0 0\nx#\n").is_err());
+        // A code tag must start with a digit.
+        let mut tagged = font("-1");
+        tagged.extend_from_slice(b"x41\nOO#\nOO##\n");
+        assert!(load(&tagged).is_err());
     }
 }
