@@ -5,6 +5,12 @@ cargo-mutants' mutants of sb-toilet that change nothing sb-toilet can show
 sb-motd's tests): each mutant's name, then why. They stay missed in the
 score; this list is not counted as caught.
 
+`import.rs:400:34` (three), `import.rs:401:24` (`+=`) and
+`mod.rs:458:15` (`==`) were missed by the gate's run; a run on a loaded
+host showed them caught only by failures that were load-induced flakes
+(a hostile test past its time bound, an unrelated sb-motd test), not
+real kills.
+
 - `crates/toilet/src/caca/figfont.rs:211:50: replace & with ^ in FigFont::update_settings`: a layout that passes Header::parse with old & 0x3f and full & 0x80 set has a bit of full & 0x3f set, so the test is true either way.
 - `crates/toilet/src/caca/figfont.rs:211:50: replace & with | in FigFont::update_settings`: a layout that passes Header::parse with old & 0x3f and full & 0x80 set has a bit of full & 0x3f set, so the test is true either way.
 - `crates/toilet/src/caca/figfont.rs:212:54: replace & with ^ in FigFont::update_settings`: the later settings updates at load set the smush rule to full & 0x3f again, which this branch requires to be non-zero.
@@ -64,6 +70,10 @@ score; this list is not counted as caught.
 - `crates/toilet/src/caca/import.rs:332:27: replace > with >= in Importer::control`: with no parameter arg(0) is 0, so the guard is false either way.
 - `crates/toilet/src/caca/import.rs:380:74: replace - with + in Importer::erase_line`: draw_hline clips the line's end to the canvas's last column.
 - `crates/toilet/src/caca/import.rs:380:74: replace - with / in Importer::erase_line`: draw_hline clips the line's end to the canvas's last column.
+- `crates/toilet/src/caca/import.rs:400:34: replace > with < in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:400:34: replace > with == in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:400:34: replace > with >= in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
+- `crates/toilet/src/caca/import.rs:401:24: replace -= with += in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
 - `crates/toilet/src/caca/import.rs:401:24: replace -= with /= in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
 - `crates/toilet/src/caca/import.rs:402:24: replace += with *= in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
 - `crates/toilet/src/caca/import.rs:402:24: replace += with -= in Importer::place`: toilet's importer canvases start empty and grow, so the wrap and the scroll for a fixed size never run.
@@ -152,6 +162,7 @@ score; this list is not counted as caught.
 - `crates/toilet/src/caca/mod.rs:443:35: replace > with == in Canvas::fill_box`: x1 is 0, or -1 after a swap, and the last column is at least 1 then.
 - `crates/toilet/src/caca/mod.rs:443:35: replace > with >= in Canvas::fill_box`: x1 is 0, or -1 after a swap, and the last column is at least 1 then.
 - `crates/toilet/src/caca/mod.rs:443:42: replace || with && in Canvas::fill_box`: without the early return the loop's ranges are empty for the same boxes.
+- `crates/toilet/src/caca/mod.rs:458:15: replace > with == in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
 - `crates/toilet/src/caca/mod.rs:458:15: replace > with >= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
 - `crates/toilet/src/caca/mod.rs:461:15: replace > with == in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.
 - `crates/toilet/src/caca/mod.rs:461:15: replace > with >= in Canvas::draw_cp437_box`: border, the only caller, draws the frame of the whole canvas (0, 0, width, height), so no clipping branch or edge test changes a cell.

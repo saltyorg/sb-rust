@@ -20,14 +20,14 @@ root only with `SB_LOG_DIR` in `target/` or the scratchpad.
 - [x] 3: toilet's options and stdin.
 - [x] 4: filters, colours and exports.
 - [x] 5: limits and hostile input (security-auditor).
-- [ ] Checkpoint A: `full`; the matrix on 22.04, 24.04 and 26.04.
+- [x] Checkpoint A: `full`; the matrix on 22.04, 24.04 and 26.04.
 
 ## sb-boxes
 
 - [x] 6: the config, its lookup and its messages, and the capture script.
 - [x] 7: drawing and replace rules; fancy-regex 0.20.2's size measured.
 - [x] 8: colour, widths and limits (security-auditor).
-- [ ] Checkpoint B: `full`; the matrix on the three releases.
+- [x] Checkpoint B: `full`; the matrix on the three releases.
 
 ## sb motd
 
@@ -35,7 +35,7 @@ root only with `SB_LOG_DIR` in `target/` or the scratchpad.
       against the ratchet (security-auditor).
 - [x] 10: the banner file through the port, `-c` included.
 - [x] 11: time before and after; CHANGELOG, MIGRATING.
-- [ ] Checkpoint C: `full`; both matrices; the banner end to end in
+- [x] Checkpoint C: `full`; both matrices; the banner end to end in
       containers on the three releases.
 
 ## Measured (2026-12-02)
@@ -55,7 +55,9 @@ root only with `SB_LOG_DIR` in `target/` or the scratchpad.
   show where the packaged boxes writes `?`; the fallbacks and warnings
   on a default install and with fonts but no boxes; `-F border:gay`, `-c`
   and a refused `-E svg`.
-- Open: the full gate's mutation step. Without a `MUTATION_TESTERS`
-  entry for the two crates (a floor finding, the maintainer's to
-  approve), each of their few thousand mutants is judged by every crate's
-  tests, which takes days.
+- The full gate's mutation step, done (2026-12-03): with the two
+  crates' `MUTATION_TESTERS` entries, `check full` passed at 205b7211,
+  2957 of 3357 viable mutants caught (88.1%); the checkpoints' `full`
+  with it, their matrices and end-to-end runs as above. The mutants that
+  change nothing the ports show are listed in each crate's
+  `tests/equivalent-mutants.md`.
