@@ -123,6 +123,16 @@ pub(crate) fn attr_bg(attr: u32) -> u8 {
     nearest_ansi(attr >> 18)
 }
 
+/// Whether a canvas of `w` by `h` is within [`MAX_CELLS`]. A row's width
+/// counts even with no rows, so the filters' size arithmetic stays far
+/// from i32's edge.
+pub(crate) fn within_limit(w: usize, h: usize) -> bool {
+    w.max(1)
+        .checked_mul(h)
+        .is_some_and(|cells| cells <= MAX_CELLS)
+        && w <= MAX_CELLS
+}
+
 impl Canvas {
     /// `caca_create_canvas`: spaces in the default colours.
     pub(crate) fn new(width: i32, height: i32) -> Result<Self, TooLarge> {
@@ -172,10 +182,7 @@ impl Canvas {
         let (Ok(w), Ok(h)) = (usize::try_from(width), usize::try_from(height)) else {
             return Ok(());
         };
-        let cells = w.max(1).checked_mul(h).ok_or(TooLarge)?;
-        // A row's width counts even with no rows, so the filters' size
-        // arithmetic stays far from i32's edge.
-        if cells > MAX_CELLS || w > MAX_CELLS {
+        if !within_limit(w, h) {
             return Err(TooLarge);
         }
         let old_w = usize::try_from(self.width).unwrap_or(0);

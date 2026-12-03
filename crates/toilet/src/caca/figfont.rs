@@ -3,12 +3,16 @@
 //! code tags, the end marks taken off, and the rendering with libcaca's
 //! six horizontal smushing rules, wrapping by glyph at the width. The
 //! font's print direction is read and ignored, as upstream ignores it.
+//!
+//! Upstream imports the whole font onto one canvas at load. sb builds a
+//! glyph's rows when it is first drawn, for a font whose rows the importer
+//! fills one by one ([`OnDemand`]), and imports the others whole.
 
 use std::collections::HashMap;
 
-use super::charset::utf8_to_utf32;
+use super::charset::{is_fullwidth, utf8_to_utf32};
 use super::file::Lines;
-use super::{Canvas, TooLarge, import};
+use super::{Canvas, MAX_CELLS, TooLarge, import, within_limit};
 
 /// The 95 standard glyphs (32 to 126), then the 7 German ones.
 const STD_GLYPHS: usize = 127 - 32;
@@ -66,8 +70,52 @@ pub(crate) struct FigFont {
     lookup: Vec<(u32, i32)>,
     /// Each code's first slot, as upstream's linear search finds it.
     first: HashMap<u32, usize>,
-    fontcv: Canvas,
+    glyphs: Glyphs,
     charcv: Canvas,
+}
+
+/// Where the glyphs' cells come from.
+#[derive(Debug)]
+enum Glyphs {
+    /// The whole font canvas, imported and its end marks taken off, as
+    /// `open_charfont` builds it at load.
+    Whole(Canvas),
+    /// A plain font's rows, each glyph's built when it is first drawn.
+    OnDemand(Box<OnDemand>),
+}
+
+/// What taking the end marks off a row reads from the header.
+#[derive(Debug, Clone, Copy)]
+struct Marks {
+    hardblank: u32,
+    max_length: i32,
+    height: i32,
+}
+
+/// A font whose glyph rows hold no byte the importer acts on but the line
+/// feed (no CR, TAB, BS, FF or ESC). The importer then fills the font
+/// canvas row by row, each row from the bytes between two line feeds and
+/// each cell once, and taking the end marks off a row reads and writes
+/// that row alone. So a glyph's rows, and the canvas's first row, which
+/// `blit` reads for the right edge, are built on their own when the glyph
+/// is first drawn, with the cells and the width the whole canvas gives
+/// them.
+#[derive(Debug)]
+struct OnDemand {
+    data: Vec<u8>,
+    /// Where each canvas row starts in `data` (a font inflates to at most
+    /// 8 MiB).
+    rows: Vec<u32>,
+    /// The whole canvas's size.
+    width: i32,
+    height: i32,
+    marks: Marks,
+    /// Each glyph built, by slot: the canvas's first row unless the glyph
+    /// starts there, then the glyph's rows, the handle on the first of
+    /// them.
+    built: HashMap<usize, Canvas>,
+    /// The cells `built` holds, kept within the whole canvas's (`fits`).
+    cells: usize,
 }
 
 /// A glyph's code and its width.
@@ -159,9 +207,20 @@ impl FigFont {
             Ok(read) => read,
             Err(why) => return Ok(Err(why)),
         };
-        let mut fontcv = Canvas::new(0, 0)?;
-        import::utf8(&mut fontcv, &data)?;
-        strip_end_marks(&mut fontcv, &mut lookup, &header)?;
+        let marks = Marks {
+            hardblank: header.hardblank,
+            max_length: header.max_length,
+            height: header.height,
+        };
+        let glyphs = match OnDemand::scan(data, marks)? {
+            Ok(plain) => Glyphs::OnDemand(Box::new(plain)),
+            Err(data) => {
+                let mut fontcv = Canvas::new(0, 0)?;
+                import::utf8(&mut fontcv, &data)?;
+                strip_end_marks(&mut fontcv, &mut lookup, marks)?;
+                Glyphs::Whole(fontcv)
+            }
+        };
         let mut first = HashMap::with_capacity(lookup.len());
         for (slot, &(code, _)) in lookup.iter().enumerate() {
             first.entry(code).or_insert(slot);
@@ -180,7 +239,7 @@ impl FigFont {
             full_layout: header.full_layout,
             lookup,
             first,
-            fontcv,
+            glyphs,
             charcv: Canvas::new(0, 0)?,
         };
         // caca_canvas_set_figfont, then toilet's caca_set_figfont_smush
@@ -238,11 +297,35 @@ impl FigFont {
         let Some(&c) = self.first.get(&ch).filter(|_| ch != 0) else {
             return Ok(());
         };
-        let w = self.lookup[c].1;
         let h = self.height;
         let top = i32::try_from(c).map_err(|_| TooLarge)? * h;
-        self.fontcv.set_handle(0, top);
-        self.charcv.blit(0, 0, &self.fontcv);
+        // Once the glyphs built would hold more cells than the whole
+        // canvas, the font is imported whole and drawn from that, so a
+        // title of nearly every glyph costs at most twice the import.
+        if let Glyphs::OnDemand(plain) = &mut self.glyphs
+            && !plain.fits(c, top)
+        {
+            // The glyphs built and the rows go before the whole canvas is
+            // made.
+            plain.built = HashMap::new();
+            plain.rows = Vec::new();
+            let fontcv = plain.whole(&mut self.lookup)?;
+            self.glyphs = Glyphs::Whole(fontcv);
+        }
+        // The canvas the glyph is read from, and the glyph's first row on
+        // it: `top` on the whole canvas, the handle on a glyph's own.
+        let (fontcv, top) = match &mut self.glyphs {
+            Glyphs::Whole(fontcv) => {
+                fontcv.set_handle(0, top);
+                (&*fontcv, top)
+            }
+            Glyphs::OnDemand(plain) => {
+                let glyph = plain.glyph(c, top, &mut self.lookup)?;
+                (glyph, glyph.handle().1)
+            }
+        };
+        let w = self.lookup[c].1;
+        self.charcv.blit(0, 0, fontcv);
 
         if self.x != 0 && self.x + w > self.term_width {
             self.x = 0;
@@ -295,7 +378,7 @@ impl FigFont {
         cv.resize(self.w, self.h)?;
         for y in 0..h {
             for x in 0..w {
-                let tmpat = self.fontcv.get_attr(x, y + top);
+                let tmpat = fontcv.get_attr(x, y + top);
                 let ch2 = self.charcv.get_char(x, y);
                 if ch2 == u32::from(b' ') {
                     continue;
@@ -471,44 +554,189 @@ fn read_glyphs(f: &mut Lines, height: i32) -> Result<(Vec<Glyph>, Vec<u8>), Load
     Ok((lookup, data))
 }
 
-/// The end marks taken off each row, scanning from the header's line
-/// length leftwards (cells past the canvas read as spaces), each glyph's
-/// width set from its first row with a mark, and hardblanks as U+00A0
-/// until the flush.
+/// The end marks taken off each row of the whole canvas ([`strip_row`]).
 fn strip_end_marks(
     fontcv: &mut Canvas,
-    lookup: &mut [(u32, i32)],
-    header: &Header,
+    lookup: &mut [Glyph],
+    marks: Marks,
 ) -> Result<(), TooLarge> {
     let rows = i32::try_from(lookup.len())
         .ok()
-        .and_then(|n| n.checked_mul(header.height))
+        .and_then(|n| n.checked_mul(marks.height))
         .ok_or(TooLarge)?;
     // Rows past the canvas read as spaces and change nothing.
     for j in 0..rows.min(fontcv.height()) {
-        let mut oldch = 0;
-        for i in (0..header.max_length.min(fontcv.width())).rev() {
-            let mut ch = fontcv.get_char(i, j);
-            if ch == header.hardblank {
-                ch = 0xa0;
-                fontcv.put_char(i, j, ch);
-            }
-            if oldch != 0 && ch != oldch {
-                let entry = usize::try_from(j / header.height)
-                    .ok()
-                    .and_then(|g| lookup.get_mut(g));
-                if let Some(entry) = entry.filter(|e| e.1 == 0) {
-                    entry.1 = i + 1;
-                }
-            } else if oldch != 0 && ch == oldch {
-                fontcv.put_char(i, j, u32::from(b' '));
-            } else if ch != u32::from(b' ') {
-                oldch = ch;
-                fontcv.put_char(i, j, u32::from(b' '));
-            }
-        }
+        strip_row(fontcv, j, j, lookup, marks);
     }
     Ok(())
+}
+
+/// The end marks taken off canvas row `j`, held in `cv`'s row `row`,
+/// scanning from the header's line length leftwards (cells past the
+/// canvas read as spaces), its glyph's width set when this is the glyph's
+/// first row with a mark, and hardblanks as U+00A0 until the flush. No
+/// other row is read or written.
+fn strip_row(cv: &mut Canvas, row: i32, j: i32, lookup: &mut [Glyph], marks: Marks) {
+    let mut oldch = 0;
+    for i in (0..marks.max_length.min(cv.width())).rev() {
+        let mut ch = cv.get_char(i, row);
+        if ch == marks.hardblank {
+            ch = 0xa0;
+            cv.put_char(i, row, ch);
+        }
+        if oldch != 0 && ch != oldch {
+            let entry = usize::try_from(j / marks.height)
+                .ok()
+                .and_then(|g| lookup.get_mut(g));
+            if let Some(entry) = entry.filter(|e| e.1 == 0) {
+                entry.1 = i + 1;
+            }
+        } else if oldch != 0 && ch == oldch {
+            cv.put_char(i, row, u32::from(b' '));
+        } else if ch != u32::from(b' ') {
+            oldch = ch;
+            cv.put_char(i, row, u32::from(b' '));
+        }
+    }
+}
+
+impl OnDemand {
+    /// The canvas rows of `data` and the canvas's size, stepping through
+    /// it as `import::utf8` does on a canvas that grows (a line feed ends a
+    /// row and starts the next, a character takes one or two cells), or
+    /// `data` back when it holds a byte the importer acts on. Past sb's
+    /// limit, the error the import gives.
+    fn scan(data: Vec<u8>, marks: Marks) -> Result<Result<Self, Vec<u8>>, TooLarge> {
+        if data
+            .iter()
+            .any(|b| matches!(b, b'\r' | b'\t' | 0x08 | 0x0c | 0x1b))
+        {
+            return Ok(Err(data));
+        }
+        let mut rows = vec![0];
+        let (mut x, mut width) = (0usize, 0usize);
+        let mut pos = 0;
+        while pos < data.len() {
+            if data[pos] == b'\n' {
+                pos += 1;
+                // Past sb's limit in rows alone, the import fails as the
+                // size check below does: the scan stops here.
+                if rows.len() >= MAX_CELLS {
+                    return Err(TooLarge);
+                }
+                rows.push(u32::try_from(pos).map_err(|_| TooLarge)?);
+                x = 0;
+                continue;
+            }
+            let (decoded, bytes) = utf8_to_utf32(&data[pos..data.len().min(pos + 6)]);
+            // A byte that starts no character is read as itself.
+            let ch = if bytes == 0 {
+                u32::from(data[pos])
+            } else {
+                decoded
+            };
+            x += if is_fullwidth(ch) { 2 } else { 1 };
+            width = width.max(x);
+            pos += bytes.max(1);
+        }
+        // The importer's canvas takes a row at the first character and at
+        // each line feed.
+        let height = if data.is_empty() { 0 } else { rows.len() };
+        if !within_limit(width, height) {
+            return Err(TooLarge);
+        }
+        Ok(Ok(Self {
+            data,
+            rows,
+            width: i32::try_from(width).map_err(|_| TooLarge)?,
+            height: i32::try_from(height).map_err(|_| TooLarge)?,
+            marks,
+            built: HashMap::new(),
+            cells: 0,
+        }))
+    }
+
+    /// The rows the canvas of a glyph whose rows start at `top` holds:
+    /// the canvas's first row unless the glyph starts there, and the
+    /// glyph's rows on the canvas.
+    fn rows_for(&self, top: i32) -> (i32, i32) {
+        (
+            i32::from(top > 0),
+            (self.height - top).clamp(0, self.marks.height),
+        )
+    }
+
+    /// The cells of `rows` rows of the canvas, a row counting as at least
+    /// one, as against [`MAX_CELLS`].
+    fn cells_of(&self, rows: i32) -> usize {
+        let width = usize::try_from(self.width.max(1)).unwrap_or(MAX_CELLS);
+        width * usize::try_from(rows).unwrap_or(0)
+    }
+
+    /// The cells the canvas of a glyph whose rows start at `top` holds.
+    fn glyph_cells(&self, top: i32) -> usize {
+        let (first, own) = self.rows_for(top);
+        self.cells_of(first + own)
+    }
+
+    /// Whether the glyph in `slot` (rows from `top`) is built, or fits
+    /// with the glyphs built within the whole canvas's cells.
+    fn fits(&self, slot: usize, top: i32) -> bool {
+        self.built.contains_key(&slot)
+            || self.cells + self.glyph_cells(top) <= self.cells_of(self.height)
+    }
+
+    /// The whole font canvas, as [`FigFont::load`] imports a font that
+    /// isn't plain, the widths not set yet read from it.
+    fn whole(&self, lookup: &mut [Glyph]) -> Result<Canvas, TooLarge> {
+        let mut fontcv = Canvas::new(0, 0)?;
+        import::utf8(&mut fontcv, &self.data)?;
+        strip_end_marks(&mut fontcv, lookup, self.marks)?;
+        Ok(fontcv)
+    }
+
+    /// The glyph in `slot`, whose rows start at `top`, built the first
+    /// time (once [`OnDemand::fits`] said it may be), its width set from
+    /// its rows as the whole canvas sets it.
+    fn glyph(&mut self, slot: usize, top: i32, lookup: &mut [Glyph]) -> Result<&Canvas, TooLarge> {
+        if !self.built.contains_key(&slot) {
+            let (first, own) = self.rows_for(top);
+            // Within the whole canvas's cells (`fits`), so within sb's limit.
+            let mut cv = Canvas::new(self.width, first + own)?;
+            if first == 1 {
+                self.build_row(&mut cv, 0, 0, lookup)?;
+            }
+            for k in 0..own {
+                self.build_row(&mut cv, first + k, top + k, lookup)?;
+            }
+            cv.set_handle(0, first);
+            self.cells += self.glyph_cells(top);
+            self.built.insert(slot, cv);
+        }
+        Ok(&self.built[&slot])
+    }
+
+    /// Canvas row `j` imported onto `cv`'s row `row`, its end marks taken
+    /// off: a glyph's canvas holds the first row and rows of its slot,
+    /// below `lookup.len()` glyphs' rows, which the whole canvas takes the
+    /// end marks off too.
+    fn build_row(
+        &self,
+        cv: &mut Canvas,
+        row: i32,
+        j: i32,
+        lookup: &mut [Glyph],
+    ) -> Result<(), TooLarge> {
+        let offset = |k: usize| self.rows.get(k).map(|&r| r as usize);
+        let at = usize::try_from(j).unwrap_or(usize::MAX);
+        let start = offset(at).unwrap_or(self.data.len());
+        // A row ends before its line feed; the last at the data's end.
+        let end = offset(at.saturating_add(1)).map_or(self.data.len(), |next| next - 1);
+        cv.cursor = (0, row);
+        import::utf8(cv, &self.data[start..end])?;
+        strip_row(cv, row, j, lookup, self.marks);
+        Ok(())
+    }
 }
 
 /// `hsmush`: the character two smush into, or 0 when the rules don't
@@ -618,11 +846,22 @@ mod tests {
         text.into_bytes()
     }
 
+    fn load(text: &[u8]) -> FigFont {
+        FigFont::load(decode(text).unwrap(), HMode::Default, 80)
+            .unwrap()
+            .unwrap()
+    }
+
     #[test]
     fn a_font_loads_its_glyphs_and_widths() {
-        let f = FigFont::load(decode(&font("-1")).unwrap(), HMode::Default, 80)
+        let mut f = FigFont::load(decode(&font("-1")).unwrap(), HMode::Default, 80)
             .unwrap()
             .unwrap();
+        // A plain font's widths are read when its glyphs are first drawn.
+        let mut cv = Canvas::new(0, 0).unwrap();
+        for ch in ['A', '\u{263a}'] {
+            f.put(&mut cv, u32::from(ch)).unwrap();
+        }
         assert_eq!(f.lookup.len(), 103);
         assert_eq!(f.lookup[33], (u32::from('A'), 2));
         assert_eq!(f.lookup[102], (0x263a, 2));
@@ -666,6 +905,283 @@ mod tests {
         };
         assert_eq!(draw(HMode::Default), 1);
         assert_eq!(draw(HMode::Smush), 1);
+    }
+
+    /// The font canvas imported whole and its end marks taken off, as
+    /// upstream builds it, setting the widths in `lookup`; `None` past
+    /// sb's limit.
+    fn whole_canvas(data: &[u8], lookup: &mut [Glyph], marks: Marks) -> Option<Canvas> {
+        let mut full = Canvas::new(0, 0).unwrap();
+        import::utf8(&mut full, data).ok()?;
+        strip_end_marks(&mut full, lookup, marks).unwrap();
+        Some(full)
+    }
+
+    /// Every glyph of a font built on demand, against its whole canvas
+    /// cell by cell, and the widths both set: the number of glyphs, or
+    /// `None` when the font doesn't load, isn't plain or is over the limit.
+    fn compare_on_demand(text: &[u8]) -> Option<usize> {
+        let mut f = decode(text).unwrap();
+        let header = Header::parse(f.gets().unwrap_or_default()).ok()?;
+        for _ in 0..header.comment_lines {
+            if f.gets().is_none() {
+                break;
+            }
+        }
+        let (lookup, data) = read_glyphs(&mut f, header.height).ok()?;
+        let marks = Marks {
+            hardblank: header.hardblank,
+            max_length: header.max_length,
+            height: header.height,
+        };
+        let mut whole_lookup = lookup.clone();
+        let full = whole_canvas(&data, &mut whole_lookup, marks);
+        let scanned = OnDemand::scan(data, marks);
+        let Some(full) = full else {
+            assert_eq!(
+                scanned.err(),
+                Some(TooLarge),
+                "the import is over the limit"
+            );
+            return None;
+        };
+        let mut plain = scanned.unwrap().ok()?;
+        assert_eq!((plain.width, plain.height), (full.width(), full.height()));
+        let mut lazy_lookup = lookup.clone();
+        let h = header.height;
+        for slot in 0..lookup.len() {
+            let top = i32::try_from(slot).unwrap() * h;
+            let cv = plain.glyph(slot, top, &mut lazy_lookup).unwrap();
+            // The glyph's rows from the handle, and the canvas's first row
+            // (blit reads it for the right edge) at the top.
+            let start = cv.handle().1;
+            let own = (full.height() - top).clamp(0, h);
+            assert_eq!((cv.width(), cv.height()), (full.width(), start + own));
+            let mut pairs: Vec<(i32, i32)> = (0..own).map(|k| (start + k, top + k)).collect();
+            pairs.push((0, 0));
+            for (r, j) in pairs {
+                for x in -1..=full.width() {
+                    let (cell, whole) = (
+                        (cv.get_char(x, r), cv.get_attr(x, r)),
+                        (full.get_char(x, j), full.get_attr(x, j)),
+                    );
+                    assert_eq!(cell, whole, "slot {slot}, row {j}, column {x}");
+                }
+            }
+            assert_eq!(cv.curattr(), full.curattr());
+        }
+        assert_eq!(lazy_lookup, whole_lookup);
+        Some(lookup.len())
+    }
+
+    /// The fixture fonts' bytes, every font of `tests/fixtures`.
+    fn fixture_fonts() -> Vec<Vec<u8>> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut fonts = Vec::new();
+        for sub in ["fonts", "here", "here/alt"] {
+            let mut names: Vec<_> = std::fs::read_dir(dir.join(sub))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "flf" || e == "tlf"))
+                .collect();
+            names.sort();
+            fonts.extend(names.into_iter().map(|n| std::fs::read(n).unwrap()));
+        }
+        fonts
+    }
+
+    /// Glyphs built on demand hold the whole canvas's cells: the fixture
+    /// fonts, seeded mutations of them kept plain, a font of height 0 and
+    /// one whose rows are all cut at a NUL.
+    #[test]
+    fn glyphs_built_on_demand_match_the_whole_canvas() {
+        let pool: &[&[u8]] = &[
+            b"\n",
+            b"\n\n",
+            b"#",
+            b"@",
+            b"$",
+            b" ",
+            b"x",
+            "\u{2588}".as_bytes(),
+            "\u{65e5}".as_bytes(),
+            "\u{1f642}".as_bytes(),
+            b"\xc3",
+            b"\xe2",
+            b"\xf0",
+            b"\x80",
+            b"\xa0",
+            b"\xff",
+            b"\xfe",
+            b"\x00",
+            b"\x01",
+            b"\x7f",
+            b"\xf8\x80",
+            "\u{a0}".as_bytes(),
+            b"$$",
+            b"##\n",
+            b"@@\n",
+        ];
+        let mut rng = fastrand::Rng::with_seed(7);
+        let (mut glyphs, mut fonts) = (0, 0);
+        let mut texts = Vec::new();
+        for raw in fixture_fonts() {
+            let mut lines = decode(&raw).unwrap();
+            let mut text = Vec::new();
+            while let Some(line) = lines.gets() {
+                text.extend_from_slice(line);
+            }
+            let rounds = if text.len() > 100_000 { 3 } else { 40 };
+            for round in 0..=rounds {
+                let mut t = text.clone();
+                if round > 0 {
+                    for _ in 0..rng.usize(1..12) {
+                        let at = rng.usize(..=t.len());
+                        if rng.bool() && at < t.len() {
+                            t.remove(at);
+                        } else {
+                            let insert = pool[rng.usize(..pool.len())];
+                            t.splice(at..at, insert.iter().copied());
+                        }
+                    }
+                    t.retain(|b| !matches!(b, b'\r' | b'\t' | 0x08 | 0x0c | 0x1b));
+                }
+                texts.push(t);
+            }
+        }
+        texts.push(b"flf2a$ 0 0 4 -1 0\n1\n2\n".to_vec());
+        let mut nul = "flf2a$ 2 1 4 -1 0\n".to_owned();
+        nul.push_str(&"\0x#\n".repeat(2 * 102));
+        texts.push(nul.into_bytes());
+        for t in &texts {
+            if let Some(n) = compare_on_demand(t) {
+                glyphs += n;
+                fonts += 1;
+            }
+        }
+        assert!(fonts > 500, "{fonts} plain fonts compared, {glyphs} glyphs");
+        // Both edge fonts are plain, with an empty canvas.
+        for t in &texts[texts.len() - 2..] {
+            assert!(compare_on_demand(t).is_some());
+        }
+    }
+
+    /// The scan finds sb's limit where the import does, at and past its
+    /// edges.
+    #[test]
+    fn the_scan_meets_the_limit_where_the_import_does() {
+        let m = MAX_CELLS;
+        let marks = Marks {
+            hardblank: u32::from(b'$'),
+            max_length: 10,
+            height: 1,
+        };
+        let wide = |n: usize| "\u{65e5}".repeat(n);
+        let mut over = 0;
+        for data in [
+            b"\n".repeat(m - 1),
+            b"\n".repeat(m),
+            b"x".repeat(m),
+            b"x".repeat(m + 1),
+            [b"x".repeat(m / 2).as_slice(), b"\n"].concat(),
+            [b"x".repeat(m / 2).as_slice(), b"\nx"].concat(),
+            [b"\n".repeat(m / 2 - 1).as_slice(), b"xx"].concat(),
+            [b"\n".repeat(m / 2).as_slice(), b"xx"].concat(),
+            [b"\n".repeat(1023).as_slice(), wide(2048).as_bytes()].concat(),
+            [b"\n".repeat(1023).as_slice(), wide(2049).as_bytes()].concat(),
+        ] {
+            let mut full = Canvas::new(0, 0).unwrap();
+            let imported = import::utf8(&mut full, &data);
+            match OnDemand::scan(data, marks) {
+                Ok(Ok(plain)) => {
+                    assert_eq!(imported, Ok(()));
+                    assert_eq!((plain.width, plain.height), (full.width(), full.height()));
+                }
+                Ok(Err(_)) => panic!("the data is plain"),
+                Err(TooLarge) => {
+                    assert_eq!(imported, Err(TooLarge));
+                    over += 1;
+                }
+            }
+        }
+        assert_eq!(over, 4);
+    }
+
+    #[test]
+    fn a_font_with_a_byte_the_importer_acts_on_is_imported_whole() {
+        assert!(matches!(load(&font("-1")).glyphs, Glyphs::OnDemand(_)));
+        for byte in ["\r", "\t", "\u{8}", "\u{c}", "\u{1b}"] {
+            let text =
+                String::from_utf8(font("-1"))
+                    .unwrap()
+                    .replacen("AA#", &format!("A{byte}#"), 1);
+            let f = load(text.as_bytes());
+            assert!(matches!(f.glyphs, Glyphs::Whole(_)), "{byte:?}");
+        }
+    }
+
+    /// `font`'s canvas has 207 rows of 4 cells, 828: the space's glyph
+    /// takes its own two rows, every other glyph the first row as well.
+    #[test]
+    fn glyphs_are_built_until_they_would_outgrow_the_whole_canvas() {
+        let mut f = load(&font("-1"));
+        let mut cv = Canvas::new(0, 0).unwrap();
+        let cells = |f: &FigFont| match &f.glyphs {
+            Glyphs::OnDemand(plain) => Some(plain.cells),
+            Glyphs::Whole(_) => None,
+        };
+        f.put(&mut cv, u32::from(' ')).unwrap();
+        assert_eq!(cells(&f), Some(8));
+        let mut f = load(&font("-1"));
+        for ch in 33..=101 {
+            f.put(&mut cv, ch).unwrap();
+        }
+        assert_eq!(cells(&f), Some(828));
+        // A glyph built already takes nothing more.
+        f.put(&mut cv, 33).unwrap();
+        assert_eq!(cells(&f), Some(828));
+        f.put(&mut cv, 102).unwrap();
+        assert_eq!(cells(&f), None);
+    }
+
+    /// Titles drawn from glyphs built on demand, the import whole once
+    /// they would outgrow it, are the titles of the whole canvas.
+    #[test]
+    fn a_title_draws_the_same_from_glyphs_built_on_demand() {
+        let title: Vec<u32> = (32..127)
+            .chain(GERMAN)
+            .chain([0x263a, 0x2588, 0x65e5])
+            .collect();
+        let draw = |f: &mut FigFont, chars: &[u32]| {
+            let mut cv = Canvas::new(0, 0).unwrap();
+            for &ch in chars {
+                f.put(&mut cv, ch).unwrap();
+            }
+            f.flush(&mut cv).unwrap();
+            cv
+        };
+        let mut compared = 0;
+        for raw in fixture_fonts() {
+            for (mode, width) in [(HMode::Default, 80), (HMode::Smush, 20), (HMode::Kern, 200)] {
+                let load = || FigFont::load(decode(&raw).unwrap(), mode, width).ok()?.ok();
+                let (Some(mut plain), Some(mut whole)) = (load(), load()) else {
+                    continue;
+                };
+                if let Glyphs::OnDemand(p) = &whole.glyphs {
+                    let fontcv = p.whole(&mut whole.lookup).unwrap();
+                    whole.glyphs = Glyphs::Whole(fontcv);
+                    compared += 1;
+                }
+                for chars in [&title[..7], &title[..]] {
+                    let (a, b) = (draw(&mut plain, chars), draw(&mut whole, chars));
+                    assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+                    for y in 0..a.height() {
+                        assert_eq!(a.row(y), b.row(y));
+                    }
+                }
+            }
+        }
+        assert!(compared > 100, "{compared}");
     }
 
     #[test]
