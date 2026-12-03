@@ -350,9 +350,7 @@ fn output(
             .iter()
             .for_each(|l| obuf.extend_from_slice(&l.mem));
         // Every part was a string boxes accepted, so none is refused.
-        BxStr::new(obuf)
-            .unwrap_or_default()
-            .output_trimmed(colour, &mut out);
+        BxStr::output_trimmed(obuf, colour, &mut out);
         if input.final_newline || j + 1 < nol - skip_end {
             out.push('\n');
         }

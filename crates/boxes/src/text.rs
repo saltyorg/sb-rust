@@ -356,10 +356,21 @@ impl BxStr {
     /// The first character boxes refuses (a control character other than
     /// TAB, CR, LF and ESC).
     pub(crate) fn new(mem: Vec<char>) -> Result<Self, char> {
+        Self::analyse::<true>(mem)
+    }
+
+    /// [`BxStr::new`]; without `MEASURE`, the columns aren't measured:
+    /// `ascii` stays empty, and `num_columns` and `indent` count a column
+    /// for each visible character. Every other field is `new`'s.
+    fn analyse<const MEASURE: bool>(mem: Vec<char>) -> Result<Self, char> {
         let n = mem.len();
         let mut r = Self {
             mem,
-            ascii: String::with_capacity(n),
+            ascii: if MEASURE {
+                String::with_capacity(n)
+            } else {
+                String::new()
+            },
             visible: Vec::with_capacity(n),
             first: Vec::with_capacity(n),
             ..Self::default()
@@ -382,19 +393,25 @@ impl BxStr {
                     Some(idx)
                 };
             } else {
-                let cols = if c == '\t' {
+                let cols = if MEASURE {
+                    if c == '\t' {
+                        1
+                    } else {
+                        width_with_emoji(&r.mem[rest..], &mut emoji_remaining)
+                    }
+                } else {
                     1
-                } else {
-                    width_with_emoji(&r.mem[rest..], &mut emoji_remaining)
                 };
-                let fill = if is_ascii_printable(c) {
-                    c
-                } else if uc_is_blank(c) {
-                    ' '
-                } else {
-                    'x'
-                };
-                r.ascii.extend(std::iter::repeat_n(fill, cols));
+                if MEASURE {
+                    let fill = if is_ascii_printable(c) {
+                        c
+                    } else if uc_is_blank(c) {
+                        ' '
+                    } else {
+                        'x'
+                    };
+                    r.ascii.extend(std::iter::repeat_n(fill, cols));
+                }
                 if is_blank(c) {
                     if indent_active {
                         r.indent += cols;
@@ -520,10 +537,14 @@ impl BxStr {
         if self.trailing == 0 {
             return self.clone();
         }
-        let end = self
-            .first_at(self.num_visible() - self.trailing)
-            .min(self.mem.len());
-        Self::rebuilt(self.mem[..end].to_vec())
+        Self::rebuilt(self.mem[..self.trailing_start()].to_vec())
+    }
+
+    /// Where the trailing blanks start in `mem`, with the colour sequence
+    /// before the first of them.
+    fn trailing_start(&self) -> usize {
+        self.first_at(self.num_visible() - self.trailing)
+            .min(self.mem.len())
     }
 
     /// bxstring.c: `bxs_trim`: without the leading and trailing blanks.
@@ -578,12 +599,23 @@ impl BxStr {
         }
     }
 
-    /// `bxs_rtrim`, then `bxs_to_output`: without its trailing blanks.
-    pub(crate) fn output_trimmed(&self, colour: bool, out: &mut String) {
-        if self.trailing == 0 {
-            self.output(colour, out);
-        } else {
-            self.rtrim().output(colour, out);
+    /// `bxs_from_unicode`, `bxs_rtrim` and `bxs_to_output` on a line boxes
+    /// built: the line without its trailing blanks (nothing for one
+    /// `bxs_from_unicode` would refuse). None of the three reads the
+    /// columns, so they aren't measured.
+    pub(crate) fn output_trimmed(mem: Vec<char>, colour: bool, out: &mut String) {
+        let Ok(line) = Self::analyse::<false>(mem) else {
+            return;
+        };
+        if line.trailing == 0 {
+            line.output(colour, out);
+            return;
+        }
+        let end = line.trailing_start();
+        let mut mem = line.mem;
+        mem.truncate(end);
+        if let Ok(trimmed) = Self::analyse::<false>(mem) {
+            trimmed.output(colour, out);
         }
     }
 
@@ -882,6 +914,24 @@ mod tests {
         "   ",
         "a\u{2003}\x1b[1m\u{2003}",
     ];
+
+    /// The unmeasured trim writes what `bxs_from_unicode`, `bxs_rtrim` and
+    /// `bxs_to_output` write, measured.
+    #[test]
+    fn a_line_trimmed_unmeasured_is_written_as_measured() {
+        for s in EDGES {
+            for colour in [false, true] {
+                let chars: Vec<char> = s.chars().collect();
+                let measured = BxStr::new(chars.clone())
+                    .unwrap_or_default()
+                    .rtrim()
+                    .to_output(colour);
+                let mut unmeasured = String::new();
+                BxStr::output_trimmed(chars, colour, &mut unmeasured);
+                assert_eq!(unmeasured, measured, "{s:?}, colour {colour}");
+            }
+        }
+    }
 
     #[test]
     fn refused_finds_the_character_new_refuses() {
