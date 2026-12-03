@@ -26,9 +26,9 @@ real kills.
 - `crates/toilet/src/caca/figfont.rs:289:33: replace > with >= in FigFont::put`: the assignment then sets the value it already has.
 - `crates/toilet/src/caca/figfont.rs:292:23: replace > with >= in FigFont::put`: the assignment then sets the value it already has.
 - `crates/toilet/src/caca/figfont.rs:394:36: replace > with >= in Header::parse`: a field not read stays 0, so with count 7 full_layout is 0 either way.
-- `crates/toilet/src/caca/figfont.rs:503:29: replace != with == in strip_end_marks`: the branch is reached only when oldch is 0 or ch equals oldch, and each variant blanks the same cells and keeps the same oldch.
-- `crates/toilet/src/caca/figfont.rs:503:34: replace && with || in strip_end_marks`: the branch is reached only when oldch is 0 or ch equals oldch, and each variant blanks the same cells and keeps the same oldch.
-- `crates/toilet/src/caca/figfont.rs:503:40: replace == with != in strip_end_marks`: the branch is reached only when oldch is 0 or ch equals oldch, and each variant blanks the same cells and keeps the same oldch.
+- `crates/toilet/src/caca/figfont.rs:594:25: replace != with == in strip_row`: the branch is reached only when oldch is 0 or ch equals oldch, and each variant blanks the same cells and keeps the same oldch.
+- `crates/toilet/src/caca/figfont.rs:594:30: replace && with || in strip_row`: the branch is reached only when oldch is 0 or ch equals oldch, and each variant blanks the same cells and keeps the same oldch.
+- `crates/toilet/src/caca/figfont.rs:594:36: replace == with != in strip_row`: the branch is reached only when oldch is 0 or ch equals oldch, and each variant blanks the same cells and keeps the same oldch.
 - `crates/toilet/src/caca/figfont.rs:521:12: replace < with <= in hsmush`: U+0080 is no smushing class's character, and its sums and products match none of the rules' values.
 - `crates/toilet/src/caca/figfont.rs:521:26: replace < with <= in hsmush`: U+0080 is no smushing class's character, and its sums and products match none of the rules' values.
 - `crates/toilet/src/caca/figfont.rs:555:30: replace | with ^ in hsmush`: ch1 << 8 and ch2 (below 0x80 here) have no bit in common.

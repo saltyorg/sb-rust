@@ -44,5 +44,6 @@ score; this list is not counted as caught.
 - `crates/boxes/src/rules.rs:671:13: delete match arm ('\\', Some(_)) in whole_only`: whole_only only chooses find over captures: a false answer gives the same result, and these mutants only make it false more often.
 - `crates/boxes/src/text.rs:137:5: replace is_keycap_base -> bool with false`: a keycap's width is its base's, and the base's width plus 0 for VS16 and U+20E3 is the same.
 - `crates/boxes/src/text.rs:177:5: replace keycap_sequence_length -> usize with 0`: a keycap's width is its base's, and the base's width plus 0 for VS16 and U+20E3 is the same.
-- `crates/boxes/src/text.rs:221:27: delete ! in width_with_emoji`: a keycap base taking the ASCII path gets its own width, and the keycap's other characters count 0, as in the keycap rule.
+- `crates/boxes/src/text.rs:222:50: replace && with || in width_with_emoji`: a keycap base taking the sequence rules without U+FE0F or U+20E3 after it gets its own width and no rest, and an ASCII character that isn't a base gets the same from them before either, since no ASCII character is a valid VS16 base but the keycaps' bases.
+- `crates/boxes/src/text.rs:369:13: delete field ascii from struct Self expression in BxStr::analyse`: the field then starts as an empty String, and only its starting capacity changes.
 - `crates/boxes/src/text.rs:442:9: replace BxStr::empty -> Self with Default::default()`: BxStr::spaces(0) equals the derived default.
