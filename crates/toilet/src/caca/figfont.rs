@@ -617,7 +617,8 @@ impl OnDemand {
         let (mut x, mut width) = (0usize, 0usize);
         let mut pos = 0;
         while pos < data.len() {
-            if data[pos] == b'\n' {
+            let byte = data[pos];
+            if byte == b'\n' {
                 pos += 1;
                 // Past sb's limit in rows alone, the import fails as the
                 // size check below does: the scan stops here.
@@ -628,13 +629,16 @@ impl OnDemand {
                 x = 0;
                 continue;
             }
+            if byte.is_ascii() {
+                // One byte, one cell: what the decoder gives for it.
+                x += 1;
+                width = width.max(x);
+                pos += 1;
+                continue;
+            }
             let (decoded, bytes) = utf8_to_utf32(&data[pos..data.len().min(pos + 6)]);
             // A byte that starts no character is read as itself.
-            let ch = if bytes == 0 {
-                u32::from(data[pos])
-            } else {
-                decoded
-            };
+            let ch = if bytes == 0 { u32::from(byte) } else { decoded };
             x += if is_fullwidth(ch) { 2 } else { 1 };
             width = width.max(x);
             pos += bytes.max(1);
