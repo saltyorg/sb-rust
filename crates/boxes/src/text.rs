@@ -217,10 +217,17 @@ fn width_with_emoji(s: &[char], remaining: &mut usize) -> usize {
         return 0;
     }
     // No ASCII character starts an emoji sequence but the keycaps' bases
-    // (none is Extended_Pictographic or an Emoji_Modifier_Base).
-    if s[0].is_ascii() && !is_keycap_base(s[0]) {
+    // (none is Extended_Pictographic or an Emoji_Modifier_Base), and those
+    // only before U+FE0F or U+20E3.
+    if s[0].is_ascii() && !(is_keycap_base(s[0]) && matches!(at(s, 1), VS16 | KEYCAP)) {
         return uc_width(s[0]);
     }
+    sequence_width(s, remaining)
+}
+
+/// [`width_with_emoji`]'s sequence rules, for the character that starts
+/// `s` when no sequence counted before goes on there.
+fn sequence_width(s: &[char], remaining: &mut usize) -> usize {
     let zwj = emoji_zwj_sequence_length(s);
     if zwj > 0 {
         *remaining = zwj - 1;
@@ -881,6 +888,42 @@ mod tests {
         for s in EDGES {
             let chars: Vec<char> = s.chars().collect();
             assert_eq!(BxStr::refused(&chars), BxStr::new(chars).err(), "{s:?}");
+        }
+    }
+
+    /// The ASCII path's premise, on the tables in use: no ASCII character
+    /// is `Extended_Pictographic` or an `Emoji_Modifier_Base`, so none starts a
+    /// ZWJ or modifier sequence, and only a keycap's base before U+FE0F or
+    /// U+20E3 starts a keycap. Every ASCII character, before each kind of
+    /// sequence character, takes the width and leaves the rest the
+    /// sequence rules give it.
+    #[test]
+    fn ascii_characters_skip_the_emoji_tables_as_the_rules_allow() {
+        let t = emoji();
+        let after: [&[char]; 9] = [
+            &[],
+            &['x'],
+            &[VS16],
+            &[KEYCAP],
+            &[VS16, KEYCAP],
+            &[ZWJ],
+            &[ZWJ, '\u{1f600}'],
+            &['\u{1f3fb}'],
+            &[VS16, '\u{1f3fb}'],
+        ];
+        for c in (0u8..0x80).map(char::from) {
+            assert!(!has(&t.pictographic, c), "{c:?}");
+            assert!(!has(&t.modifier_base, c), "{c:?}");
+            for rest in after {
+                let s: Vec<char> = std::iter::once(c).chain(rest.iter().copied()).collect();
+                let (mut fast, mut rules) = (0, 0);
+                let width = width_with_emoji(&s, &mut fast);
+                assert_eq!(
+                    (width, fast),
+                    (sequence_width(&s, &mut rules), rules),
+                    "{s:?}"
+                );
+            }
         }
     }
 }
