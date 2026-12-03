@@ -135,6 +135,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Vec<char> {
     out
 }
 
+/// What [`to_bxstr`] prints for `bytes`, without building the string:
+/// the refusal of the first character `bxs_from_unicode` refuses.
+fn check_bxstr(bytes: &[u8], msgs: &mut Messages) {
+    if let Some(c) = BxStr::refused(&decode(bytes)) {
+        msgs.illegal_character(c);
+    }
+}
+
 /// A string from the config: decoded, then `bxs_from_unicode`, whose
 /// refusal boxes prints at once.
 fn to_bxstr(bytes: &[u8], msgs: &mut Messages) -> Option<BxStr> {
@@ -237,6 +245,10 @@ pub(crate) struct Lexer<'a> {
     /// The next newline from a place before `pos` on its line: a line's
     /// end is found once, however many strings the line holds.
     eol: Option<(usize, Option<usize>)>,
+    /// The parser drops the next token unless it is a `BOX`, a `parent`
+    /// or the end: a string's text isn't built then, only checked for the
+    /// message a refused character prints.
+    pub(crate) dropping: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -251,6 +263,7 @@ impl<'a> Lexer<'a> {
             sesc: b'\\',
             errcnt: 0,
             eol: None,
+            dropping: false,
         }
     }
 
@@ -456,8 +469,8 @@ impl<'a> Lexer<'a> {
             }
             Rule::AsciiId => Tok::AsciiId(String::from_utf8_lossy(text).into_owned()),
             Rule::Word => {
-                // Converted for the message a refused character prints.
-                let _ = to_bxstr(text, msgs);
+                // Checked for the message a refused character prints.
+                check_bxstr(text, msgs);
                 Tok::BxWord
             }
             Rule::Number => Tok::Number(atoi(text)),
@@ -506,6 +519,10 @@ impl<'a> Lexer<'a> {
             } else if b == self.sdel {
                 // yyless: everything after the closing delimiter.
                 self.consume(i + 1);
+                if self.dropping {
+                    check_bxstr(&out, msgs);
+                    return Tok::Str(None);
+                }
                 return Tok::Str(to_bxstr(&out, msgs));
             } else {
                 out.push(b);
@@ -628,6 +645,10 @@ impl<'a> Lexer<'a> {
             self.counted(msgs, b"SAMPLE block must not be empty");
             return Tok::Unrec;
         }
+        if self.dropping {
+            check_bxstr(&text[..kept], msgs);
+            return Tok::Str(None);
+        }
         let mut sample = to_bxstr(&text[..kept], msgs).map_or_else(Vec::new, |s| s.rtrim().mem);
         sample.push('\n');
         Tok::Str(BxStr::new(sample).ok())
@@ -741,6 +762,33 @@ mod tests {
         assert_eq!(t[3], s(" x\n"));
         let (t, _) = tokens("box a\nsample\n x\nends");
         assert_eq!(t.len(), 3, "no newline after ends: the file ends first");
+    }
+
+    /// A string or sample read for a token the parser drops isn't built,
+    /// and a character `bxs_from_unicode` refuses in it is reported as
+    /// when it is built.
+    #[test]
+    fn a_dropped_string_reports_what_a_built_one_does() {
+        let read = |dropping: bool| {
+            let src = "box a\nx \"a\u{85}\" \"ok\"\nsample\n b\u{85}\nends\nsample\n c\nends\n";
+            let mut msgs = Messages::new("f.cfg".into(), false);
+            let mut lx = Lexer::new(src.as_bytes());
+            lx.dropping = dropping;
+            let mut built = Vec::new();
+            loop {
+                match lx.next(&mut msgs) {
+                    Ok(Tok::Eof) | Err(_) => break,
+                    Ok(Tok::Str(s)) => built.push(s.is_some()),
+                    Ok(_) => {}
+                }
+            }
+            (built, msgs.lines())
+        };
+        let (built, messages) = read(false);
+        // A sample with a refused character is built empty.
+        assert_eq!(built, [false, true, true, true]);
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(read(true), (vec![false; 4], messages));
     }
 
     #[test]

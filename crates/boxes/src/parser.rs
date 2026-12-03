@@ -248,6 +248,18 @@ impl Parser<'_, '_> {
         Ok(self.la.as_ref().unwrap_or(&Tok::Eof))
     }
 
+    /// The lookahead at the files' level, where every token but a `BOX`, a
+    /// `parent` or the end is dropped (bison's error recovery drops it,
+    /// with or without a "syntax error" first): read with the lexer told
+    /// so, it doesn't build the text of a string it drops.
+    fn peek_files(&mut self) -> Step<&Tok> {
+        self.lx.dropping = true;
+        let read = self.peek().map(drop);
+        self.lx.dropping = false;
+        read?;
+        self.peek()
+    }
+
     /// Shifts the lookahead, giving it back.
     fn shift(&mut self) -> Tok {
         self.errstatus = self.errstatus.saturating_sub(1);
@@ -325,7 +337,7 @@ impl Parser<'_, '_> {
     fn config_file(&mut self) -> Step {
         let mut have_config = false;
         loop {
-            let step = match self.peek()? {
+            let step = match self.peek_files()? {
                 Tok::Eof if have_config => return Ok(()),
                 Tok::Box => {
                     self.shift();

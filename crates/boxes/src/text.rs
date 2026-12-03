@@ -422,6 +422,25 @@ impl BxStr {
         Ok(r)
     }
 
+    /// The character [`BxStr::new`] refuses `mem` for, if any, found as it
+    /// finds it: the first not allowed anywhere, stepping over escape
+    /// sequences.
+    pub(crate) fn refused(mem: &[char]) -> Option<char> {
+        let mut rest = 0;
+        while rest < mem.len() {
+            let c = mem[rest];
+            if !is_allowed_anywhere(c) {
+                return Some(c);
+            }
+            rest = if c == ESC {
+                advance_next(mem, rest).0
+            } else {
+                rest + 1
+            };
+        }
+        None
+    }
+
     /// `bxs_from_ascii` for a string boxes builds itself (spaces).
     pub(crate) fn spaces(n: usize) -> Self {
         Self {
@@ -839,5 +858,29 @@ mod tests {
         assert!(!is_allowed_in_shape('\n'));
         assert!(!is_allowed_in_value(ESC));
         assert!(is_allowed_in_value('é'));
+    }
+
+    /// Strings at the refusal's and the escape sequences' edges.
+    const EDGES: [&str; 12] = [
+        "plain",
+        "a\u{1}b",
+        "\u{85}",
+        "x\x1b[\u{1}31m y",
+        "\x1b\u{1}",
+        "ok\x1b(\u{85}B\u{2}",
+        "\t\r\n\x1b",
+        "  ab \x1b[0m  ",
+        "\x1b[31mred  \x1b[0m\t ",
+        "日本 \u{3000}",
+        "   ",
+        "a\u{2003}\x1b[1m\u{2003}",
+    ];
+
+    #[test]
+    fn refused_finds_the_character_new_refuses() {
+        for s in EDGES {
+            let chars: Vec<char> = s.chars().collect();
+            assert_eq!(BxStr::refused(&chars), BxStr::new(chars).err(), "{s:?}");
+        }
     }
 }
