@@ -192,14 +192,17 @@ channels"); `--force-update` only in builds where self-update is off
    validation: <reason>` (the reason names what it printed, cut);
    "Installing": `activate` over the executable. Errors keep sb-go's
    wrapping: `check for updates: ...`, `binary update failed: ...`.
-5. **Done:** info `Successfully updated sb CLI to version: <new>`, then
-   the caller's optional message as a warning. No completion refresh
-   (sb-go removed it, 32a2a3a: the old process can't describe the new
-   tree).
+5. **Done:** info `Successfully updated sb CLI to version: <new>`. No
+   completion refresh (sb-go removed it, 32a2a3a: the old process can't
+   describe the new tree). *Amended 2026-12-04 (the maintainer; ops
+   decision 51):* the caller's optional message, shown as a warning
+   under the step, is gone: `sb update` was the only caller with one,
+   and prints its "Re-run" warning itself, after the tree.
 
 **Inside `sb update`** the same code runs with the answer given (sb-go's
 `autoUpdate=true`), and the off case only warns and goes on; ops' update
-section says what follows.
+section says what follows (after a replacement, its "Re-run" warning
+once the tree is printed).
 
 ### Release channels
 

@@ -723,10 +723,17 @@ migrations question) and below for the migrations' playbooks.
    - Off (disabled or raw build): the `›` notices `Self-update is
      disabled in this build` and `Use --force-update to override this
      restriction` under its step, and on.
-   - Replaced: warning `Re-run the update command to update Saltbox`,
-     then exit 0 (cli-core's requested exit code; sb-go 6108017). The new
-     binary isn't run in this process (sb-go tried a relaunch, eda3d73,
-     and removed it, 1123432).
+   - Replaced: the tree is printed (its last step release's "Updated sb
+     CLI to <new>", with its `Successfully updated sb CLI to version:
+     <new>` notice), then the warning `! Re-run the update command to
+     update Saltbox` as the run's closing line, after the tree and not
+     in it (decision 51), then exit 0 (cli-core's requested exit code;
+     sb-go 6108017). The line is on stderr through `lines`, as "What
+     moved" is: the `!` in Warn, term-ui's warning mark, the text plain,
+     and all of it plain under `NO_COLOR`, `--color=never` or when
+     stderr isn't a terminal; the run log records it as a warning. The
+     new binary isn't run in this process (sb-go tried a relaunch,
+     eda3d73, and removed it, 1123432).
 4. **Branch questions**, now, before the next step (repo's
    `branch_choice` for Saltbox, then Sandbox; sb-go asked Sandbox's after
    Saltbox's update had finished), on the alternate screen (term-ui's
@@ -1598,6 +1605,12 @@ bench's Johannesburg node (the maintainer, 2026-11-24; decision 50):
     server 48611), between Amsterdam and Hong Kong. Neither sb-go's
     bench_script.sh nor upstream bench.sh has a node in Africa.
 
+The "Re-run" warning after the tree (the maintainer, 2026-12-04;
+decision 51):
+77. After a self-update that replaced sb, `update`'s `Re-run the
+    update command to update Saltbox` is the run's last line, after
+    the tree; sb-go shows it as a warning under its self-update task.
+
 ## Scope
 
 **In:**
@@ -1918,8 +1931,10 @@ the real services.
       working directory), skipped with `skip` (the warning);
     - an invalid `announcements.yml` before and after: the warnings, the
       update completes;
-    - self-update replaced: the warning and exit 0, no later step
-      started;
+    - self-update replaced: the warning once, after the tree's last
+      line and as the last line printed, none inside the tree, and
+      exit 0, no later step started; the line in Warn's colour and
+      plain (decision 51);
     - no `apt-get update` (decision 49): the stand-in apt-get records
       no call, and the tree has no "Updating apt package cache" step;
     - SIGINT during the Saltbox fetch: "interrupted", death by the signal;
@@ -2066,7 +2081,8 @@ the real services.
    changes nothing.
 20. A successful self-update ends `update` with exit 0 and the "Re-run"
    warning, before either checkout (before apt until 2026-11-23,
-   decision 49).
+   decision 49); the warning is the run's last line, after the tree
+   (decision 51).
 21. Inline announcements go to stdout, sanitized, when stdout isn't a
    terminal.
 22. `update` ends with the block and the hint of "What moved, and the
@@ -2160,7 +2176,8 @@ the real services.
     (decided.md D-Q4; the inline fallback rule of decided.md A-Q4: stdout
     not a terminal).
 25. **Self-update inside `update` ends the run with exit 0** and the
-    "Re-run" warning (research D §6.13; sb-go 6108017).
+    "Re-run" warning (research D §6.13; sb-go 6108017). *Amended
+    2026-12-04 (decision 51):* the warning comes after the tree.
 26. **The announcement viewer and inline Markdown are tui's** (module
     table; research D §6.16); `update`'s full form is built after tui.
 27. **`announcements` is shown and only reads** (the maintainer,
@@ -2529,6 +2546,18 @@ the real services.
     server list (one of its Johannesburg servers), a carrier's own
     host, and a real test through it with the pinned CLI 1.2.0
     completed in a container (2026-11-24).
+51. **`update`'s "Re-run" warning closes the run, after the tree**
+    (the maintainer, 2026-12-04): under the update's step, among its
+    sub-steps' lines, it was easy to miss, and it is the one thing the
+    user must do next. It is printed once the tree has been printed, as
+    the run's last line, on stderr through `lines` as the "What moved"
+    block (decision 36) and validate-config's `details:` pointer
+    (term-ui's "Failure") are, and no longer inside the tree. It keeps
+    the tree's warning look: term-ui's `!` mark in Warn, then the text.
+    `Successfully updated sb CLI to version: <new>` stays a notice
+    under the step: it reports the step, as the step's other notices
+    do. Release's self-update takes no message of its own any more:
+    `sb update` was its only caller with one.
 
 ## Known limits
 
