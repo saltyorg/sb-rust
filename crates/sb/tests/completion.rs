@@ -65,9 +65,8 @@ fn candidates(output: &std::process::Output) -> Vec<String> {
 const TAGS: &[&str] = &["sonarr", "plex", "radarr"];
 const VERBOSE: &str = "--verbose\tIncrease verbosity level (can be used multiple times, e.g. -vvv)";
 
-/// sb-go's protocol cases, through the binary. One difference: on an
-/// empty word `clap_complete` offers the flags as well as the tags (spec,
-/// difference 6), so that case checks the tags and that the flags follow.
+/// sb-go's protocol cases, through the binary. On an empty word the tags
+/// come alone, as sb-go's: flags only after a `-` (spec, difference 6).
 #[test]
 fn sb_gos_protocol_cases() {
     let good = saltbox(TAGS, None);
@@ -137,21 +136,7 @@ fn sb_gos_protocol_cases() {
     }
     let words = ["install", "--extra-vars", "sonarr", "plex", ""];
     let got = candidates(&request(good.path(), logs.path(), &words));
-    // Alphabetical (spec, "Every list is in alphabetical order"): the
-    // flags first, then the tags.
-    let tags = got
-        .iter()
-        .position(|value| !value.starts_with('-'))
-        .expect("tags");
-    assert_eq!(got[tags..], ["radarr", "sonarr"], "{got:?}");
-    assert!(
-        got[..tags].iter().all(|flag| flag.starts_with('-')),
-        "{got:?}"
-    );
-    assert!(
-        got.iter().any(|flag| flag.starts_with("--extra-vars\t")),
-        "{got:?}"
-    );
+    assert_eq!(got, ["radarr", "sonarr"], "{got:?}");
     // A request is never logged: the directory a root run would log in
     // was never made.
     assert_eq!(std::fs::read_dir(logs.path()).expect("list").count(), 0);
@@ -276,9 +261,8 @@ fn shown_items_and_aliases_still_complete() {
 }
 
 /// On an empty word where only flags would be offered, nothing is
-/// (spec, difference 6, the maintainer's rule of 2026-11-20): the shells
-/// inserted `--`. A typed `-` gets the flags; subcommands, tags and
-/// values are offered as before, flags with them.
+/// (spec, difference 6, flags only after a `-`): the shells inserted `--`.
+/// A typed `-` gets the flags.
 #[test]
 fn an_empty_word_with_only_flags_gets_nothing() {
     let tags = saltbox(TAGS, None);
@@ -308,14 +292,97 @@ fn an_empty_word_with_only_flags_gets_nothing() {
         }
         let dash = reply(shell, tags.path(), &["update", "-"], 2);
         assert!(dash.contains("--keep-branch"), "{shell}: {dash:?}");
-        let install = reply(shell, tags.path(), &["install", ""], 2);
-        assert!(install.contains("plex"), "{shell}: {install:?}");
-        assert!(install.contains("--no-cache"), "{shell}: {install:?}");
-        let docker = reply(shell, tags.path(), &["docker", ""], 2);
-        assert!(docker.contains("ps"), "{shell}: {docker:?}");
-        assert!(docker.contains("--color"), "{shell}: {docker:?}");
-        let values = reply(shell, tags.path(), &["update", "--migrations", ""], 3);
-        assert!(values.starts_with("run"), "{shell}: {values:?}");
+    }
+}
+
+/// The candidates' texts in `shell`'s reply, flags included: the text
+/// before a description (fish's tab, zsh's colon).
+fn texts(shell: &str, reply: &str) -> Vec<String> {
+    reply
+        .lines()
+        .map(|line| match shell {
+            "fish" => line.split('\t').next().unwrap_or_default(),
+            "zsh" => line.split(':').next().unwrap_or_default(),
+            _ => line,
+        })
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+/// Flags are offered only once the word starts with `-`, as sb-go's
+/// cobra completion (spec, difference 6, the maintainer, 2026-12-04), in
+/// each shell: an empty word gets the commands, subcommands, tags or
+/// values alone; `-` and `--` the flags as before; a flag's value its
+/// values; a word after `--` what the engine offers there, never a flag.
+#[test]
+fn flags_are_offered_only_after_a_dash() {
+    let tags = saltbox(TAGS, None);
+    let missing = tempfile::tempdir().expect("temp dir");
+    let install_flags = [
+        "--color",
+        "--extra-vars",
+        "--help",
+        "--no-cache",
+        "--skip-tags",
+        "--verbose",
+    ];
+    let cases: &[(&Path, &[&str], &[&str])] = &[
+        (tags.path(), &["install", ""], &["plex", "radarr", "sonarr"]),
+        (tags.path(), &["install", "plex", ""], &["radarr", "sonarr"]),
+        (
+            tags.path(),
+            &["docker", ""],
+            &["ps", "restart", "start", "stop"],
+        ),
+        (tags.path(), &["--color", ""], &["always", "auto", "never"]),
+        (
+            tags.path(),
+            &["update", "--migrations", ""],
+            &["run", "skip"],
+        ),
+        (tags.path(), &["-"], &["--color", "-h"]),
+        (tags.path(), &["--"], &["--color", "--help"]),
+        (tags.path(), &["--c"], &["--color"]),
+        (
+            tags.path(),
+            &["install", "-"],
+            &["--color", "--no-cache", "-e", "-h", "-s", "-v"],
+        ),
+        (tags.path(), &["install", "--"], &install_flags),
+        (missing.path(), &["install", "--"], &install_flags),
+        (
+            tags.path(),
+            &["install", "--", ""],
+            &["plex", "radarr", "sonarr"],
+        ),
+        (tags.path(), &["install", "--", "-"], &[]),
+    ];
+    for shell in ["bash", "zsh", "fish"] {
+        for (root, words, want) in cases {
+            let got = texts(shell, &reply(shell, root, words, words.len()));
+            assert_eq!(got, *want, "{shell} {words:?}");
+            // zsh's stub passes no word for an empty one at the end.
+            if shell == "zsh" && words.last() == Some(&"") {
+                let typed = &words[..words.len() - 1];
+                let got = texts(shell, &reply(shell, root, typed, words.len()));
+                assert_eq!(got, *want, "{shell} {typed:?}");
+            }
+        }
+        // The commands alone, `help` among them, at the top and after
+        // `--`.
+        for words in [&[""][..], &["--", ""]] {
+            let top = texts(shell, &reply(shell, tags.path(), words, words.len()));
+            assert!(
+                top.iter().all(|value| !value.starts_with('-')),
+                "{shell} {words:?}: {top:?}"
+            );
+            for command in ["help", "install", "update", "version"] {
+                assert!(
+                    top.iter().any(|value| value == command),
+                    "{shell} {words:?}: {top:?}"
+                );
+            }
+        }
     }
 }
 
@@ -353,7 +420,7 @@ fn every_list_is_alphabetical() {
         .lines()
         .map(|line| line.split('\t').next().unwrap_or_default())
         .collect();
-    assert_eq!(top[..3], ["--color", "--help", "announcements"], "{top:?}");
+    assert_eq!(top[..3], ["announcements", "bench", "branch"], "{top:?}");
 }
 
 /// A bash request as the stub makes it on `COMP_TYPE` `comp_type`, with
@@ -436,13 +503,9 @@ fn bash_lists_show_descriptions() {
             "stop   (Stop Docker containe…)"
         ]
     );
-    // Tags have no help: the grid of names stays.
+    // Tags have no help: the grid of names stays, with no flags in it.
     let install = bash_reply(root.path(), &["install", ""], "63", Some("80"));
-    assert!(
-        install.iter().all(|entry| !entry.contains('(')),
-        "{install:?}"
-    );
-    assert!(install.contains(&"plex".to_owned()), "{install:?}");
+    assert_eq!(install, ["plex", "radarr", "sonarr"]);
     // Every line fits the width less one, and keeps its name first.
     let top = bash_reply(root.path(), &[""], "63", Some("60"));
     assert!(top.len() > 10, "{top:?}");

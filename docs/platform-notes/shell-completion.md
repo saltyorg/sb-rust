@@ -142,7 +142,12 @@ a cache of 251 Saltbox and 48 Sandbox tags.
    the entries are padded and cut with `…` within 59 columns. bash
    passes a current `$COLUMNS` to the stub.
 5. **Mixed lists:** `sb install <Tab><Tab>` (tags without help, flags
-   with it) shows the grid of names.
+   with it) shows the grid of names. *Since 2026-12-04* (flags only
+   after a `-`, completion spec, difference 6; the same method) the
+   grid holds the tags alone, `sb <Tab><Tab>` lists the commands alone,
+   `help` among them, and with two cached tags sharing a prefix, `sb
+   install <Tab>` inserts that prefix in bash, zsh and fish, which an
+   empty word's flags had prevented.
 6. **zsh with a failing completer** (a script printing `Error: something
    broke` and exiting 1 at the path a name's file calls): `invented-sb
    install <Tab>` leaves the line as it is; with clap's stub alone it

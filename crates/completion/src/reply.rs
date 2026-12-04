@@ -8,8 +8,11 @@
 //! candidate when no shown one matches the typed prefix
 //! (`engine/complete.rs:217-218`, clap issue #3951: "keep a completion
 //! hidden unless there are no visible choices"), so `sb self<Tab>` offered
-//! `self-update`; `clap_complete` has no option or hook to drop them, and
-//! `EnvCompleter` is the extension point `CompleteEnv::shells` takes
+//! `self-update`; and it adds every flag on an empty word
+//! (`engine/complete.rs`, `complete_option`, `arg.is_empty()`), where
+//! sb-go offers them only after a `-`. `clap_complete` has no option or
+//! hook for either (clap issue #5058 left that customisation for later),
+//! and `EnvCompleter` is the extension point `CompleteEnv::shells` takes
 //! (<https://docs.rs/clap_complete/4.6.11/clap_complete/env/trait.EnvCompleter.html>).
 
 use std::ffi::OsString;
@@ -96,10 +99,13 @@ fn request(shell: Shell, mut args: Vec<OsString>, index: Option<String>) -> (Vec
 /// `candidates` without those for a hidden command or argument of the
 /// command being completed. A hidden candidate of another kind stays, as
 /// the engine keeps it: a shown command's hidden alias (`accounts.yml` for
-/// `edit accounts`), a dot file. Then, on an empty word, none at all when
-/// only flags are left (spec, difference 6, the maintainer's rule): every
-/// shell would insert their common `--`, and sb-go offers flags only
-/// after a `-`. The rest in alphabetical order.
+/// `edit accounts`), a dot file. On an empty word, without the flags
+/// (spec, difference 6, the maintainer, 2026-12-04): sb-go's cobra
+/// completion offers them only after a `-`, and where only flags fit,
+/// every shell would insert their common `--`. Why not the engine: its
+/// `complete_option` adds every flag on an empty word, with no option on
+/// `CompleteEnv`, `Shells` or the engine to stop it (the module's "Why
+/// not"). The rest in alphabetical order.
 fn shown(
     cmd: &clap::Command,
     args: &[OsString],
@@ -107,17 +113,12 @@ fn shown(
     candidates: Vec<CompletionCandidate>,
 ) -> Vec<CompletionCandidate> {
     let completed = completed_command(cmd, args, index);
+    let empty_word = args.get(index).is_none_or(|word| word.is_empty());
     let mut shown: Vec<_> = candidates
         .into_iter()
         .filter(|candidate| !(candidate.is_hide_set() && for_hidden(completed, candidate)))
+        .filter(|candidate| !(empty_word && is_flag(candidate)))
         .collect();
-    let empty_word = args.get(index).is_none_or(|word| word.is_empty());
-    let flag = |candidate: &CompletionCandidate| {
-        candidate.get_value().as_encoded_bytes().starts_with(b"-")
-    };
-    if empty_word && shown.iter().all(flag) {
-        return Vec::new();
-    }
     // Alphabetical, by the text (spec, "Every list is in alphabetical
     // order"): the engine orders by heading and declaration, and clap's
     // stubs keep the reply's order (bash's `-o nosort`, zsh's `_describe
@@ -156,17 +157,33 @@ fn for_hidden(command: &clap::Command, candidate: &CompletionCandidate) -> bool 
     let Some(id) = candidate.get_id() else {
         return false;
     };
-    if let Some(name) = id.strip_prefix("command::") {
+    if let Some(name) = id.strip_prefix(COMMAND_ID) {
         command
             .get_subcommands()
             .any(|sub| sub.get_name() == name && sub.is_hide_set())
-    } else if let Some(arg) = id.strip_prefix("arg::") {
+    } else if let Some(arg) = id.strip_prefix(ARG_ID) {
         command
             .get_arguments()
             .any(|a| a.get_id() == arg && a.is_hide_set())
     } else {
         false
     }
+}
+
+/// The start of the id the engine gives a subcommand's candidate,
+/// `command::<name>` (`engine/complete.rs`, `populate_command_candidate`).
+const COMMAND_ID: &str = "command::";
+
+/// The start of the id the engine gives every flag and option candidate,
+/// long or short, `arg::<id>`, and nothing else
+/// (`engine/complete.rs`, `populate_arg_candidate`; a value, a tag or a
+/// file name has no id). The `=4.6.11` pin and the tests hold the format.
+const ARG_ID: &str = "arg::";
+
+/// Whether `candidate` is a flag, by its id ([`ARG_ID`]): a file named
+/// `-x` is no flag.
+fn is_flag(candidate: &CompletionCandidate) -> bool {
+    candidate.get_id().is_some_and(|id| id.starts_with(ARG_ID))
 }
 
 /// `candidates` as clap's adapter for `shell` writes them
@@ -301,18 +318,22 @@ mod tests {
         assert_eq!(values(&["u"]), ["update"]);
     }
 
-    /// On an empty word, a list of flags only is no list (spec,
-    /// difference 6): the shells would insert `--`. A typed `-`, and a
-    /// list with anything else, keep the flags.
+    /// On an empty word no flag is offered, as sb-go's cobra completion
+    /// (spec, difference 6): the commands, values and positionals alone,
+    /// and nothing where only flags fit, so no shell inserts `--`. A
+    /// typed `-` gets the flags, a flag's value position its values, and
+    /// a word after `--` what the engine offers there.
     #[test]
-    fn an_empty_word_with_only_flags_gets_nothing() {
+    fn an_empty_word_gets_no_flags() {
+        assert_eq!(values(&[""]), ["accounts", "help", "mode", "update"]);
         assert_eq!(values(&["update", ""]), Vec::<String>::new());
         assert_eq!(values(&["self-update", ""]), Vec::<String>::new());
-        assert_eq!(values(&["update", "--"]), ["--help", "--keep"]);
         assert_eq!(values(&["mode", "--mode", ""]), ["a:b", "c"]);
-        let top = values(&[""]);
-        assert!(top.contains(&"update".to_owned()), "{top:?}");
-        assert!(top.contains(&"--help".to_owned()), "{top:?}");
+        assert_eq!(values(&["--", ""]), ["accounts", "help", "mode", "update"]);
+        // `-h` and `--help` are one item: the engine keeps the first.
+        assert_eq!(values(&["-"]), ["-h"]);
+        assert_eq!(values(&["--"]), ["--help"]);
+        assert_eq!(values(&["update", "--"]), ["--help", "--keep"]);
     }
 
     /// Alphabetical, by the candidate's text (spec, "Every list is in
@@ -320,10 +341,8 @@ mod tests {
     /// declaration.
     #[test]
     fn every_list_is_alphabetical() {
-        assert_eq!(
-            values(&[""]),
-            ["--help", "accounts", "help", "mode", "update"]
-        );
+        assert_eq!(values(&[""]), ["accounts", "help", "mode", "update"]);
+        assert_eq!(values(&["update", "-"]), ["--keep", "-h"]);
         assert_eq!(values(&["mode", "--mode", ""]), ["a:b", "c"]);
     }
 
@@ -388,13 +407,28 @@ mod tests {
             vec![CompletionCandidate::new(".file").hide(true)],
         );
         assert_eq!(kept.len(), 1);
+        // A value starting with `-`, such as a file named `-x`, is no
+        // flag: an empty word keeps it, and drops the flag beside it.
+        let words: Vec<OsString> = vec!["t".into(), String::new().into()];
+        let kept = shown(
+            &cmd,
+            &words,
+            1,
+            vec![
+                CompletionCandidate::new("-x"),
+                CompletionCandidate::new("--help").id(Some("arg::help".to_owned())),
+            ],
+        );
+        let kept: Vec<_> = kept.iter().map(CompletionCandidate::get_value).collect();
+        assert_eq!(kept, ["-x"]);
     }
 
     /// The reply is clap's adapter's, entry for entry and byte for byte,
-    /// where nothing hidden is offered (the order aside): the same request
-    /// through clap's `write_complete` and sb's. The tree has no binary
-    /// name, so the default index (0, no `_CLAP_COMPLETE_INDEX` in a
-    /// test's environment) is the first word.
+    /// where nothing hidden is offered (the order aside, and an empty
+    /// word's flags, which sb drops): the same request through clap's
+    /// `write_complete` and sb's. The tree has no binary name, so the
+    /// default index (0, no `_CLAP_COMPLETE_INDEX` in a test's
+    /// environment) is the first word.
     #[test]
     fn the_reply_is_claps_format() {
         let requests: &[&[&str]] = &[
@@ -421,10 +455,18 @@ mod tests {
                     .write_complete(&mut cmd, args, None, &mut ours)
                     .expect("sb's");
                 // The same entries, each written as clap writes it; sb's
-                // in alphabetical order.
+                // in alphabetical order, and on an empty word without
+                // clap's flags.
+                let current = if shell == Shell::Fish {
+                    words.last()
+                } else {
+                    words.first()
+                };
+                let empty = current.is_some_and(|word| word.is_empty());
                 let entries = |reply: &[u8]| {
                     let mut entries: Vec<String> = String::from_utf8_lossy(reply)
                         .split('\n')
+                        .filter(|entry| !(empty && entry.starts_with('-')))
                         .map(ToOwned::to_owned)
                         .collect();
                     entries.sort_unstable();

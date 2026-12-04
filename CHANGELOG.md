@@ -221,16 +221,16 @@ you could trip over.
 - **Releases come from saltyorg/sb-rust.**
 - **Shell completion asks sb at each Tab** (clap_complete's stubs), as
   the calling user and without sudo, so it is quicker, and flag values
-  such as `--color`'s complete. Hidden commands and flags are never
-  offered, as in sb-go, whatever you have typed, and Tab adds nothing
-  where only flags would fit (`sb update <Tab>`; bash may list file
-  names there): flags complete after a `-`. Lists are alphabetical in
-  every shell, as sb-go's. A missing or broken sb prints nothing at
-  Tab. bash lists show each command's and flag's description, as
-  sb-go's, cut to the terminal's width (names only in narrow
-  terminals, in lists where some have none, such as install's tags,
-  and under ble.sh); `SB_COMPLETION_DESCRIPTIONS` no longer turns them
-  off.
+  such as `--color`'s complete. As in sb-go, hidden commands and flags
+  are never offered, whatever you have typed, and flags are offered once
+  you type a `-`: `sb <Tab>` lists the commands and `sb install <Tab>`
+  the tags, and Tab adds nothing where only flags would fit (`sb update
+  <Tab>`; bash may list file names there). Lists are alphabetical in
+  every shell, as sb-go's. A missing or broken sb prints nothing at Tab.
+  bash lists show each command's and flag's description, as sb-go's, cut
+  to the terminal's width (names only in narrow terminals, in lists
+  where some have none, such as install's tags, and under ble.sh);
+  `SB_COMPLETION_DESCRIPTIONS` no longer turns them off.
 - **Shell completion follows the name sb runs as.** sb installed beside
   sb-go as `sb2`, or as a symlink `sb3`, writes, prints and registers
   completion for that name only (`sb3 completion install`, `sb3 update`,

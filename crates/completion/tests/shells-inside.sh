@@ -206,6 +206,7 @@ note "completion install as invented-sb: $(wc -l </out/install-invented.txt) lin
 cases=()
 add() { cases+=("$1" "$2"); }
 add "sb vers" "sb version"
+add "sb --c" "sb --color"
 add "sb install --no-c" "sb install --no-cache"
 add "sb install plex --no-c" "sb install plex --no-cache"
 add "sb install so" "sb install sonarr"
@@ -419,10 +420,20 @@ listing narrow-60 60 '' no 'sb update --' Tab Tab
 check narrow-60 has '--skip-self-update  (Skip CLI self-update check)'
 check narrow-60-cut has '…)'
 check narrow-60-fits fits 60
-# install's tags have no help: a grid of names, flags with them.
+# install's tags have no help: a grid of names, and no flags on an empty
+# word (spec, difference 6).
 listing install 80 '' no 'sb install ' Tab Tab
 check install has 'plex'
 check install-plain bash -c '! grep -qF "  (" "/out/screen-bash-install.txt"'
+check install-no-flags bash -c '! grep -qF -- "--no-cache" "/out/screen-bash-install.txt"'
+# The commands alone on an empty word, help among them; the flags after
+# a `-`.
+listing root 120 '' no 'sb ' Tab Tab
+check root grep -qE 'version +\(' "/out/screen-bash-root.txt"
+check root-help grep -qE '(^| )help +\(' "/out/screen-bash-root.txt"
+check root-no-flags bash -c '! grep -qF -- "--color" "/out/screen-bash-root.txt"'
+listing dash 80 '' no 'sb -' Tab Tab
+check dash has '--color'
 # ble.sh calls completion with COMP_TYPE 9: names, never a description in
 # the line (cobra's rule put them there).
 # Pinned: the commit the bash-descriptions research measured, so a ble.sh
@@ -449,19 +460,25 @@ if [ "$had_inputrc" = yes ]; then cp "$home/.inputrc.base" "$home/.inputrc"; els
 chown sbuser:sbuser "$home/.bashrc"
 
 # sb install <Tab> with no, a corrupt and an empty tag cache: only flags
-# would fit, so nothing is inserted (spec, difference 6).
+# would fit, so nothing is inserted (spec, difference 6). With two
+# invented tags sharing a prefix, the shell inserts that prefix: no flag
+# is in the list to stop it.
 cp /srv/git/saltbox/cache.json /out/cache.json
-for kind in missing corrupt empty; do
+for kind in missing corrupt empty shared; do
+  want="sb install"
   case $kind in
     missing) rm -f /srv/git/saltbox/cache.json ;;
     corrupt) printf '{"/srv/git/saltbox": {"tags": ["plex",' >/srv/git/saltbox/cache.json ;;
     empty) : >/srv/git/saltbox/cache.json ;;
+    shared)
+      printf '{"/srv/git/saltbox": {"commit": "a", "tags": ["tagone", "tagtwo"]}}' >/srv/git/saltbox/cache.json
+      want="sb install tag" ;;
   esac
   for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
     # The first case leaves ~/captured, so bash's file fallback has two
     # names and inserts none.
     drive "$shell" "$(basename "$shell")-cache-$kind" "sb vers" "sb version" \
-      "sb install " "sb install"
+      "sb install " "$want"
   done
 done
 install -m 0644 /out/cache.json /srv/git/saltbox/cache.json
