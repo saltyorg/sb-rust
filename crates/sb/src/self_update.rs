@@ -31,7 +31,6 @@ pub(crate) fn self_update(
         yes,
         force,
         switch_to,
-        message: None,
         shutdown,
     };
     // One tree for the check, the question and the install (term-ui

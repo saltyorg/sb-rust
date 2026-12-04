@@ -57,8 +57,6 @@ pub struct SelfUpdate<'a> {
     /// `None`); another than the build's installs that channel's newest
     /// release whatever its version.
     pub switch_to: Option<Channel>,
-    /// Shown as a warning after a successful update (`sb update`'s).
-    pub message: Option<&'a str>,
     /// The run's shutdown, which a Ctrl-C at the question interrupts: the
     /// one the `runner` closure's runners are started with
     /// ([`self_update`]), since `Runner` doesn't hand its own out.
@@ -344,9 +342,6 @@ async fn install(
                 })
                 .await?;
                 step.info(format!("Successfully updated sb CLI to version: {version}"));
-                if let Some(message) = update.message {
-                    step.warn(message);
-                }
                 Ok(())
             },
         )
@@ -489,7 +484,6 @@ mod tests {
                 yes: true,
                 force: false,
                 switch_to,
-                message: None,
                 shutdown: &shutdown,
             };
             (asked(&update), followed(&update))

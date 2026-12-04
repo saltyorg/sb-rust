@@ -54,16 +54,10 @@ fn fake_serving(tag: &str, body: &[u8]) -> Fake {
     fake
 }
 
-/// The flow for `build` on `target`, `--yes` given, `force` and `message`
-/// as asked; its outcome and what the screen showed.
-async fn run(
-    fake: &Fake,
-    build: &BuildInfo,
-    target: &Path,
-    force: bool,
-    message: Option<&str>,
-) -> (Outcome, String) {
-    let (outcome, screen) = try_run(fake, build, target, force, message).await;
+/// The flow for `build` on `target`, `--yes` given, `force` as asked;
+/// its outcome and what the screen showed.
+async fn run(fake: &Fake, build: &BuildInfo, target: &Path, force: bool) -> (Outcome, String) {
+    let (outcome, screen) = try_run(fake, build, target, force).await;
     (outcome.expect("ran"), screen)
 }
 
@@ -73,9 +67,8 @@ async fn try_run(
     build: &BuildInfo,
     target: &Path,
     force: bool,
-    message: Option<&str>,
 ) -> (anyhow::Result<Outcome>, String) {
-    try_run_on(fake, build, target, force, None, message).await
+    try_run_on(fake, build, target, force, None).await
 }
 
 /// [`try_run`], `--channel` as `switch_to`.
@@ -85,7 +78,6 @@ async fn try_run_on(
     target: &Path,
     force: bool,
     switch_to: Option<Channel>,
-    message: Option<&str>,
 ) -> (anyhow::Result<Outcome>, String) {
     let _spawns = SPAWNS.lock().await;
     let releases = fake.releases("sb/test").expect("client");
@@ -98,7 +90,6 @@ async fn try_run_on(
         yes: true,
         force,
         switch_to,
-        message,
         shutdown: &shutdown,
     };
     let mut runner = Runner::start(
@@ -138,24 +129,19 @@ fn on(channel: Channel, version: &str) -> BuildInfo {
 async fn a_released_build_updates() {
     let fake = fake("v2.0.0");
     let (_dir, target) = target();
-    let (outcome, screen) = run(
-        &fake,
-        &released("1.0.0"),
-        &target,
-        false,
-        Some("Read the news"),
-    )
-    .await;
+    let (outcome, screen) = run(&fake, &released("1.0.0"), &target, false).await;
     assert_eq!(outcome, Outcome::Updated(Version::new(2, 0, 0)));
     assert_eq!(std::fs::read(&target).expect("target"), stand_in("2.0.0"));
     for line in [
         "New sb CLI version available: 2.0.0 (current: 1.0.0)",
         "Checked the new binary",
         "Successfully updated sb CLI to version: 2.0.0",
-        "Read the news",
     ] {
         assert!(screen.contains(line), "{line}: {screen}");
     }
+    // No warning under the step: what a caller does next is its own to
+    // say, after its tree (`sb update`'s "Re-run", ops decision 51).
+    assert!(!screen.contains('!'), "{screen}");
     assert!(!screen.contains("Forcing"), "{screen}");
 }
 
@@ -163,7 +149,7 @@ async fn a_released_build_updates() {
 async fn a_released_build_at_the_newest_is_left() {
     let fake = fake("v1.0.0");
     let (_dir, target) = target();
-    let (outcome, screen) = run(&fake, &released("1.0.0"), &target, false, None).await;
+    let (outcome, screen) = run(&fake, &released("1.0.0"), &target, false).await;
     assert_eq!(outcome, Outcome::Latest);
     assert!(
         screen.contains("Current binary is the latest version: 1.0.0"),
@@ -179,7 +165,7 @@ async fn a_disabled_build_only_updates_when_forced() {
     let fake = fake("v2.0.0");
     let (_dir, target) = target();
     let disabled = BuildInfo::from_env("0.1.0", Some("1.0.0"), None, Channel::None);
-    let (outcome, screen) = run(&fake, &disabled, &target, false, None).await;
+    let (outcome, screen) = run(&fake, &disabled, &target, false).await;
     assert_eq!(outcome, Outcome::Disabled);
     // Both `›` notices under the check's step (term-ui decision 14).
     assert!(
@@ -192,7 +178,7 @@ async fn a_disabled_build_only_updates_when_forced() {
     );
     assert_eq!(fake.seen(), Vec::new());
     assert_eq!(std::fs::read(&target).expect("target"), b"old");
-    let (outcome, screen) = run(&fake, &disabled, &target, true, None).await;
+    let (outcome, screen) = run(&fake, &disabled, &target, true).await;
     assert_eq!(outcome, Outcome::Updated(Version::new(2, 0, 0)));
     assert!(
         screen.contains("Forcing self-update despite build configuration"),
@@ -206,7 +192,7 @@ async fn a_disabled_build_only_updates_when_forced() {
 async fn an_unreadable_version_fails_the_check() {
     let fake = fake("v2.0.0");
     let (_dir, target) = target();
-    let (outcome, screen) = try_run(&fake, &released("nightly"), &target, false, None).await;
+    let (outcome, screen) = try_run(&fake, &released("nightly"), &target, false).await;
     let err = outcome.expect_err("fails");
     // The step failed, showing why; the run ends with its exit code.
     assert_eq!(
@@ -242,7 +228,7 @@ fn staged(target: &Path) -> Vec<String> {
 async fn a_binary_reporting_another_version_is_refused() {
     let fake = fake_serving("v2.0.0", &stand_in("1.9.0"));
     let (_dir, target) = target();
-    let (outcome, screen) = try_run(&fake, &released("1.0.0"), &target, false, None).await;
+    let (outcome, screen) = try_run(&fake, &released("1.0.0"), &target, false).await;
     assert!(outcome.is_err(), "{screen}");
     for line in [
         "binary update failed validation",
@@ -260,7 +246,7 @@ async fn a_binary_reporting_another_version_is_refused() {
 async fn an_asset_that_is_not_an_elf_is_refused() {
     let fake = fake_serving("v2.0.0", b"#!/bin/sh\necho '{\"version\":\"2.0.0\"}'\n");
     let (_dir, target) = target();
-    let (outcome, screen) = try_run(&fake, &released("1.0.0"), &target, false, None).await;
+    let (outcome, screen) = try_run(&fake, &released("1.0.0"), &target, false).await;
     assert!(outcome.is_err(), "{screen}");
     for line in [
         "binary update failed validation",
@@ -311,9 +297,9 @@ const BETA: &[Channel] = &[Channel::Beta];
 async fn each_channel_follows_its_releases() {
     let fake = fake_list(&[("1.1.0-rc.1", true, BETA), ("1.0.0", false, BOTH)]);
     let (_dir, target) = target();
-    let (outcome, screen) = run(&fake, &on(Channel::Release, "1.0.0"), &target, false, None).await;
+    let (outcome, screen) = run(&fake, &on(Channel::Release, "1.0.0"), &target, false).await;
     assert_eq!(outcome, Outcome::Latest, "{screen}");
-    let (outcome, screen) = run(&fake, &on(Channel::Beta, "1.0.0"), &target, false, None).await;
+    let (outcome, screen) = run(&fake, &on(Channel::Beta, "1.0.0"), &target, false).await;
     assert_eq!(
         outcome,
         Outcome::Updated(Version::parse("1.1.0-rc.1").expect("v")),
@@ -331,14 +317,7 @@ async fn each_channel_follows_its_releases() {
 async fn a_stable_release_after_an_rc_keeps_a_beta_host_beta() {
     let fake = fake_list(&[("1.0.0", false, BOTH), ("1.0.0-rc.2", true, BETA)]);
     let (_dir, target) = target();
-    let (outcome, screen) = run(
-        &fake,
-        &on(Channel::Beta, "1.0.0-rc.2"),
-        &target,
-        false,
-        None,
-    )
-    .await;
+    let (outcome, screen) = run(&fake, &on(Channel::Beta, "1.0.0-rc.2"), &target, false).await;
     assert_eq!(outcome, Outcome::Updated(Version::new(1, 0, 0)), "{screen}");
     assert_eq!(
         std::fs::read(&target).expect("target"),
@@ -359,7 +338,6 @@ async fn channel_switches_both_ways() {
         &target,
         false,
         Some(Channel::Beta),
-        None,
     )
     .await;
     assert_eq!(
@@ -381,7 +359,6 @@ async fn channel_switches_both_ways() {
         &target,
         false,
         Some(Channel::Release),
-        None,
     )
     .await;
     assert_eq!(
@@ -405,7 +382,6 @@ async fn channel_switches_both_ways() {
         &target,
         false,
         Some(Channel::Release),
-        None,
     )
     .await;
     assert_eq!(outcome.expect("ran"), Outcome::Latest);
@@ -430,7 +406,7 @@ async fn an_asset_of_another_channel_is_refused() {
     );
     fake.script(&path, Answer::new(200, body));
     let (_dir, target) = target();
-    let (outcome, screen) = try_run(&fake, &on(Channel::Beta, "1.0.0"), &target, false, None).await;
+    let (outcome, screen) = try_run(&fake, &on(Channel::Beta, "1.0.0"), &target, false).await;
     assert!(outcome.is_err(), "{screen}");
     assert!(
         screen.contains("the new binary reports channel release, not beta"),
@@ -446,15 +422,14 @@ async fn the_none_channel_is_off() {
     let fake = fake_list(&[("1.1.0-rc.1", true, BETA), ("1.0.0", false, BOTH)]);
     let (_dir, target) = target();
     let none = on(Channel::None, "0.9.0");
-    let (outcome, screen) =
-        try_run_on(&fake, &none, &target, false, Some(Channel::Beta), None).await;
+    let (outcome, screen) = try_run_on(&fake, &none, &target, false, Some(Channel::Beta)).await;
     assert_eq!(outcome.expect("ran"), Outcome::Disabled, "{screen}");
     assert!(
         screen.contains("Self-update is disabled in this build"),
         "{screen}"
     );
     assert_eq!(fake.seen(), Vec::new());
-    let (outcome, _) = try_run_on(&fake, &none, &target, true, Some(Channel::Beta), None).await;
+    let (outcome, _) = try_run_on(&fake, &none, &target, true, Some(Channel::Beta)).await;
     assert_eq!(
         outcome.expect("ran"),
         Outcome::Updated(Version::parse("1.1.0-rc.1").expect("v"))

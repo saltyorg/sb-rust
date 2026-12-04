@@ -35,7 +35,8 @@ use crate::{Checkout, configs};
 /// `"master"`).
 pub const DEFAULT_BRANCH: &str = "master";
 
-/// Self-update's warning after it replaced sb (sb-go's).
+/// The warning that closes the run after self-update replaced sb
+/// (sb-go's words; [`rerun_line`]).
 pub const RERUN: &str = "Re-run the update command to update Saltbox";
 
 /// The question before the migrations run, all or none (sb-go's).
@@ -210,7 +211,8 @@ struct Opened {
 ///    checkouts that could be read;
 /// 2. host's disk check of `disk_paths`;
 /// 3. self-update's steps: replaced, the run ends here with a requested
-///    exit 0 and release's [`RERUN`] warning;
+///    exit 0, the tree printed, then [`RERUN`]'s warning on `lines`
+///    (decision 51);
 /// 4. the branch questions, Saltbox's then Sandbox's ([`branch::resolve`]:
 ///    `ask`, on the alternate screen in sb, the tree paused over it),
 ///    each answer a notice under its checkout's step, each followed by
@@ -282,7 +284,11 @@ pub async fn run(
             // The new sb isn't run in this process (sb-go 1123432): the
             // run ends successfully here, as sb-go's `Shutdown(ctx, 0)`.
             let _ = shutdown.request(0);
-            return Ok(());
+            // The tree printed first, then the warning as the run's last
+            // line, where it isn't lost among the steps (decision 51).
+            drop(tree);
+            tracing::warn!(text = RERUN, "warning");
+            return write_line(lines, &rerun_line(theme::current()));
         }
     }
     // A question on the alternate screen, the tree (when self-update
@@ -342,6 +348,18 @@ pub async fn run(
             .map_err(|err| exit::output_error(err).into())
     };
     result.and(written)
+}
+
+/// [`RERUN`] as the run's closing line (decision 51), with the look of a
+/// warning notice in the tree: the `!` mark painted in `theme`'s Warn as
+/// the tree paints it (term-ui's `paint`), then the text. Written on
+/// `lines`, anstream's stderr in sb, which strips the colour when stderr
+/// isn't a terminal or colour is off
+/// (<https://docs.rs/anstream/1.0.0/anstream/struct.AutoStream.html>), so
+/// it is painted here as for a terminal.
+fn rerun_line(theme: &theme::Theme) -> String {
+    let mark = sb_term_ui::style::paint(theme, theme::Role::Warn, true, "!");
+    format!("{mark} {RERUN}")
 }
 
 /// The up-front check before any step ([`missing_answers`]), for the
@@ -1326,6 +1344,25 @@ async fn secure_step(runner: &mut Runner, root: &Path) -> Result<(), Exit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The closing line after a replacement (decision 51): the tree's
+    /// warning mark, `!` in Warn's colour, on a colour theme, then the text
+    /// plain; no escape code at all on the plain theme (piped, `NO_COLOR`,
+    /// where anstream's stderr strips them anyway).
+    #[test]
+    fn the_rerun_line_is_a_warning_on_its_own_line() {
+        use sb_cli_core::theme::{Palette, Profile, Theme};
+        let theme = Theme::resolve(&Palette::default(), Profile::TrueColor);
+        // The default palette's Warn, 0xF5B55B, as a true-colour foreground.
+        assert_eq!(
+            rerun_line(&theme),
+            "\u{1b}[38;2;245;181;91m!\u{1b}[0m Re-run the update command to update Saltbox"
+        );
+        assert_eq!(
+            rerun_line(&Theme::plain()),
+            "! Re-run the update command to update Saltbox"
+        );
+    }
 
     /// git in `dir` on no configuration but its own (as the `testing`
     /// module's git), its stdout trimmed.

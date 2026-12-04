@@ -67,6 +67,9 @@ struct World {
     /// are there (a step's line), 30 s at most; only with
     /// [`World::ctrl_c_once`] set.
     ctrl_c_shown: std::cell::RefCell<Option<String>>,
+    /// The run's `lines` are written on its screen too, after what the
+    /// runner drew there, as sb writes both on stderr ([`Lines`]).
+    lines_on_screen: std::cell::Cell<bool>,
 }
 
 impl World {
@@ -89,6 +92,7 @@ impl World {
             ctrl_c_once: std::cell::RefCell::new(Vec::new()),
             events: std::cell::RefCell::new(None),
             ctrl_c_shown: std::cell::RefCell::new(None),
+            lines_on_screen: std::cell::Cell::new(false),
         }
     }
 
@@ -294,7 +298,10 @@ impl World {
                 flag: "--migrations",
             })
         };
-        let mut lines = Vec::new();
+        let mut lines = Lines {
+            kept: Vec::new(),
+            screen: self.lines_on_screen.get().then(|| term.clone()),
+        };
         let result = update::run(
             &update, terminal, ask, confirm, runner, &shutdown, &mut lines,
         )
@@ -315,8 +322,33 @@ impl World {
             requested: shutdown.requested(),
             asked,
             confirmed,
-            lines: String::from_utf8_lossy(&lines).into_owned(),
+            lines: String::from_utf8_lossy(&lines.kept).into_owned(),
         }
+    }
+}
+
+/// A run's `lines`: every byte kept, and, with `screen`, written on the
+/// run's screen as well, where they land wherever the runner has left
+/// the cursor, as on sb's stderr. `InMemoryTerm` has no `io::Write`, only
+/// `TermLike` (<https://docs.rs/indicatif/0.18.6/indicatif/struct.InMemoryTerm.html>),
+/// and its vt100 needs `\r\n` to start a line.
+struct Lines {
+    kept: Vec<u8>,
+    screen: Option<indicatif::InMemoryTerm>,
+}
+
+impl std::io::Write for Lines {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use indicatif::TermLike as _;
+        self.kept.extend_from_slice(buf);
+        if let Some(screen) = &self.screen {
+            screen.write_str(&String::from_utf8_lossy(buf).replace('\n', "\r\n"))?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -1099,12 +1131,15 @@ async fn a_failing_apt_get_does_not_stop_the_update() {
 }
 
 /// Self-update inside update: a replaced sb ends the run with exit 0 (a
-/// requested 0) and release's "Re-run" warning, before either
-/// checkout; a build with self-update off warns and goes on.
+/// requested 0) before either checkout, and the "Re-run" warning is the
+/// run's closing line, once, after the tree's last line and not inside
+/// the tree (ops decision 51); a build with self-update off warns and
+/// goes on.
 #[tokio::test]
 async fn self_update_replaced_ends_the_run_with_exit_0() {
     let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
+    world.lines_on_screen.set(true);
     let body = stand_in("99.0.0");
     let asset = sb_release::asset_name(Channel::Release).expect("an architecture with an asset");
     let path = format!("/saltyorg/sb-rust/releases/download/v99.0.0/{asset}");
@@ -1129,7 +1164,6 @@ async fn self_update_replaced_ends_the_run_with_exit_0() {
         yes: true,
         force: false,
         switch_to: None,
-        message: Some(update::RERUN),
         shutdown: &shutdown,
     };
     let flags = args(&["--reset-branch", "--migrations", "skip"]);
@@ -1144,9 +1178,32 @@ async fn self_update_replaced_ends_the_run_with_exit_0() {
         .await;
     assert_eq!(ran.error, None, "{}", ran.screen);
     assert_eq!(ran.requested, Some(0));
+    // The warning is the only line after the tree, plain (no colour
+    // here: the theme is cli-core's plain one; on a terminal, anstream's
+    // stderr keeps Warn's colour, update's unit test).
+    assert_eq!(
+        ran.lines, "! Re-run the update command to update Saltbox\n",
+        "{}",
+        ran.screen
+    );
+    // On the screen: once, as the last line, right under the tree's last
+    // line (the install's last sub-step).
+    let shown: Vec<&str> = ran.screen.lines().map(str::trim_end).collect();
+    let shown: Vec<&str> = shown.into_iter().filter(|line| !line.is_empty()).collect();
+    assert_eq!(ran.screen.matches("Re-run").count(), 1, "{}", ran.screen);
+    let [.., tree_end, last] = shown.as_slice() else {
+        panic!("{}", ran.screen)
+    };
+    assert!(
+        tree_end.starts_with("    ╰── ✓ Installed")
+            && *last == "! Re-run the update command to update Saltbox",
+        "{}",
+        ran.screen
+    );
+    // The step keeps its own notice.
     assert!(
         ran.screen
-            .contains("Re-run the update command to update Saltbox"),
+            .contains("Successfully updated sb CLI to version: 99.0.0"),
         "{}",
         ran.screen
     );

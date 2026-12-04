@@ -15,7 +15,7 @@ use sb_cli_core::exit;
 use sb_cli_core::log::RunLog;
 use sb_host::disk::Disk;
 use sb_ops::completions::Refresh;
-use sb_ops::update::{RERUN, Update, UpdateArgs};
+use sb_ops::update::{Update, UpdateArgs};
 use sb_release::SelfUpdate;
 use sb_term_ui::{Options, Runner};
 
@@ -70,7 +70,6 @@ pub fn update(
             force: false,
             // `sb update` follows the baked channel; it never switches.
             switch_to: None,
-            message: Some(RERUN),
             shutdown,
         });
         let update = Update {
