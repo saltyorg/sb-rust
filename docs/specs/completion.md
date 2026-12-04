@@ -69,11 +69,11 @@ completion files in place.
   in zsh and fish from the `about` texts.
 - **Every list is in alphabetical order** (the maintainer, 2026-11-20),
   as sb-go's lists are: commands, subcommands, flags, values and tags,
-  in every shell, by the candidate's text (`--color` before `help`
-  before `install`). clap's engine orders them by help heading and
-  declaration, and clap's stubs keep that order (bash's `-o nosort`,
-  zsh's `_describe -V`, fish's `--keep-order`), so sb's reply sorts
-  them (decision 11).
+  in every shell, by the candidate's text (`--color` before `--help`,
+  `help` before `install`). clap's engine orders them by help heading
+  and declaration, and clap's stubs keep that order (bash's `-o
+  nosort`, zsh's `_describe -V`, fish's `--keep-order`), so sb's reply
+  sorts them (decision 11).
 - **Hidden commands and flags are never offered,** whatever the typed
   prefix: `sb self<Tab>`, `sb update --skip-g<Tab>` and `sb update
   --verb<Tab>` (the hidden `--verbose`) offer none of them, as sb-go's
@@ -122,8 +122,8 @@ completion files in place.
   insert-completions), so a description can't reach the line, whatever
   the editor (ble.sh calls completion with 9 and inserts COMPREPLY).
   Only when there is more than one candidate and every one has a help
-  text, so `sb install <Tab><Tab>` (tags without help, and flags) stays
-  a grid of names; and only when at least 20 columns of description
+  text, so `sb install <Tab><Tab>` (tags, which have no help) stays a
+  grid of names; and only when at least 20 columns of description
   fit, else plain names. The stub passes `$COLUMNS` (bash keeps it
   current with `checkwinsize`, on by default, and on SIGWINCH) as
   `_SB_COMPLETE_COLUMNS`; without it, plain names. No switch turns
@@ -335,21 +335,26 @@ tests with a temporary root.
    typed, so the completer unquotes each (shlex) before reading it; bash
    splits `--flag=value` at the `=`, so a word after a lone `=` gets no
    tags and the earlier words are joined again at each `=`.
-6. On an empty word after `install` or a tag, the flags are offered as
-   well as the tags (clap_complete's engine offers flags on an empty
-   word; sb-go's only after a `-`). Found in module build M57.
-   *But where only flags would be offered on an empty word, nothing is
-   offered, as sb-go* (the maintainer, 2026-11-20): `sb update <Tab>`,
-   `sb version <Tab>`, `sb branch <Tab>`, `sb docker restart <Tab>`, and
-   `sb install <Tab>` with no, a corrupt or an empty tag cache. clap's
-   list there is all flags, so every shell inserted their common prefix,
-   `--`, for the user. The flags complete once a `-` is typed. Where
-   other candidates exist (subcommands, tags, values), the list is as
-   before, flags, `help`, `--color` and `--help` included. sb's reply
-   does it (decision 11). With no reply, bash falls back to file names
-   (clap's stub registers `-o bashdefault`), as it does for sb-go's
-   commands with no completion: a directory with one visible entry gets
-   that name inserted, not `--`.
+6. Flags are offered only once the current word starts with `-`, as
+   sb-go's cobra completion offers them (the maintainer, 2026-12-04);
+   clap_complete's engine offers them on an empty word too. So `sb
+   <Tab>` offers the commands (`help` among them) and `sb -<Tab>` the
+   flags; `sb install <Tab>` the tags and `sb install -<Tab>` install's
+   flags; the same for every subcommand and value. A word starting with
+   `-` completes the flags as the engine does, hidden ones left out; a
+   flag's value (`sb --color <Tab>`) gets its values, and a word after
+   `--` what the engine offers there, which is never a flag. sb's reply
+   drops them (decision 11). cobra also offers a required flag on an
+   empty word; sb has no required flag, and one added later is offered
+   after a `-` only, unless the spec says otherwise. So where only flags
+   fit, an empty word gets nothing (`sb update <Tab>`, `sb version
+   <Tab>`, `sb branch <Tab>`, `sb docker restart <Tab>`, and `sb install
+   <Tab>` with no, a corrupt or an empty tag cache), and no shell
+   inserts the flags' common prefix, `--` (the maintainer's rule of
+   2026-11-20, which this one contains). With no reply, bash falls back
+   to file names (clap's stub registers `-o bashdefault`), as it does
+   for sb-go's commands with no completion: a directory with one visible
+   entry gets that name inserted, not `--`.
 7. In bash, an open quote completes: `'plex, so<Tab>` becomes `'plex,
    sonarr'` (readline takes the quote off the word and closes it after
    the candidate); sb-go's bash script offered nothing there. zsh and
@@ -471,12 +476,13 @@ the test's directory.
   `…`, the 20-column floor, no width given), wide characters; the bash
   stub's `COLUMNS` line and zsh's status check against clap's exact
   stub text.
-- **sb's reply, unit:** the filter on a small tree (a hidden command,
-  a hidden flag, a hidden global `-v`, a shown command's hidden alias,
-  a hidden command's shown flag, an empty word with only flags and with
-  other candidates, the order) and each shell's reply, which is clap's
-  format byte for byte where nothing is hidden; each stub patch against
-  clap's exact stub text (a stub it doesn't match fails the test).
+- **sb's reply, unit:** the filter on a small tree (a hidden command, a
+  hidden flag, a hidden global `-v`, a shown command's hidden alias, a
+  hidden command's shown flag, the flags dropped on an empty word, where
+  nothing else is offered and where something is, the order) and each
+  shell's reply, which is clap's format byte for byte where nothing is
+  hidden; each stub patch against clap's exact stub text (a stub it
+  doesn't match fails the test).
 - **Through the binary, no shell:** `SB_COMPLETE=bash sb -- sb install
   p` (and zsh, fish) with the stub's environment, output compared;
   run as a non-root user (crates/sb/tests/unprivileged.rs's way); no run
@@ -515,11 +521,11 @@ the test's directory.
   rule; bash's descriptions (listing, a single match, menu-complete
   cycling, `show-all-if-ambiguous`, a narrow terminal, `sb install
   <Tab><Tab>`'s grid, ble.sh's plain names); zsh with a failing
-  completer; hidden commands and flags on a prefix; no `--` inserted on an
-  empty word with only flags; a missing, unexecutable and failing
-  `/usr/local/bin/sb`; sb beside sb-go and replacing it (verification
-  items 7 and 8). This is
-  where the verification items below are settled.
+  completer; hidden commands and flags on a prefix; no `--` inserted on
+  an empty word with only flags, and no flags in an empty word's list;
+  a missing, unexecutable and failing `/usr/local/bin/sb`; sb beside
+  sb-go and replacing it (verification items 7 and 8). This is where
+  the verification items below are settled.
 - Coverage and mutation as CONSTRAINTS.md.
 
 ## Verification items (facts to settle in slice 1, not questions)
@@ -662,14 +668,13 @@ the test's directory.
     open items ("review it before the `completion` module spec");
     B-ansible.md 7b.
 11. **sb filters the engine's candidates** (Tab completion, "Hidden
-    commands and flags are never offered"; difference 6's empty word
-    with only flags): a shell adapter of sb's own
+    commands and flags are never offered"; difference 6, flags only
+    after a `-`): a shell adapter of sb's own
     (`EnvCompleter`, the extension point `CompleteEnv::shells` takes)
     calls clap's engine (`clap_complete::engine::complete`), drops the
     candidates for the hidden commands and arguments of the command
-    being completed, then every candidate when the current word is
-    empty and all that are left are flags, and writes the reply in the
-    format clap's adapter
+    being completed, then the flags when the current word is empty,
+    and writes the reply in the format clap's adapter
     for that shell writes, sorted (Tab completion, "Every list is in
     alphabetical order"); registration stays clap's, whose stubs keep
     the reply's order. Why not clap's
@@ -678,9 +683,13 @@ the test's directory.
     `CompleteEnv`, `Shells` or the engine). Why not a tree without the
     hidden items: the engine still has to parse them in earlier words
     (`-v`, `--skip-git`, a hidden command's own flags). An option is
-    proposed upstream (drafted for the maintainer, not posted). Source:
-    this spec ("hidden ones left out"); the completion test report of
-    2026-11-20 (B1, B2); the maintainer, 2026-11-20 (B2, the order).
+    proposed upstream (drafted for the maintainer, not posted). Why not
+    the engine's list on an empty word: it adds every flag there
+    (`complete_option`), with no option to stop it either (clap's
+    issue #5058 left that customisation for later). Source: this spec
+    ("hidden ones left out"); the completion test report of 2026-11-20
+    (B1, B2); the maintainer, 2026-11-20 (B2, the order) and 2026-12-04
+    (flags after a `-`).
 12. **The bash and fish stubs are quiet on failure** (Tab completion, "A
     failing sb prints nothing at Tab"): sb patches clap's stub text, as
     it patches zsh's last line (verification item 1), each patch matched
@@ -723,8 +732,8 @@ the test's directory.
   sandbox-komga`), not only the last tag (proto-complete, cosmetic; it is
   what the shell inserts).
 - Tags exist for completion only after a cache write (`sb install`,
-  `list`, `update`); on a new host before that, only commands and flags
-  complete (sb-go the same).
+  `list`, `update`); on a new host before that, only commands and,
+  after a `-`, flags complete (sb-go the same).
 - `unstable-dynamic` may change in any clap_complete release; the pin
   and ADR-001's procedure hold it, and proto-complete's static-script
   fallback is the way out.
