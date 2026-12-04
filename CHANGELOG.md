@@ -143,8 +143,8 @@ you could trip over.
   each answer is noted in the tree.
 - **`sb update` ends with its "Re-run" warning** after it has updated sb
   itself: `! Re-run the update command to update Saltbox` is the last
-  line, under the tree, where sb-go showed it among the self-update's
-  lines.
+  line, a blank line below the tree, where sb-go showed it among the
+  self-update's lines.
 - **`sb update` updates both checkouts in one step:** "Updating
   Saltbox and Sandbox" fetches and resets both, at once on 2 or more
   physical CPU cores, after every question for both has been answered; Saltbox's

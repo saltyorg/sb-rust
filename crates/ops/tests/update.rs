@@ -1178,24 +1178,24 @@ async fn self_update_replaced_ends_the_run_with_exit_0() {
         .await;
     assert_eq!(ran.error, None, "{}", ran.screen);
     assert_eq!(ran.requested, Some(0));
-    // The warning is the only line after the tree, plain (no colour
-    // here: the theme is cli-core's plain one; on a terminal, anstream's
-    // stderr keeps Warn's colour, update's unit test).
+    // A blank line, then the warning: all that follows the tree, plain
+    // (no colour here: the theme is cli-core's plain one; on a terminal,
+    // anstream's stderr keeps Warn's colour, update's unit test).
     assert_eq!(
-        ran.lines, "! Re-run the update command to update Saltbox\n",
+        ran.lines, "\n! Re-run the update command to update Saltbox\n",
         "{}",
         ran.screen
     );
-    // On the screen: once, as the last line, right under the tree's last
-    // line (the install's last sub-step).
-    let shown: Vec<&str> = ran.screen.lines().map(str::trim_end).collect();
-    let shown: Vec<&str> = shown.into_iter().filter(|line| !line.is_empty()).collect();
+    // On the screen: once, as the last line, a blank line between it and
+    // the tree's last line (the install's last sub-step).
+    let shown: Vec<&str> = ran.screen.trim_end().lines().map(str::trim_end).collect();
     assert_eq!(ran.screen.matches("Re-run").count(), 1, "{}", ran.screen);
-    let [.., tree_end, last] = shown.as_slice() else {
+    let [.., tree_end, blank, last] = shown.as_slice() else {
         panic!("{}", ran.screen)
     };
     assert!(
         tree_end.starts_with("    ╰── ✓ Installed")
+            && blank.is_empty()
             && *last == "! Re-run the update command to update Saltbox",
         "{}",
         ran.screen

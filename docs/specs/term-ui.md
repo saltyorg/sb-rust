@@ -128,8 +128,8 @@ appears only under CI, redirection or `TERM=dumb` (no `-v`: decision 9).
   "What moved" block and its "Re-run" warning, ops decisions 36 and 51)
   is no notice: the command writes it on stderr once its runner is
   finished or dropped, so it follows the printed tree. `update`'s
-  warning there keeps a notice's look, the `!` in Warn (the maintainer,
-  2026-12-04).
+  warning there keeps a notice's look, the `!` in Warn, after a blank
+  line (the maintainer, 2026-12-04).
 - **Long lines** (the maintainer, hardening plan decision 35; ui-L4):
   while live, a notice, an error line, a kept output line or the
   failure block's pointer wider than the screen is cut with `…`. In the

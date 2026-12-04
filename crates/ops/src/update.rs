@@ -211,8 +211,8 @@ struct Opened {
 ///    checkouts that could be read;
 /// 2. host's disk check of `disk_paths`;
 /// 3. self-update's steps: replaced, the run ends here with a requested
-///    exit 0, the tree printed, then [`RERUN`]'s warning on `lines`
-///    (decision 51);
+///    exit 0, the tree printed, then a blank line and [`RERUN`]'s
+///    warning on `lines` (decision 51);
 /// 4. the branch questions, Saltbox's then Sandbox's ([`branch::resolve`]:
 ///    `ask`, on the alternate screen in sb, the tree paused over it),
 ///    each answer a notice under its checkout's step, each followed by
@@ -284,10 +284,12 @@ pub async fn run(
             // The new sb isn't run in this process (sb-go 1123432): the
             // run ends successfully here, as sb-go's `Shutdown(ctx, 0)`.
             let _ = shutdown.request(0);
-            // The tree printed first, then the warning as the run's last
-            // line, where it isn't lost among the steps (decision 51).
+            // The tree printed first, then a blank line and the warning
+            // as the run's last line, where it isn't lost among the steps
+            // (decision 51).
             drop(tree);
             tracing::warn!(text = RERUN, "warning");
+            write_line(lines, "")?;
             return write_line(lines, &rerun_line(theme::current()));
         }
     }

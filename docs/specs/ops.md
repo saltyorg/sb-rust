@@ -725,9 +725,9 @@ migrations question) and below for the migrations' playbooks.
      restriction` under its step, and on.
    - Replaced: the tree is printed (its last step release's "Updated sb
      CLI to <new>", with its `Successfully updated sb CLI to version:
-     <new>` notice), then the warning `! Re-run the update command to
-     update Saltbox` as the run's closing line, after the tree and not
-     in it (decision 51), then exit 0 (cli-core's requested exit code;
+     <new>` notice), then a blank line and the warning `! Re-run the
+     update command to update Saltbox` as the run's closing line, after
+     the tree and not in it (decision 51), then exit 0 (cli-core's requested exit code;
      sb-go 6108017). The line is on stderr through `lines`, as "What
      moved" is: the `!` in Warn, term-ui's warning mark, the text plain,
      and all of it plain under `NO_COLOR`, `--color=never` or when
@@ -1609,7 +1609,7 @@ The "Re-run" warning after the tree (the maintainer, 2026-12-04;
 decision 51):
 77. After a self-update that replaced sb, `update`'s `Re-run the
     update command to update Saltbox` is the run's last line, after
-    the tree; sb-go shows it as a warning under its self-update task.
+    the tree and a blank line; sb-go shows it as a warning under its self-update task.
 
 ## Scope
 
@@ -1931,8 +1931,9 @@ the real services.
       working directory), skipped with `skip` (the warning);
     - an invalid `announcements.yml` before and after: the warnings, the
       update completes;
-    - self-update replaced: the warning once, after the tree's last
-      line and as the last line printed, none inside the tree, and
+    - self-update replaced: the warning once, a blank line between it
+      and the tree's last line, as the last line printed, none inside
+      the tree, and
       exit 0, no later step started; the line in Warn's colour and
       plain (decision 51);
     - no `apt-get update` (decision 49): the stand-in apt-get records
@@ -2082,7 +2083,7 @@ the real services.
 20. A successful self-update ends `update` with exit 0 and the "Re-run"
    warning, before either checkout (before apt until 2026-11-23,
    decision 49); the warning is the run's last line, after the tree
-   (decision 51).
+   and a blank line (decision 51).
 21. Inline announcements go to stdout, sanitized, when stdout isn't a
    terminal.
 22. `update` ends with the block and the hint of "What moved, and the
@@ -2554,6 +2555,9 @@ the real services.
     block (decision 36) and validate-config's `details:` pointer
     (term-ui's "Failure") are, and no longer inside the tree. It keeps
     the tree's warning look: term-ui's `!` mark in Warn, then the text.
+    A blank line comes between the tree and the warning (the maintainer,
+    2026-12-04), as before the "What moved" block, so the `!` line isn't
+    read as one of the tree's notices.
     `Successfully updated sb CLI to version: <new>` stays a notice
     under the step: it reports the step, as the step's other notices
     do. Release's self-update takes no message of its own any more:
