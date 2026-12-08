@@ -1,16 +1,23 @@
 # Spec: announcement conditions
 
 **Status:** approved by the maintainer (2026-12-08), with decisions D1 to
-D10 as recorded under "Decisions". It stays a spec of its own, referenced
-from the ops and config specs (D10); slice 1 applies the amendments, and
-the slices are planned under `tasks/announcement-conditions/`.
+D10 as recorded under "Decisions". Amendment 1, approved by the maintainer
+(2026-12-08): the role resolver reads each role's metadata
+file instead of its defaults, following the role metadata design the
+maintainer chose on 2026-12-08 (D11 to D20). It stays a spec of its own,
+referenced from the ops and config specs (D10); slice 1 applies the
+amendments, and the slices are planned under
+`tasks/announcement-conditions/`.
 
 **Sources:**
 - sb-go#67 asks for regex in path conditions;
 - sb-go#23 introduced `required_folder` and `required_file`;
 - the ops spec, sections "Announcements" and "`sb announcements check`";
-- Saltbox's `lookup_plugins/role_var.py`, `inventories/group_vars/all.yml`
-  and its roles' `defaults/main.yml` and `tasks/main.yml`, and Sandbox's.
+- the role metadata format: `roles/<role>/meta/saltbox_role.yml`, schema
+  1, published by Saltbox as a frozen file
+  (`schema/saltbox_role.v1.schema.json`) with a semantics page;
+- Saltbox's `lookup_plugins/role_var.py` (the key order schema 1 keeps)
+  and `inventories/group_vars/all.yml`.
 
 ## Objective
 
@@ -32,7 +39,7 @@ own limits.
   when sb can't tell. They don't see it when the conditions provably fail.
 - **The core** is the role tie-in: sb works out a role's instances and
   folders from `inventories/host_vars/localhost.yml` and the roles'
-  defaults, as Ansible would, **without running Ansible**. The static
+  metadata files, as Ansible would, **without running Ansible**. The static
   conditions (several paths, patterns, negation) share the same format
   and evaluator.
 
@@ -47,19 +54,16 @@ own limits.
      `localhost.json` file;
    - `-e` extra vars;
    - `server_root_path`.
-2. **Roles follow Saltbox's standard role layout:**
-   - `<role>_role_paths_location` is
-     `{{ server_appdata_path }}/{{ <role>_role_paths_folder }}`, and the
-     folder defaults to `<role>_name`;
-   - roles with instances loop `include_tasks` over `<role>_instances`,
-     setting `<role>_name` to each instance;
-   - overrides are scoped by `role_var` (`<instance>_<key>` before
-     `<role>_role_<key>`).
-
-   A role that deviates is unknown to the resolver (below), and the
-   deviation is reported upstream. The one known deviation today is
-   whisparr's compatibility shim (`roles/whisparr/defaults/main.yml`,
-   `| default(...)` over the old key names).
+2. **Roles describe themselves in a metadata file** (D11):
+   `roles/<role>/meta/saltbox_role.yml` declares the role's instances
+   (`single` or `multi`), its folder and location as templates over fixed
+   placeholders, its sidecars and its renamed variables. Saltbox's
+   `saltbox_role_defaults` vars plugin turns it into the variables Ansible
+   uses, so the file is the single source for both. saltbox-lint keeps
+   roles in step with it in Saltbox's and Sandbox's CI. A role without the
+   file, or with a schema version sb wasn't built for, is unknown to the
+   resolver. Until Saltbox's migration lands, that is every role, so
+   `role` entries are shown.
 3. **sb-go gets no new logic.** sb-go and sb up to 1.0 ignore unknown
    keys in `announcements.yml` (yaml.v3 non-strict; the ops spec,
    "Announcements"). They show an entry gated only by `conditions` to
@@ -70,16 +74,19 @@ own limits.
 
    During `update`, conditions are decided after both checkouts have moved
    (step 10), so they see the new role defaults.
-5. **The resolved behaviour is verified, not assumed.** A static resolver
-   built to these rules matched Ansible on every value of a 103-case,
-   2,657-value matrix, with no mismatches:
-   - invented `localhost.yml` files;
-   - every role with `_paths_location` in both repositories;
-   - ansible-core 2.22.0.
+5. **The resolved behaviour is verified, not assumed.**
+   - Before the metadata, a static resolver built to `role_var`'s rules
+     matched Ansible on every value of a 103-case, 2,657-value matrix
+     (invented `localhost.yml` files, every role with `_paths_location`
+     in both repositories, ansible-core 2.22.0).
+   - The metadata design's proof gave the expected paths on ansible-core
+     2.22.0 for every case it covered: overrides, precedence, sidecars and
+     a Sandbox-like run.
+   - From then on, a conformance corpus of invented inventories runs
+     through Ansible and through sb in Saltbox's and Sandbox's CI on every
+     change, and fails on any difference (D14).
 
-   It declined whisparr and anything outside the template subset. Slice 1
-   records the method and versions in `docs/platform-notes/`. The fixtures
-   in slice 6 re-check it in sb's tests.
+   Slice 1 records the method and versions in `docs/platform-notes/`.
 
 ## The `conditions` key
 
@@ -166,9 +173,9 @@ announcements:
 **sb no longer reads `required_folder` and `required_file`** (D1, the
 maintainer, 2026-12-08). Saltbox and Sandbox migrate their files to
 `conditions`. An entry with only legacy keys is shown to everyone by sb.
-sb-go still reads the legacy keys and ignores `conditions`, so an author
-who wants sb-go to hide an entry adds a legacy path that doesn't exist.
-`check` flags each legacy key as "read only by sb-go".
+sb-go still reads the legacy keys and ignores `conditions`, so migrated
+entries are shown to every sb-go user. `check` reports each legacy key
+as an error (D13), so a checked file carries none.
 
 Retiring the keys removes behaviour that sb's 1.0 release candidates
 had, so it goes through an ADR, and replacing the tests that pinned the
@@ -240,74 +247,145 @@ it can't evaluate exactly is unknown.
     YAML 1.1 reads as anything but a string (`yes`, `no`, `on`, `off`,
     `~`, numbers including `0755` and `1_000`, timestamps) makes that
     value unknown.
-- **Role defaults, read lazily:** only the named roles and the roles
-  their defaults reference.
+- **Role metadata, read lazily:** `roles/<role>/meta/saltbox_role.yml`
+  for the named roles, and for the roles a `shared_with` names.
   - For a Saltbox entry, from Saltbox's `roles/`.
-  - For a Sandbox entry, from Sandbox's `roles/`, with Saltbox's defaults
-    underneath, as Sandbox's `saltbox_role_defaults` vars plugin loads
-    them.
+  - For a Sandbox entry, from Sandbox's `roles/`, then Saltbox's; the
+    first file found wins, as in Ansible's role search.
+  - sb reads `schema:` first and supports version 1. Another version, a
+    malformed file (an unknown field, an unquoted value, a placeholder
+    outside the grammar or out of place) or a missing file makes that role
+    unknown, with one run-log record per role.
+  - sb implements schema 1 in its own types and never reads the JSON
+    Schema file (D15).
 
 ### Rules
 
-These are what Saltbox does, as `role_var.py` and the instance loops
-implement it.
+These are what Saltbox does, as schema 1's semantics page and
+`role_var.py` define it.
 
 - **Precedence**, highest first:
   1. the instance loop's task vars: `<role>_name` set to the instance;
   2. `localhost.yml`;
   3. `server_appdata_path`'s default (`/opt`);
-  4. the merged role defaults.
+  4. the metadata.
 
   Any other name from `group_vars/all.yml` or the config files is
   unknown.
-- **`role_var`:**
-  - The prefix is the instance for instance roles. Otherwise it is the
-    resolved `<role>_name`, falling back to the role name.
-  - Keys are tried in order: `<prefix><suffix>`, its dash-to-underscore
-    form, then `<role>_role<suffix>`.
-  - A null value is skipped. If nothing is found, the result is unknown.
 - **Instances:**
-  - A list of non-empty strings.
-  - A plain string is one instance for `with_items` roles, and unknown
-    for `loop:` roles. Ansible itself fails on one there.
-  - Anything else is unknown.
-- **Templates:** the resolver evaluates literal text plus `{{ … }}`
-  blocks holding either a bare variable name or
-  `lookup('role_var', '<suffix>', role='<role>')` with literal arguments.
+  - `multi`: `<role>_instances` from `localhost.yml`, a list of non-empty
+    strings, else the metadata's list. A plain string or anything else is
+    unknown. A `<role>_name` set by the user is ignored, as Ansible
+    ignores it.
+  - `single`: `<role>_name` from `localhost.yml`, else the metadata's
+    name.
+- **Location of an instance `I`:** the first non-null of
+  `I_paths_location`, its dash-to-underscore form, and
+  `<role>_role_paths_location`, all from `localhost.yml` (`role_var`'s
+  key order). Otherwise the metadata's `location` template, where:
+  - `{appdata}` is `server_appdata_path`;
+  - `{folder}` is `<role>_role_paths_folder` from `localhost.yml`, else
+    the metadata's `folder` template;
+  - `{name}` is `I`.
+
+  A per-instance `I_paths_folder` is ignored, as `role_var` ignores it
+  (validate-config warns about it, below).
+- **`shared_with: O`:** the role's location is role `O`'s location for
+  `O`'s single name.
+- **Values users write** (D9, D12): literal text, or text with `{{ … }}`
+  blocks that each hold a bare variable name: `server_appdata_path`,
+  `<role>_name` (bound to the instance), `<role>_role_paths_folder`, or
+  another `localhost.yml` key.
   - A template that is exactly one block keeps the value's type.
     Otherwise the parts must be strings, and they are joined.
-  - Filters, tests, operators, `{%`, `{#`, whitespace control, YAML tags
-    and cycles are unknown.
-  - Whether a library such as `minijinja` evaluates this subset is
-    decision D4, settled by slice 5's spike and an ADR.
+  - Lookups, filters, tests, operators, `{%`, `{#`, whitespace control,
+    YAML tags and cycles are unknown.
+- **Sidecars don't count** (F3): `role: postgres` means the standalone
+  postgres role. An author who means a sidecar writes its folder, for
+  example `folder: "{role:arcane}/postgres"`.
 - **Which folder:** `{role:…}` and `role` use `_paths_location`, the
   folder mounted as `/config` (decision D2).
 
 ### Guards
 
-These make the resolver return unknown for everything, or for one role,
-when Saltbox has changed under it:
+- **The metadata itself** (above): a role whose file is missing,
+  malformed or of an unsupported schema version is unknown.
+- **`all.yml`'s `server_root_path` or `server_appdata_path` line**
+  differs from the expected text: everything unknown.
 
-| Guard | Scope when it trips |
-|---|---|
-| The key-selection part of `role_var.py` has a different hash from the one sb was built against | everything unknown |
-| `all.yml`'s `server_root_path` or `server_appdata_path` line, or the `traefik_role_var` line, differs from the expected text | everything unknown |
-| `ansible.cfg`'s `vars_plugins_enabled` line differs (per repository) | that repository's roles unknown |
-| A role's instance loop isn't the standard `include_tasks` over `<role>_instances` that sets only `<role>_name` | that role unknown |
-| A role's tasks set `_role_paths_*`, `_instances` or `server_appdata_path` (`set_fact` or include vars) | that role unknown. `postgres/tasks/main2.yml`'s temporary migration container is allowed |
-| A role has a `vars/` directory | that role unknown |
-A tripped guard writes a run-log record naming it once per run.
+Each tripped guard writes a run-log record naming it once per run.
 
-**No ansible-core version guard** (D6). A daily drift check in sb's CI
-finds behaviour changes instead (slice 11). The guards above stay at run
-time, because a user's checkout can be on a branch the daily check
-doesn't cover.
+The layout guards of the approved spec (`role_var.py`'s hash, the
+instance loop, tasks setting paths, a `vars/` directory, the
+`vars_plugins_enabled` line) are gone. saltbox-lint enforces the layout
+in Saltbox's and Sandbox's CI, and the conformance corpus checks the
+meaning on every change (D14).
 
 ### Cost
 
 - No Ansible run.
 - A budget of 50 ms on top of today's announcement step, for a file whose
-  conditions name up to 10 roles. Slice 8 measures it on the fixtures.
+  conditions name up to 10 roles. Slice 7 measures it on the fixtures.
+
+## Renamed and ignored variables (validate-config)
+
+An amendment to the config spec. validate-config's `localhost.yml` step
+reads the metadata of every role in Saltbox's `roles/`, and in Sandbox's
+when the checkout exists, and reports each top-level key of
+`localhost.yml` that:
+
+- **is an old name in a role's `renamed_from`: an error** (D13). The
+  message names the new key:
+
+  ```
+  inventories/host_vars/localhost.yml:12:1: whisparr_paths_folder: renamed to whisparr_role_paths_folder (role whisparr)
+  ```
+
+  An old name marked with `instance:` gets the meaning change instead:
+
+  ```
+  inventories/host_vars/localhost.yml:13:1: whisparr_paths_location: now sets only the instance 'whisparr'; use whisparr_role_paths_location to set every instance (role whisparr)
+  ```
+
+  It is an error even when that instance is the only one, as any other
+  outdated setting is. `sb update` runs validate-config after pulling
+  (ops spec, `sb update` step 11), so a user meets the error on the
+  update that brings the rename.
+- **is `<instance>_paths_folder` for a configured instance of a `multi`
+  role: a warning** that Ansible ignores it, naming
+  `<instance>_paths_location` as the key that works.
+- **is `<parent>_<id>_paths_folder` for a declared sidecar: a warning**
+  that the key now moves the sidecar's folder; it had no effect before
+  the metadata (D16). The warning ships through 1.0.x and is removed in a
+  later release, after which the key just works (D20).
+
+Matching is by exact name only. A metadata file sb can't read adds no
+names, and a run-log record says so. These are new differences from
+sb-go, whose validate-config has no such check.
+
+## `sb announcements resolve` (hidden)
+
+A new hidden command, beside `preview` and `check` and with the same
+root rule, for tools: Saltbox's and Sandbox's conformance corpus, and
+sb's own CI (D18).
+
+- **Arguments:** one or more role names; `--repo <saltbox|sandbox>`
+  (default `saltbox`) says whose roles they are, as an entry of that
+  repository would see them; `--json`.
+- **Inputs:** the checkouts and `localhost.yml` exactly as the
+  announcement gate reads them, so `SB_SALTBOX_DIR` points it at a test
+  tree.
+- **Output:** with `--json`, one object per ADR-034:
+
+  ```json
+  {"schema":1,"appdata":"/srv/appdata","roles":[{"role":"sonarr","instances":[{"name":"sonarr","location":"/srv/appdata/sonarr"},{"name":"sonarr-4k","location":"/data/s4k"}]},{"role":"example","unknown":"no metadata sb can read"}]}
+  ```
+
+  An unknown answer carries its reason in place of the instances; an
+  unknown location gives `"location": null` with a `reason`. Without
+  `--json`, the same as a table.
+- **Exit:** 0 when the answers were produced, unknown ones included; 1
+  on a fatal error, with stdout empty.
 
 ## `sb announcements check`, added rules
 
@@ -322,14 +400,13 @@ example `conditions[0].any[1]`).
   sb-config words regex errors. A pattern with no metacharacters gets
   the hint "use `folder`" or "use `file`".
 - **Roles:** the named role exists in the entry's repository's `roles/`
-  (Saltbox's for Saltbox, Sandbox's or Saltbox's for Sandbox). This rule
-  runs only when the file is a checkout's own, as the tag rule does.
-- **Static resolver check:** the role's defaults resolve on an empty
-  inventory. If not, the message is "`role` 'whisparr' can't be resolved
-  by sb (not the standard layout); the entry is shown to everyone
-  running sb".
-- **Legacy keys:** each `required_folder` or `required_file` is flagged as
-  "read only by sb-go".
+  (Saltbox's for Saltbox, Sandbox's or Saltbox's for Sandbox), and has a
+  metadata file sb can read. If not, the message is "`role` 'example'
+  has no metadata sb can read; the entry is shown to everyone running
+  sb". This rule runs only when the file is a checkout's own, as the tag
+  rule does.
+- **Legacy keys:** each `required_folder` or `required_file` is an error:
+  "read only by sb-go; use `conditions`" (D13).
 
 ## Differences from sb-go
 
@@ -346,9 +423,10 @@ New entries for the ops spec's list:
 - `regex` and `regex-syntax`: both already in the dependency tree,
   through sb-config. sb-ops adds them to its manifest.
 - `std::fs` for paths and the pattern walk.
-- saphyr and ADR-022's pre-pass for YAML.
-- `minijinja`, only if decision D4 picks it. It needs an ADR with a
-  binary-size measurement, as ADR-004, ADR-009 and ADR-024 did.
+- saphyr and ADR-022's pre-pass for YAML, for `localhost.yml` and the
+  metadata files.
+- No template library: the subset users write is small enough to evaluate
+  by hand (D12).
 - No new process runs.
 
 ## Commands
@@ -360,7 +438,7 @@ scripts/check.sh full          # before each commit
 cargo test -p sb-ops announcements
 cargo test -p sb-config roles
 cargo test -p sb --test announcements
-scripts/capture-role-oracle.sh # slice 6: regenerates the Ansible oracle in a throwaway container
+cargo test -p sb --test validate_config
 ```
 
 Heavy runs go in the resource-capped scope CLAUDE.md prescribes. A run of
@@ -373,10 +451,12 @@ the `sb` binary as root needs `SB_LOG_DIR`.
 | `crates/ops/src/announcements/conditions.rs` (+ `conditions/tests.rs`) | the `conditions` type, its parser, the three-valued evaluator, the pattern walk |
 | `crates/ops/src/announcements.rs` | `Announcement` gains `conditions`; `applies` takes a context (the resolver, built once per run) |
 | `crates/ops/src/announcements/check.rs` (+ tests) | the added rules |
+| `crates/config/src/roles/metadata.rs` (+ tests) | schema 1's types and strict reader |
 | `crates/config/src/roles.rs` (+ `roles/tests.rs`) | the resolver and its guards |
-| `crates/config/tests/fixtures/saltbox-roles/` | a pinned subset of Saltbox and Sandbox files, copied unchanged, with `PROVENANCE.md`; invented inventories; the oracle's expected values |
-| `scripts/capture-role-oracle.sh` | runs ansible-core in a throwaway container over the invented inventories; replaces run-specific values |
-| `crates/sb/tests/announcements.rs` | end-to-end cases |
+| `crates/config/src/` (validate-config's `localhost.yml` step) | the renamed and ignored variables |
+| `crates/ops/src/announcements/resolve.rs` (+ tests) | the hidden `resolve` command |
+| `.github/workflows/` (a new conformance workflow) | Saltbox's corpora against sb on every change (D19) |
+| `crates/sb/tests/announcements.rs`, `crates/sb/tests/validate_config.rs` | end-to-end cases |
 | `docs/platform-notes/saltbox-role-paths.md` | Saltbox's resolution rules, verified, with versions and method |
 
 ## Code Style
@@ -418,16 +498,15 @@ pub enum Verdict {
     links, wrong kinds, missing parents, an unreadable directory, a
     non-UTF-8 name, the walk cap;
   - each placeholder.
-- **The resolver against the oracle:** invented inventories, for each
-  value in each of the documented, reasonable, simple-template and
-  crazy-but-declined tiers.
-  - Expected values are Ansible's, captured by the checked-in script in
-    a throwaway container from those invented inputs.
-  - The Saltbox and Sandbox files are a pinned upstream subset copied
-    unchanged, with `PROVENANCE.md`.
-  - The test fails on any mismatch. Declined values are listed and must
-    match an expected list.
-- **Guards:** each one tripped on a modified copy of the fixture files.
+- **The metadata reader:** invented metadata files for every field,
+  placeholder and invalid shape, and an unsupported version.
+- **The resolver:** invented metadata and inventories in temporary
+  directories, for each rule above, with expected values derived from
+  schema 1's semantics page. Agreement with Ansible is the conformance
+  corpus's job (D14), not a captured oracle in sb.
+- **validate-config:** each rename, each warning, and a metadata file sb
+  can't read.
+- **Guards:** each one tripped on invented files.
 - **`check`:** one test per rule, asserting the exact text and the
   condition path.
 - **End to end:**
@@ -453,7 +532,7 @@ pub enum Verdict {
     commit: code-reviewer and library-reviewer, plus security-auditor,
     because the walk runs as root on patterns from a remote repository.
 - **Ask first:**
-  - adding `minijinja` or any other dependency;
+  - adding any dependency;
   - changing the limits;
   - any change to Saltbox, Sandbox, the docs repository or their CI;
   - folding this spec into the ops and config specs.
@@ -467,8 +546,9 @@ pub enum Verdict {
 
 1. Every kind, combinator and placeholder behaves as the tables above
    say, shown by unit tests.
-2. The resolver matches the oracle on every documented and reasonable
-   value with no mismatch, and declines only listed values.
+2. The resolver gives schema 1's documented result for every rule, on
+   invented metadata and inventories, and unknown for every input outside
+   them.
 3. Each guard, tripped, turns the right scope unknown, and the run log
    names it.
 4. The binhex example applies on a server with an instance named
@@ -478,11 +558,14 @@ pub enum Verdict {
    path.
 6. The announcement step's added time stays within the 50 ms budget on
    the fixtures.
-7. An entry with only legacy keys is shown, and `check` flags its legacy
-   keys. Every other existing announcement test passes unchanged.
-8. The daily drift check runs against current Saltbox and Sandbox master
-   with Saltbox's pinned ansible-core, and fails on any mismatch or
-   tripped guard.
+7. An entry with only legacy keys is shown, and `check` reports its
+   legacy keys as errors. Every other existing announcement test passes
+   unchanged.
+8. validate-config reports every renamed key as an error and each ignored
+   or newly effective key as a warning, with the messages above.
+9. sb's resolver gives the same instances and locations as Ansible on
+   the conformance corpus (D14), and `check` gives the expected outcome
+   for every entry of the `conditions` corpus, both in sb's CI (D19).
 
 ## Decisions
 
@@ -501,6 +584,26 @@ Taken by the maintainer on 2026-12-08.
 | D9 | References between `localhost.yml` variables (`"{{ my_root }}/x"`) | Resolved |
 | D10 | Where the spec lives | Its own spec, referenced from ops and config |
 
+Amendment 1, the maintainer's decisions of 2026-12-08 on the role
+metadata design:
+
+| # | Question | Decision |
+|---|---|---|
+| D11 | The resolver's input | Each role's `meta/saltbox_role.yml` (schema 1), not its defaults. Variable names keep `role_var`'s scheme; only irregular names are renamed |
+| D12 | Templates (supersedes D4) | No library: users' values are literal text or bare variable references (D9) |
+| D13 | The legacy keys in `check`; renamed variables | Both are errors |
+| D14 | Verification (supersedes D6 and slice 11) | A conformance corpus in Saltbox's and Sandbox's CI on every change; no daily drift job |
+| D15 | How sb gets the schema | sb implements schema 1 in code; published versions are frozen files in Saltbox, never copied |
+| D16 | Sidecar folders now set through `role_var` | Accepted; validate-config warns when a user has one set |
+| D17 | Where the `conditions` contract for linters lives | In Saltbox's `schema/`, as frozen versioned files with their corpus, beside the role schema; read from the tree, never copied |
+| D18 | How the conformance corpus asks sb | `sb announcements resolve --json` (hidden) |
+| D19 | sb's own CI | Runs Saltbox's role conformance corpus and the `conditions` corpus from a Saltbox checkout on every sb change |
+| D20 | How long D16's warning stays | Through 1.0.x |
+
+D7 (whisparr) is superseded too: whisparr gets metadata like any role,
+and its old keys are renamed. D8 holds: everything here lands before
+1.0.0 final.
+
 ## Known limits
 
 - **Configured isn't deployed.** `role` checks that the resolved folder
@@ -508,8 +611,12 @@ Taken by the maintainer on 2026-12-08.
   answers correctly. Folders left behind by a removed role still count.
 - **Unsupported overrides aren't detected:** values outside
   `localhost.yml`, and `-e`.
-- **A Saltbox change** that trips a guard turns role conditions unknown,
-  so the entries are shown, until an sb release follows it.
+- **Roles without metadata sb can read** (none before Saltbox's
+  migration, or a newer schema version) are unknown, so their entries are
+  shown, until Saltbox migrates or an sb release supports the version.
+- **sb 1.0.0 must reach users before Saltbox's renames land,** so that
+  validate-config reports them. sb updates itself before it pulls
+  Saltbox.
 - **sb-go** ignores `conditions` and still reads the legacy keys, so
   migrated entries show to every sb-go user. Saltbox and Sandbox migrate
   once users have moved to sb.
@@ -524,65 +631,71 @@ Taken by the maintainer on 2026-12-08.
   - "`sb announcements preview`": the condition line;
   - the run log record;
   - "Differences from sb-go": the two entries above.
-- **config:** the `roles` module (inputs, rules, guards), and the YAML 1.1
-  decline rule for the values it reads.
+- **config:** the `roles` module (the metadata reader, the resolver, its
+  guards), the YAML 1.1 decline rule for the values it reads, and
+  validate-config's renamed and ignored variables, with their entries in
+  "Differences from sb-go".
 - **capability map:** config's row gains "Saltbox role resolution".
 
 ## Suggested slices for the plan
 
-The static conditions land first and ship on their own. The role tie-in
-follows behind a spike. Sizes are by the planning skill's table.
+The static conditions land first and could ship on their own; 1.0.0
+waits for all of it (D8). Sizes are by the planning skill's table.
 
 1. **Docs (XS):** the platform note on Saltbox's role-path resolution,
    and the amendments applied after approval.
 2. **`conditions` parsing (S):** the type, the parser, invalid shapes
    hiding the entry with a warning.
    - **2a. Retire the legacy keys (S):** the ADR (D1); sb stops reading
-     `required_folder` and `required_file`; `check`'s "read only by sb-go"
-     note; the difference from sb-go and the MIGRATING entry. Tests that
-     pinned the old gate are replaced only with the floor guard's
-     approval (ADR-029).
+     `required_folder` and `required_file`; `check`'s error (D13); the
+     difference from sb-go and the MIGRATING entry. Tests that pinned the
+     old gate are replaced only with the floor guard's approval (ADR-029).
 3. **Static evaluator (S):** the three-valued logic, `folder`, `file`,
    `any`, `all`, `not`, wired into `applies` with a per-run context; the
    run log record.
 4. **Patterns and `{appdata}` (S):** the per-component walk with its cap;
    `{appdata}` read strictly (a plain absolute value, `/opt` when unset,
-   anything else unknown), with templates left to slice 7's resolver;
+   anything else unknown), with templates left to slice 6's resolver;
    `check`'s static rules.
-   - **Checkpoint A:** the static conditions are end to end and could
-     ship alone.
-5. **Spike: template evaluation (S):** the hand-written subset against
-   `minijinja` on the oracle; the binary-size cost; ADR for D4.
-6. **Oracle fixtures (S):** the pinned upstream subset with
-   `PROVENANCE.md`, the invented inventories, the capture script and its
-   expected values.
-7. **Resolver (M):** `localhost.yml` under the YAML 1.1 rule, lazy role
-   defaults, precedence, `role_var`, instances, templates; tests against
-   the oracle. It splits in two if it touches more than five files.
-8. **Guards and cost (S):** every guard with its test; the cost
-   measurement against the 50 ms budget.
-9. **`role` and `{role:…}` (S):** the evaluator's tie-in, `check`'s role
-   rules, `preview`'s condition line, end-to-end tests, CHANGELOG.
-   - **Checkpoint B:** the full gate, the reviews, the success criteria.
-10. **Contract for linters (S):** the schema as a versioned file
-    (structure, kinds, limits, placeholder names, pattern dialect) with a
-    corpus of valid and invalid entries and their expected outcomes,
-    released with sb so that linters pin it by release tag. sb's own
-    tests run the same corpus through `check`.
-11. **Daily drift check (S):** a scheduled job in sb's CI that checks out
-    Saltbox and Sandbox master, installs the ansible-core Saltbox's lock
-    pins, runs the capture script on the invented inventories against the
-    live roles, runs sb's resolver on the same inputs, and fails on any
-    mismatch or tripped guard (D6). Its failure is the signal to cut an
-    sb release. Adding the workflow is local work; pushing it needs the
+   - **Checkpoint A:** the static conditions are end to end.
+5. **Metadata reader (S):** schema 1's types, the strict reader, the
+   version rule, the lookup order across Sandbox and Saltbox; tests on
+   invented files.
+6. **Resolver (M):** `localhost.yml` under the YAML 1.1 rule, instances,
+   locations, `shared_with`, users' values, the `all.yml` guard; tests on
+   invented metadata and inventories. It splits in two if it touches more
+   than five files.
+7. **`role` and `{role:…}` (S):** the evaluator's tie-in, `check`'s role
+   rule, `preview`'s condition line, end-to-end tests, the cost
+   measurement, CHANGELOG.
+8. **Renamed and ignored variables (S):** validate-config's errors and
+   warnings, the config spec's amendment, the differences from sb-go,
+   end-to-end tests.
+   - **Checkpoint B:** the full gate, the reviews, the success criteria
+     except 9.
+9. **Contract for linters (S):** the `conditions` schema as a versioned
+   file (structure, kinds, limits, placeholder names, pattern dialect)
+   with a corpus of valid and invalid entries and their expected
+   outcomes, drafted for Saltbox's `schema/` (D17) and kept outside the
+   repository until Saltbox takes it. sb's unit tests use invented
+   entries.
+10. **`resolve` and conformance in CI (S):** the hidden `resolve`
+    command (D18); a workflow in sb's CI that checks out Saltbox,
+    installs its pinned ansible-core, and runs both corpora against sb
+    (D19). Writing the workflow is local work; pushing it needs the
     maintainer's authorization.
+    - **Checkpoint C:** success criterion 9, then the 1.0.0 release,
+      before Saltbox's migration change.
 
 **Upstream work, outside sb-rust.** Each item needs its own
 authorization:
-- bring roles to the standard layout, whisparr's shim first;
+- Saltbox publishes schema 1, its semantics page and the conformance
+  corpus with its CI job, and the `conditions` contract and corpus
+  (D17); then the migration changes in Saltbox and
+  Sandbox, and Sandbox's Saltbox checkout in CI;
+- saltbox-lint's metadata, layout and mount rules, and its rules for the
+  `conditions` schema (from the contract). Saltbox's and Sandbox's CI
+  already run saltbox-lint;
 - an authors' page in the docs repository;
-- saltbox-lint rules for the `conditions` schema (from the contract) and
-  for the standard role layout. Saltbox's and Sandbox's CI already run
-  saltbox-lint;
 - optionally, `sb announcements check` as a step in Saltbox's CI, where
   `sb gha` already installs sb.
