@@ -26,6 +26,7 @@ use sb_tui::announcements::Entry;
 use sb_tui::markdown;
 
 use crate::Checkout;
+use conditions::Conditions;
 
 /// One entry of `announcements.yml`, as sb-go's `Announcement` type holds
 /// it: every field the file's text, empty when absent or null.
@@ -39,6 +40,8 @@ pub struct Announcement {
     pub migration: Migration,
     pub required_folder: String,
     pub required_file: String,
+    /// The entry's `conditions` (the announcement-conditions spec).
+    pub conditions: Conditions,
 }
 
 /// An entry's `migration`.
@@ -75,9 +78,19 @@ pub fn load(path: &Path) -> Result<Option<Vec<Announcement>>, LoadError> {
     let file = path
         .file_name()
         .map_or_else(|| path.display().to_string(), |n| n.display().to_string());
-    parse_file(&file, &text)
-        .map(Some)
-        .map_err(|issues| LoadError::Parse(joined(&issues)))
+    let entries = parse_file(&file, &text).map_err(|issues| LoadError::Parse(joined(&issues)))?;
+    // One record for the file, not one per entry (decision D22).
+    if let Some(reason) = entries.iter().find_map(|a| match &a.conditions {
+        Conditions::Unknown(reason) => Some(reason),
+        _ => None,
+    }) {
+        tracing::warn!(
+            path = %path.display(),
+            reason = %reason,
+            "announcement conditions unknown: every entry shown"
+        );
+    }
+    Ok(Some(entries))
 }
 
 pub(crate) fn joined(issues: &[Issue]) -> String {
@@ -114,6 +127,7 @@ pub fn parse_file(file: &str, text: &str) -> Result<Vec<Announcement>, Vec<Issue
         let mut decoder = Decoder {
             file,
             issues: Vec::new(),
+            unsupported: conditions::unsupported_schema(&root),
         };
         let list = decoder.list(get(&root, "announcements"));
         if decoder.issues.is_empty() {
@@ -179,6 +193,9 @@ fn null(node: &MarkedYamlOwned) -> bool {
 struct Decoder<'a> {
     file: &'a str,
     issues: Vec<Issue>,
+    /// Why the file's conditions are unknown: its `schema:` isn't one sb
+    /// supports (decision D22).
+    unsupported: Option<String>,
 }
 
 impl Decoder<'_> {
@@ -238,6 +255,10 @@ impl Decoder<'_> {
         let (date, title, message) = (text("date"), text("title"), text("message"));
         let (required_folder, required_file) = (text("required_folder"), text("required_file"));
         let migration = self.migration(get(node, "migration"), &format!("{path}.migration"));
+        let gate = match &self.unsupported {
+            Some(reason) => Conditions::Unknown(reason.clone()),
+            None => conditions::decode(get(node, "conditions")),
+        };
         Announcement {
             date,
             title,
@@ -245,6 +266,7 @@ impl Decoder<'_> {
             migration,
             required_folder,
             required_file,
+            conditions: gate,
         }
     }
 
@@ -391,8 +413,26 @@ pub fn applicable(after: Option<&[Announcement]>) -> Vec<Announcement> {
 /// that doesn't exist, or is of the other kind, hides it; a path that
 /// can't be checked (a permission error, a file where a directory
 /// should be) doesn't.
+///
+/// An entry whose `conditions` are invalid is hidden, with a run-log
+/// warning naming it (decision D3); one in a file whose contract version
+/// sb doesn't support is shown (D22).
 #[must_use]
 pub fn applies(announcement: &Announcement) -> bool {
+    match &announcement.conditions {
+        Conditions::Invalid(problem) => {
+            tracing::warn!(
+                date = %announcement.date,
+                title = %announcement.title,
+                condition = %problem.path,
+                problem = %problem.message,
+                "announcement hidden: invalid condition"
+            );
+            return false;
+        }
+        Conditions::Unknown(_) => return true,
+        Conditions::None | Conditions::Valid(_) => {}
+    }
     let hides = |path: &str, directory: bool| {
         !path.is_empty()
             && match std::fs::metadata(path) {
@@ -794,6 +834,7 @@ pub async fn announcements(
 }
 
 pub mod check;
+pub mod conditions;
 pub mod preview;
 
 #[cfg(test)]

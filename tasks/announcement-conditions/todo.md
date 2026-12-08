@@ -15,7 +15,7 @@ before each commit, Conventional Commits with `Library-check:` and
 ## Phase A: static conditions
 
 - [x] 1: docs: spec amendments, the role-paths platform note, ADR-036.
-- [ ] 2: parse `conditions` and the file's `schema:`.
+- [x] 2: parse `conditions` and the file's `schema:`.
 - [ ] 3: the static evaluator, wired into `applies`; the run-log record.
 - [ ] 4: patterns and `{appdata}`; `check`'s static rules
       (security-auditor).

@@ -139,6 +139,9 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
 axum.workspace = true
 # bench's report snapshots, as sb list's.
 insta.workspace = true
+# The announcement gate's run-log records, read back (as sb-config's
+# facts_log test).
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

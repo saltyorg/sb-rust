@@ -86,6 +86,7 @@ fn every_field_is_read_and_unknown_keys_are_ignored() {
             },
             required_folder: "/a".into(),
             required_file: "/b".into(),
+            conditions: Conditions::None,
         }]
     );
 }

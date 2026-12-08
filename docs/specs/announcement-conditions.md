@@ -106,7 +106,11 @@ conditions, and **every one must hold**.
 | `all` | a list of conditions | every one holds |
 | `not` | one condition | it fails |
 
-Each list item is a mapping with exactly one of these keys.
+Each list item is a mapping with exactly one of these keys. A value is a
+string: a quoted scalar, or plain text YAML doesn't read as a number, a
+bool, null or a timestamp; an empty string is invalid. A role name is
+lower-case ASCII letters, digits and `_`, as Saltbox's and Sandbox's role
+directories are named.
 
 ### The file's version
 
@@ -122,8 +126,9 @@ follows version 1, and sb supports version 1.
 
 ### Paths and patterns
 
-- **A path** is absolute, with no `.` or `..` component. Its first
-  component may be a placeholder.
+- **A path** is absolute, with no empty, `.` or `..` component (so no
+  `//` and no trailing `/`; `/` alone is invalid). Its first component
+  may be a placeholder.
 - **A pattern** is a path where every component after the placeholder (if
   any) is a `regex` pattern matched against a whole entry name, as if
   written `^(?:…)$`:
@@ -141,8 +146,12 @@ follows version 1, and sb supports version 1.
     instance of role `<name>`. A path that uses it expands to one path
     per instance, and the condition holds if any of them does.
 
-  `{` is regex syntax, but a whole component `{appdata}` or
-  `{role:…}` is not a valid regex, so the two readings never collide.
+  A placeholder is `{word}` or `{word:…}` with a word of lower-case
+  letters and `_`. Text of that shape anywhere but as the whole first
+  component (`/srv/{appdata}-old`, `{appdata}/{role:x}.bak`) is invalid,
+  in a path as in a pattern. Other braces are text in a path and regex
+  syntax in a pattern (`a{2,3}`, `{Appdata}`), so the two readings never
+  collide.
 
 ### Examples
 
@@ -221,11 +230,15 @@ Each condition answers **holds**, **fails** or **unknown**.
   - the effect: the entry is hidden, and the run log warns with the
     entry's date, title and problem (decision D3);
   - the rest of the file loads as before. A malformed `conditions` is
-    not a file-level parse issue.
+    not a file-level parse issue; what the YAML entry itself refuses
+    (ADR-022: a duplicate key, Ansible's loader errors) still fails the
+    file, as everywhere else in it.
 - **Limits:**
   - 10,000 directory entries read per pattern condition;
-  - nesting depth 4;
-  - 32 conditions per entry.
+  - nesting depth 4: a condition in `conditions` is at depth 1, and each
+    `any`, `all` or `not` puts its members one deeper;
+  - 32 conditions per entry, each `any`, `all` and `not` counted as well
+    as its members.
 - **Where it applies:** every place the legacy keys apply today:
   - `update`'s new entries and its migration prompt;
   - `sb announcements`;
