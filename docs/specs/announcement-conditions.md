@@ -447,7 +447,7 @@ pub enum Verdict {
 - **Always:**
   - Unknown means shown.
   - Decide no condition by running Ansible.
-  - Keep the legacy keys' meaning.
+  - Give the legacy keys no meaning: `check` flags them, the gate ignores them.
   - Cite the Saltbox source of every resolver rule.
   - Run `scripts/check.sh full` and the tier's reviewers before each
     commit: code-reviewer and library-reviewer, plus security-auditor,
@@ -460,7 +460,7 @@ pub enum Verdict {
 - **Never:**
   - read Saltbox's config files or secrets for this;
   - log inventory values other than resolved paths;
-  - change a legacy key's type;
+  - give `required_folder` or `required_file` a new meaning or type;
   - commit host data in fixtures.
 
 ## Success Criteria
@@ -517,8 +517,9 @@ Taken by the maintainer on 2026-12-08.
 ## Amendments to other specs
 
 - **ops:**
-  - "Announcements": the gate is "the legacy keys, or `conditions` (the
-    announcement-conditions spec)";
+  - "Announcements": the gate is `conditions` (the
+    announcement-conditions spec); `required_folder` and `required_file`
+    are no longer read;
   - "`sb announcements check`": the added rules;
   - "`sb announcements preview`": the condition line;
   - the run log record;
