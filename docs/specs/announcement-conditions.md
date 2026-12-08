@@ -4,7 +4,7 @@
 D10 as recorded under "Decisions". Amendment 1, approved by the maintainer
 (2026-12-08): the role resolver reads each role's metadata
 file instead of its defaults, following the role metadata design the
-maintainer chose on 2026-12-08 (D11 to D20). It stays a spec of its own,
+maintainer chose on 2026-12-08 (D11 to D22). It stays a spec of its own,
 referenced from the ops and config specs (D10); slice 1 applies the
 amendments, and the slices are planned under
 `tasks/announcement-conditions/`.
@@ -107,6 +107,18 @@ conditions, and **every one must hold**.
 | `not` | one condition | it fails |
 
 Each list item is a mapping with exactly one of these keys.
+
+### The file's version
+
+A file names the version of the `conditions` contract it follows with a
+top-level `schema:` beside `announcements:` (D21). A file without it
+follows version 1, and sb supports version 1.
+
+- `check`: an unsupported number is an error.
+- At run time: in a file with an unsupported number, every entry's
+  conditions are unknown, so each entry is shown, with one run-log record
+  (D22).
+- sb-go, and sb's 1.0 release candidates, ignore the key.
 
 ### Paths and patterns
 
@@ -392,6 +404,7 @@ sb's own CI (D18).
 Every rule names the entry and the condition's path within it (for
 example `conditions[0].any[1]`).
 
+- **Version:** `schema:`, when present, is a supported number.
 - **Structure:** a list; each item a mapping with exactly one known kind;
   `any` and `all` lists not empty; the nesting and count limits.
 - **Paths:** absolute; no empty, `.` or `..` component; a placeholder
@@ -599,6 +612,8 @@ metadata design:
 | D18 | How the conformance corpus asks sb | `sb announcements resolve --json` (hidden) |
 | D19 | sb's own CI | Runs Saltbox's role conformance corpus and the `conditions` corpus from a Saltbox checkout on every sb change |
 | D20 | How long D16's warning stays | Through 1.0.x |
+| D21 | How a file names its contract version | A top-level `schema:`; missing means 1 |
+| D22 | A file with an unsupported version, at run time | Its entries' conditions are unknown, so the entries are shown |
 
 D7 (whisparr) is superseded too: whisparr gets metadata like any role,
 and its old keys are renamed. D8 holds: everything here lands before
