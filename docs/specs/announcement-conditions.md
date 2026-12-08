@@ -4,7 +4,7 @@
 D10 as recorded under "Decisions". Amendment 1, approved by the maintainer
 (2026-12-08): the role resolver reads each role's metadata
 file instead of its defaults, following the role metadata design the
-maintainer chose on 2026-12-08 (D11 to D22). It stays a spec of its own,
+maintainer chose on 2026-12-08 (D11 to D23). It stays a spec of its own,
 referenced from the ops and config specs (D10); slice 1 applies the
 amendments, and the slices are planned under
 `tasks/announcement-conditions/`.
@@ -149,7 +149,7 @@ follows version 1, and sb supports version 1.
 ```yaml
 announcements:
   # A role removed: anyone running either binhex role, any instance name,
-  # any appdata path.
+  # any appdata path. Both roles' metadata is kept in roles_retired/.
   - date: "2027-01-10"
     title: "Removed roles: binhex torrent clients"
     conditions:
@@ -264,6 +264,13 @@ it can't evaluate exactly is unknown.
   - For a Saltbox entry, from Saltbox's `roles/`.
   - For a Sandbox entry, from Sandbox's `roles/`, then Saltbox's; the
     first file found wins, as in Ansible's role search.
+  - **A removed role** (D23): when a repository removes a role, its
+    metadata file moves unchanged to `roles_retired/<role>.yml` at that
+    repository's root, with a top-level `retired:` date added. The
+    resolver falls back to it, in the same repository order, when no
+    `roles/` holds the role. Users' `localhost.yml` keeps their instances
+    and overrides after a removal, so a removed role resolves as it did.
+    Ansible never reads these files.
   - sb reads `schema:` first and supports version 1. Another version, a
     malformed file (an unknown field, an unquoted value, a placeholder
     outside the grammar or out of place) or a missing file makes that role
@@ -343,7 +350,7 @@ meaning on every change (D14).
 
 An amendment to the config spec. validate-config's `localhost.yml` step
 reads the metadata of every role in Saltbox's `roles/`, and in Sandbox's
-when the checkout exists, and reports each top-level key of
+when the checkout exists (not `roles_retired/`), and reports each top-level key of
 `localhost.yml` that:
 
 - **is an old name in a role's `renamed_from`: an error** (D13). The
@@ -413,8 +420,8 @@ example `conditions[0].any[1]`).
   sb-config words regex errors. A pattern with no metacharacters gets
   the hint "use `folder`" or "use `file`".
 - **Roles:** the named role exists in the entry's repository's `roles/`
-  (Saltbox's for Saltbox, Sandbox's or Saltbox's for Sandbox), and has a
-  metadata file sb can read. If not, the message is "`role` 'example'
+  or `roles_retired/` (Saltbox's for Saltbox, Sandbox's or Saltbox's for
+  Sandbox), and has a metadata file sb can read. If not, the message is "`role` 'example'
   has no metadata sb can read; the entry is shown to everyone running
   sb". This rule runs only when the file is a checkout's own, as the tag
   rule does.
@@ -614,6 +621,7 @@ metadata design:
 | D20 | How long D16's warning stays | Through 1.0.x |
 | D21 | How a file names its contract version | A top-level `schema:`; missing means 1 |
 | D22 | A file with an unsupported version, at run time | Its entries' conditions are unknown, so the entries are shown |
+| D23 | A removed role's metadata | Kept unchanged in `roles_retired/<role>.yml` with a `retired:` date; the resolver falls back to it |
 
 D7 (whisparr) is superseded too: whisparr gets metadata like any role,
 and its old keys are renamed. D8 holds: everything here lands before
@@ -706,7 +714,8 @@ waits for all of it (D8). Sizes are by the planning skill's table.
 authorization:
 - Saltbox publishes schema 1, its semantics page and the conformance
   corpus with its CI job, and the `conditions` contract and corpus
-  (D17); then the migration changes in Saltbox and
+  (D17); schema 1 allows `retired:` in `roles_retired/` files only, and
+  removing a role moves its metadata there (D23); then the migration changes in Saltbox and
   Sandbox, and Sandbox's Saltbox checkout in CI;
 - saltbox-lint's metadata, layout and mount rules, and its rules for the
   `conditions` schema (from the contract). Saltbox's and Sandbox's CI
