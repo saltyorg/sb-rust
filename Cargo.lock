@@ -3515,6 +3515,8 @@ dependencies = [
  "jiff",
  "pbkdf2",
  "procfs",
+ "regex",
+ "regex-syntax",
  "reqwest",
  "rustix",
  "rustls",

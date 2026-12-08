@@ -2,6 +2,11 @@ use std::os::unix::fs::symlink;
 
 use super::*;
 
+/// A context whose Saltbox root has no inventory.
+fn context() -> Context {
+    Context::new(Path::new("/nonexistent-invented-root"))
+}
+
 /// Shaped as Saltbox's own file (public GitHub, saltyorg/Saltbox
 /// master, 2026-11-15): a document marker, quoted dates, a block
 /// message; synthetic text.
@@ -66,7 +71,12 @@ fn sandboxs_shape_gives_the_entries_its_folder_allows() {
     assert_eq!(after.len(), 2);
     assert_eq!(after[0].required_folder, dir.path().display().to_string());
     assert_eq!(
-        titles(&new_entries(Checkout::Saltbox, None, Some(&after))),
+        titles(&new_entries(
+            Checkout::Saltbox,
+            &context(),
+            None,
+            Some(&after)
+        )),
         ["Roles moved"]
     );
 }
@@ -264,21 +274,36 @@ fn several_issues_are_joined() {
 #[test]
 fn no_after_file_shows_nothing() {
     assert_eq!(
-        new_entries(Checkout::Saltbox, Some(&[entry("2026-01-01", "a")]), None),
+        new_entries(
+            Checkout::Saltbox,
+            &context(),
+            Some(&[entry("2026-01-01", "a")]),
+            None
+        ),
         []
     );
-    assert_eq!(new_entries(Checkout::Saltbox, None, None), []);
+    assert_eq!(new_entries(Checkout::Saltbox, &context(), None, None), []);
 }
 
 #[test]
 fn no_before_file_or_an_empty_one_shows_every_entry() {
     let after = [entry("2026-01-02", "b"), entry("2026-01-01", "a")];
     assert_eq!(
-        titles(&new_entries(Checkout::Saltbox, None, Some(&after))),
+        titles(&new_entries(
+            Checkout::Saltbox,
+            &context(),
+            None,
+            Some(&after)
+        )),
         ["a", "b"]
     );
     assert_eq!(
-        titles(&new_entries(Checkout::Saltbox, Some(&[]), Some(&after))),
+        titles(&new_entries(
+            Checkout::Saltbox,
+            &context(),
+            Some(&[]),
+            Some(&after)
+        )),
         ["a", "b"]
     );
 }
@@ -293,7 +318,12 @@ fn new_means_a_date_and_title_the_before_file_lacks() {
         entry("2026-01-03", "c"),
     ];
     assert_eq!(
-        titles(&new_entries(Checkout::Saltbox, Some(&before), Some(&after))),
+        titles(&new_entries(
+            Checkout::Saltbox,
+            &context(),
+            Some(&before),
+            Some(&after)
+        )),
         ["b renamed", "c", "b"]
     );
 }
@@ -316,18 +346,27 @@ fn classify_keeps_every_applicable_entry_marking_the_new_ones() {
         listed.into_iter().map(|(a, new)| (a.title, new)).collect()
     };
     assert_eq!(
-        marked(classify(Checkout::Saltbox, Some(&before), Some(&after))),
+        marked(classify(
+            Checkout::Saltbox,
+            &context(),
+            Some(&before),
+            Some(&after)
+        )),
         [("c".into(), true), ("a".into(), false), ("b".into(), true)]
     );
     assert!(
-        classify(Checkout::Saltbox, None, Some(&after))
+        classify(Checkout::Saltbox, &context(), None, Some(&after))
             .iter()
             .all(|(_, new)| *new)
     );
-    assert_eq!(classify(Checkout::Saltbox, Some(&before), None), []);
+    assert_eq!(
+        classify(Checkout::Saltbox, &context(), Some(&before), None),
+        []
+    );
     assert_eq!(
         titles(&only_new(classify(
             Checkout::Saltbox,
+            &context(),
             Some(&before),
             Some(&after)
         ))),
@@ -342,6 +381,7 @@ fn the_identity_is_sb_gos_joined_text() {
     assert_eq!(
         new_entries(
             Checkout::Saltbox,
+            &context(),
             Some(&before),
             Some(&[entry("2026", "x|y")])
         ),
@@ -358,7 +398,12 @@ fn equal_dates_keep_the_files_order() {
         entry("2026-01-02", "third"),
     ];
     assert_eq!(
-        titles(&new_entries(Checkout::Saltbox, None, Some(&after))),
+        titles(&new_entries(
+            Checkout::Saltbox,
+            &context(),
+            None,
+            Some(&after)
+        )),
         ["older", "first", "second", "third"]
     );
 }
@@ -374,14 +419,15 @@ fn a_required_folder_must_be_a_directory() {
         required_folder: path.display().to_string(),
         ..entry("2026-01-01", "a")
     };
-    assert!(applies(Checkout::Saltbox, &gated(dir.path())));
+    assert!(applies(Checkout::Saltbox, &context(), &gated(dir.path())));
     assert!(
-        applies(Checkout::Saltbox, &gated(&link)),
+        applies(Checkout::Saltbox, &context(), &gated(&link)),
         "a link to a directory"
     );
-    assert!(!applies(Checkout::Saltbox, &gated(&file)));
+    assert!(!applies(Checkout::Saltbox, &context(), &gated(&file)));
     assert!(!applies(
         Checkout::Saltbox,
+        &context(),
         &gated(&dir.path().join("missing"))
     ));
 }
@@ -395,10 +441,11 @@ fn a_required_file_must_be_no_directory() {
         required_file: path.display().to_string(),
         ..entry("2026-01-01", "a")
     };
-    assert!(applies(Checkout::Saltbox, &gated(&file)));
-    assert!(!applies(Checkout::Saltbox, &gated(dir.path())));
+    assert!(applies(Checkout::Saltbox, &context(), &gated(&file)));
+    assert!(!applies(Checkout::Saltbox, &context(), &gated(dir.path())));
     assert!(!applies(
         Checkout::Saltbox,
+        &context(),
         &gated(&dir.path().join("missing"))
     ));
 }
@@ -414,10 +461,26 @@ fn with_both_set_both_must_hold() {
         required_file: file.display().to_string(),
         ..entry("2026-01-01", "a")
     };
-    assert!(applies(Checkout::Saltbox, &gated(dir.path(), &file)));
-    assert!(!applies(Checkout::Saltbox, &gated(dir.path(), &missing)));
-    assert!(!applies(Checkout::Saltbox, &gated(&missing, &file)));
-    assert!(applies(Checkout::Saltbox, &entry("2026-01-01", "ungated")));
+    assert!(applies(
+        Checkout::Saltbox,
+        &context(),
+        &gated(dir.path(), &file)
+    ));
+    assert!(!applies(
+        Checkout::Saltbox,
+        &context(),
+        &gated(dir.path(), &missing)
+    ));
+    assert!(!applies(
+        Checkout::Saltbox,
+        &context(),
+        &gated(&missing, &file)
+    ));
+    assert!(applies(
+        Checkout::Saltbox,
+        &context(),
+        &entry("2026-01-01", "ungated")
+    ));
 }
 
 #[test]
@@ -432,7 +495,7 @@ fn a_path_that_cant_be_checked_doesnt_hide_it() {
         required_folder: under_file.display().to_string(),
         ..entry("2026-01-01", "a")
     };
-    assert!(applies(Checkout::Saltbox, &gated));
+    assert!(applies(Checkout::Saltbox, &context(), &gated));
 }
 
 #[test]
@@ -446,16 +509,27 @@ fn gated_entries_are_left_out_of_the_new_ones() {
         entry("2026-01-02", "shown"),
     ];
     assert_eq!(
-        titles(&new_entries(Checkout::Saltbox, None, Some(&after))),
-        ["shown"]
-    );
-    assert_eq!(
-        titles(&new_entries(Checkout::Saltbox, Some(&[]), Some(&after))),
+        titles(&new_entries(
+            Checkout::Saltbox,
+            &context(),
+            None,
+            Some(&after)
+        )),
         ["shown"]
     );
     assert_eq!(
         titles(&new_entries(
             Checkout::Saltbox,
+            &context(),
+            Some(&[]),
+            Some(&after)
+        )),
+        ["shown"]
+    );
+    assert_eq!(
+        titles(&new_entries(
+            Checkout::Saltbox,
+            &context(),
             Some(&[entry("x", "y")]),
             Some(&after)
         )),
@@ -648,12 +722,12 @@ fn applicable_is_every_entry_that_applies_by_date() {
         missing.display()
     );
     let after = parsed(&text);
-    let titles: Vec<String> = applicable(Checkout::Saltbox, Some(&after))
+    let titles: Vec<String> = applicable(Checkout::Saltbox, &context(), Some(&after))
         .into_iter()
         .map(|a| a.title)
         .collect();
     assert_eq!(titles, ["Earlier", "Later"]);
-    assert_eq!(applicable(Checkout::Saltbox, None), []);
+    assert_eq!(applicable(Checkout::Saltbox, &context(), None), []);
 }
 
 /// The viewer's list (tui spec, "Input"): each repository's entries in

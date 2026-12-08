@@ -1109,6 +1109,40 @@ fn check_a_good_file_and_both_checkouts() {
     );
 }
 
+/// `check` says a file's unsupported version once, for the file, and
+/// counts it.
+#[test]
+fn check_names_an_unsupported_version_once() {
+    if !root_gate::requested() {
+        return;
+    }
+    let files = Files::new();
+    files.saltbox_repository(None, SALTBOX_ONE);
+    let file = files.path("versioned.yml");
+    std::fs::write(
+        &file,
+        "schema: 2\nannouncements:\n  - date: \"2027-01-10\"\n    title: \"A\"\n    \
+         message: \"M\"\n  - date: \"2027-01-11\"\n    title: \"B\"\n    message: \"M\"\n",
+    )
+    .expect("file");
+    let out = files.run(&["check", file.to_str().expect("utf-8")]);
+    assert_eq!(out.status.code(), Some(1), "{}", both(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{}:\n  the file's `schema: 2` isn't a version sb supports\n  1 problem\n",
+            file.display()
+        ),
+        "{}",
+        both(&out)
+    );
+    assert!(
+        stderr(&out).contains("announcements check found 1 problem\n"),
+        "{}",
+        both(&out)
+    );
+}
+
 /// A bad file: every problem with its entry, exit 1 and the count; the
 /// migration tag checked against a tags cache fresh for the checkout's
 /// commit, skipped with a note when it isn't; a file that doesn't parse

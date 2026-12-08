@@ -1,5 +1,21 @@
 use super::*;
-use crate::announcements::{Announcement, applies, parse_file};
+use std::path::Path;
+
+use crate::announcements::{Announcement, parse_file};
+
+/// A context whose Saltbox root has no inventory: `{appdata}` is `/opt`.
+fn context() -> Context {
+    Context::new(Path::new("/nonexistent-invented-root"))
+}
+
+/// The entry list decided with [`context`].
+fn decide(list: &[Condition]) -> Decision<'_> {
+    super::decide(list, &context())
+}
+
+fn applies(repo: crate::Checkout, entry: &Announcement) -> bool {
+    crate::announcements::applies(repo, &context(), entry)
+}
 
 /// The conditions of the one entry in a file whose entry has `body`
 /// under `conditions:` (indented as the entry's keys).
@@ -26,6 +42,11 @@ fn invalid(body: &str) -> String {
         Conditions::Invalid(problem) => format!("{}: {}", problem.path, problem.message),
         other => panic!("{body}: {other:?}"),
     }
+}
+
+/// A pattern of `components`, compiled as the decoder compiles them.
+fn pattern(base: Base, components: &[&str]) -> Pattern {
+    compile(path(base, components), "test").unwrap_or_else(|p| panic!("{p:?}"))
 }
 
 fn role(name: &str) -> RoleName {
@@ -66,8 +87,8 @@ fn every_kind_parses() {
         vec![
             Condition::Folder(path(Base::Root, &["srv", "data"])),
             Condition::File(path(Base::Appdata, &["sonarr", "config.xml"])),
-            Condition::FolderMatch(path(Base::Appdata, &["(delugevpn|qbittorrentvpn)\\d*"])),
-            Condition::FileMatch(path(Base::Root, &["srv", "[a-z]+", "x\\.conf"])),
+            Condition::FolderMatch(pattern(Base::Appdata, &["(delugevpn|qbittorrentvpn)\\d*"])),
+            Condition::FileMatch(pattern(Base::Root, &["srv", "[a-z]+", "x\\.conf"])),
             Condition::Role(role("sonarr")),
             Condition::Any(vec![
                 Condition::Role(role("delugevpn")),
@@ -197,7 +218,10 @@ fn a_placeholder_is_known_and_only_first() {
 fn a_regex_repetition_is_not_a_placeholder() {
     assert_eq!(
         valid("      - folder_match: \"/srv/a{2,3}\"\n"),
-        vec![Condition::FolderMatch(path(Base::Root, &["srv", "a{2,3}"]))]
+        vec![Condition::FolderMatch(pattern(
+            Base::Root,
+            &["srv", "a{2,3}"]
+        ))]
     );
 }
 
@@ -641,12 +665,9 @@ fn a_path_that_cannot_be_checked_is_unknown() {
 }
 
 #[test]
-fn placeholders_patterns_and_roles_are_not_resolved_yet() {
+fn roles_are_not_resolved_yet() {
     for condition in [
-        Condition::Folder(path(Base::Appdata, &["x"])),
         Condition::File(path(Base::Role(role("sonarr")), &["config.xml"])),
-        Condition::FolderMatch(path(Base::Root, &["srv", "a+"])),
-        Condition::FileMatch(path(Base::Root, &["srv", "a+"])),
         Condition::Role(role("sonarr")),
     ] {
         assert_eq!(verdict(&condition), Unknown, "{condition:?}");
@@ -704,7 +725,7 @@ fn a_condition_reads_as_written() {
     assert_eq!(path(Base::Root, &[]).to_string(), "/");
     assert_eq!(Condition::Role(role("plex")).kind(), "role");
     assert_eq!(
-        Condition::FileMatch(path(Base::Root, &["x"])).kind(),
+        Condition::FileMatch(pattern(Base::Root, &["x"])).kind(),
         "file_match"
     );
 }
@@ -723,4 +744,520 @@ fn conditions_decide_an_entry_over_the_legacy_keys() {
         ..Default::default()
     };
     assert!(!applies(repo, &entry), "failing conditions hide it");
+}
+
+#[test]
+fn a_pattern_compiles_each_component_that_has_metacharacters() {
+    let Condition::FolderMatch(found) =
+        &valid("      - folder_match: \"/srv/data/(a|b)\\\\d+\"\n")[0]
+    else {
+        panic!("a folder_match");
+    };
+    assert_eq!(found.to_string(), "/srv/data/(a|b)\\d+");
+    let kinds = found.regex.clone();
+    assert_eq!(
+        kinds,
+        [false, false, true],
+        "srv and data are joined as they are"
+    );
+}
+
+#[test]
+fn a_component_that_reads_as_its_own_text_is_joined() {
+    let Condition::FolderMatch(found) =
+        &valid("      - folder_match: \"/srv/sonarr-4k/a#b&c~d/x+\"\n")[0]
+    else {
+        panic!("a folder_match");
+    };
+    let kinds = found.regex.clone();
+    assert_eq!(
+        kinds,
+        [false, false, false, true],
+        "-, #, & and ~ mean nothing outside a class"
+    );
+    let Condition::FolderMatch(escaped) = &valid("      - folder_match: \"/srv/\\\\.\\\\.\"\n")[0]
+    else {
+        panic!("a folder_match");
+    };
+    assert_eq!(
+        escaped.regex,
+        [false, true],
+        "an escape is matched, never joined as the text it stands for"
+    );
+}
+
+#[test]
+fn a_deeply_nested_component_fails_on_one_line() {
+    for depth in 190..=260 {
+        let component = format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
+        let result = compile(path(Base::Root, &["srv", &component]), "test");
+        if let Err(problem) = result {
+            assert!(
+                !problem.message.contains('\n'),
+                "{depth}: {}",
+                problem.message
+            );
+        }
+    }
+    assert!(
+        compile(
+            path(
+                Base::Root,
+                &[&format!("{}a{}", "(".repeat(250), ")".repeat(250))]
+            ),
+            "test"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_component_is_anchored_at_both_ends() {
+    assert_eq!(
+        invalid("      - folder_match: \"/srv/a)|(?:.*\"\n"),
+        "conditions[0].folder_match: `/srv/a)|(?:.*` component `a)|(?:.*` doesn't compile: \
+         unopened group"
+    );
+    let dir = tempfile::tempdir().expect("temp dir");
+    folder(dir.path(), "qbittorrentvpn2");
+    folder(dir.path(), "ab");
+    let verdict_of =
+        |tail: &str| decide(&[Condition::FolderMatch(under(dir.path(), &[tail]))]).verdict;
+    assert_eq!(verdict_of("bit.*"), Fails, "anchored at the start");
+    assert_eq!(verdict_of("qbit"), Fails, "anchored at the end");
+    assert_eq!(verdict_of("a|bc"), Fails, "the alternation is grouped");
+    assert_eq!(verdict_of("ab|c"), Holds);
+}
+
+#[test]
+fn patterns_are_equal_when_written_alike() {
+    let written = |text: &str| compile(path(Base::Root, &["srv", text]), "test").expect("compiles");
+    assert_eq!(written("a+"), written("a+"));
+    assert_ne!(written("a+"), written("b+"));
+}
+
+#[test]
+fn a_verbose_component_compiles_whole() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    folder(dir.path(), "a");
+    let pattern = under(dir.path(), &["(?x)a#c"]);
+    assert_eq!(pattern.regex.last(), Some(&true));
+    assert_eq!(decide(&[Condition::FolderMatch(pattern)]).verdict, Holds);
+}
+
+#[test]
+fn paths_and_patterns_longer_than_linux_allows_are_invalid() {
+    let name = "a".repeat(256);
+    assert_eq!(
+        invalid(&format!("      - folder: \"/srv/{name}\"\n")),
+        format!("conditions[0].folder: `/srv/{name}` has a component longer than 255 bytes")
+    );
+    assert!(matches!(
+        &valid(&format!(
+            "      - file_match: \"/srv/{}\"\n",
+            "a".repeat(255)
+        ))[0],
+        Condition::FileMatch(_)
+    ));
+    let long = "/a".repeat(2049);
+    assert_eq!(
+        invalid(&format!("      - folder_match: \"{long}\"\n")),
+        "conditions[0].folder_match: the value is longer than 4096 bytes"
+    );
+    assert!(matches!(
+        &valid(&format!(
+            "      - folder_match: \"{}\"\n",
+            "/a".repeat(2048)
+        ))[0],
+        Condition::FolderMatch(_)
+    ));
+}
+
+#[test]
+fn a_regex_compiles_within_its_size_limit() {
+    assert_eq!(
+        invalid("      - folder_match: \"/srv/.{0,50000}\"\n"),
+        "conditions[0].folder_match: `/srv/.{0,50000}` component `.{0,50000}` doesn't compile: \
+         it compiles to more than the 65536-byte limit"
+    );
+    assert!(matches!(
+        &valid("      - folder_match: \"/srv/[a-z0-9._-]{1,255}\"\n")[0],
+        Condition::FolderMatch(_)
+    ));
+}
+
+#[test]
+fn a_long_run_of_literal_components_is_joined_without_recursing() {
+    let tail: Vec<String> = std::iter::repeat_n("a".to_string(), 2000)
+        .chain(["x.".to_string()])
+        .collect();
+    let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
+    let pattern = compile(path(Base::Root, &tail), "test").expect("compiles");
+    let verdict = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || decide(&[Condition::FolderMatch(pattern)]).verdict)
+        .expect("thread")
+        .join()
+        .expect("no overflow");
+    assert_eq!(verdict, Fails);
+}
+
+#[test]
+fn a_pattern_that_does_not_compile_is_invalid() {
+    assert_eq!(
+        invalid("      - folder_match: \"/srv/(a\"\n"),
+        "conditions[0].folder_match: `/srv/(a` component `(a` doesn't compile: unclosed group"
+    );
+    assert_eq!(
+        invalid("      - file_match: \"{appdata}/x/a{2,1}\"\n"),
+        "conditions[0].file_match: `{appdata}/x/a{2,1}` component `a{2,1}` doesn't compile: \
+         invalid repetition count range, the start must be <= the end"
+    );
+}
+
+/// `name` under `dir`, made a folder.
+fn folder(dir: &Path, name: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::create_dir_all(&path).expect("folder");
+    path
+}
+
+/// `name` under `dir`, made a file.
+fn file(dir: &Path, name: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, "x").expect("file");
+    path
+}
+
+/// A pattern rooted at `dir`, whose own components are joined as they
+/// are whatever characters the temporary directory's path has, with
+/// `tail` compiled after it.
+fn under(dir: &Path, tail: &[&str]) -> Pattern {
+    let head = rooted(dir);
+    let compiled = compile(path(Base::Root, tail), "test").expect("compiles");
+    let mut regex = vec![false; head.components.len()];
+    regex.extend(compiled.regex);
+    let mut spec = head;
+    spec.components.extend(compiled.spec.components);
+    Pattern { spec, regex }
+}
+
+fn matched(condition: &Condition) -> (Verdict, Option<std::path::PathBuf>) {
+    let decision = decide(std::slice::from_ref(condition));
+    (decision.verdict, decision.deciding.and_then(|d| d.path))
+}
+
+#[test]
+fn a_pattern_holds_at_the_first_match_of_its_kind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let qbit = folder(dir.path(), "qbittorrentvpn2");
+    file(dir.path(), "delugevpn");
+    let config = file(&qbit, "qBittorrent.conf");
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(
+            dir.path(),
+            &["(delugevpn|qbittorrentvpn)\\d*"]
+        ))),
+        (Holds, Some(qbit.clone())),
+        "delugevpn is a file, so the folder is qbittorrentvpn2"
+    );
+    assert_eq!(
+        matched(&Condition::FileMatch(under(
+            dir.path(),
+            &["qbit.*", "qBittorrent\\.conf"]
+        ))),
+        (Holds, Some(config))
+    );
+    assert_eq!(
+        matched(&Condition::FileMatch(under(dir.path(), &["qbit.*"]))).0,
+        Fails,
+        "the wrong kind"
+    );
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(dir.path(), &["qbit"]))).0,
+        Fails,
+        "anchored: a prefix doesn't match"
+    );
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(dir.path(), &["QBIT.*"]))).0,
+        Fails,
+        "case-sensitive"
+    );
+}
+
+#[test]
+fn literal_components_are_joined_and_regex_components_read_their_parent() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = folder(dir.path(), "a/b1/c/d");
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(
+            dir.path(),
+            &["a", "b\\d", "c", "d"]
+        ))),
+        (Holds, Some(target))
+    );
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(
+            dir.path(),
+            &["missing", "b\\d"]
+        )))
+        .0,
+        Fails,
+        "a parent that doesn't exist"
+    );
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(
+            dir.path(),
+            &["a", "b\\d", "missing"]
+        )))
+        .0,
+        Fails
+    );
+    file(dir.path(), "a/plain");
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(
+            dir.path(),
+            &["a", "plai.", "x"]
+        )))
+        .0,
+        Fails,
+        "a file where a parent should be fails that branch"
+    );
+}
+
+#[test]
+fn a_link_is_followed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    folder(dir.path(), "real/inner");
+    std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link1")).expect("link");
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(
+            dir.path(),
+            &["link\\d", "inn.r"]
+        ))),
+        (Holds, Some(dir.path().join("link1/inner")))
+    );
+}
+
+#[test]
+fn a_name_that_is_not_utf8_matches_as_bytes() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let name = std::ffi::OsStr::from_bytes(b"keep\xff");
+    std::fs::create_dir(dir.path().join(name)).expect("folder");
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(dir.path(), &["keep."]))),
+        (Holds, Some(dir.path().join(name)))
+    );
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(dir.path(), &["kee\\w\\xFF"]))).0,
+        Holds,
+        "a byte escape"
+    );
+}
+
+#[test]
+fn an_unreadable_directory_is_unknown_unless_another_branch_matches() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::os::unix::fs::symlink(dir.path().join("loop1"), dir.path().join("loop1")).expect("link");
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(
+            dir.path(),
+            &["loop\\d", "x."]
+        )))
+        .0,
+        Unknown,
+        "the loop can't be read"
+    );
+    folder(dir.path(), "loop2/xy");
+    assert_eq!(
+        matched(&Condition::FolderMatch(under(
+            dir.path(),
+            &["loop\\d", "x."]
+        )))
+        .0,
+        Holds,
+        "another branch matches"
+    );
+}
+
+#[test]
+fn the_walk_stops_at_its_cap_and_answers_unknown() {
+    assert_eq!(MAX_ENTRIES, 10_000);
+    let dir = tempfile::tempdir().expect("temp dir");
+    for n in 0..6 {
+        file(dir.path(), &format!("f{n}"));
+    }
+    let wanted = Condition::FolderMatch(under(dir.path(), &["f\\d"]));
+    let cap = |entries| {
+        let decision = super::decide_capped(std::slice::from_ref(&wanted), &context(), entries);
+        decision.verdict
+    };
+    assert_eq!(cap(6), Fails, "all six read, no folder");
+    assert_eq!(cap(5), Unknown, "the cap reached with no match");
+    folder(dir.path(), "f9");
+    assert_eq!(cap(7), Holds);
+}
+
+#[test]
+fn the_cap_counts_every_directory_a_pattern_reads() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    for parent in ["a", "b"] {
+        folder(dir.path(), parent);
+        for n in 0..3 {
+            file(dir.path(), &format!("{parent}/f{n}"));
+        }
+    }
+    let wanted = Condition::FolderMatch(under(dir.path(), &[".", "f\\d"]));
+    let cap =
+        |entries| super::decide_capped(std::slice::from_ref(&wanted), &context(), entries).verdict;
+    assert_eq!(cap(8), Fails, "two in the root, three in each folder");
+    assert_eq!(cap(7), Unknown);
+}
+
+#[test]
+fn a_run_shares_one_budget_across_its_patterns() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    for n in 0..6 {
+        file(dir.path(), &format!("f{n}"));
+    }
+    let context = context();
+    context.entries.set(8);
+    let none = Condition::FileMatch(under(dir.path(), &[".*\\.none"]));
+    // `any`, so the second is decided after the first fails.
+    let list = [Condition::Any(vec![none.clone(), none])];
+    let decision = super::decide(&list, &context);
+    assert_eq!(decision.verdict, Unknown, "the second reads only two");
+    assert_eq!(context.remaining(), 0);
+    let context = super::Context::new(Path::new("/nonexistent-invented-root"));
+    context.entries.set(20);
+    let one = [Condition::FileMatch(under(dir.path(), &[".*\\.none"]))];
+    assert_eq!(super::decide(&one, &context).verdict, Fails);
+    assert_eq!(context.remaining(), 14, "one walk spends what it read");
+    assert_eq!(super::MAX_RUN_ENTRIES, 100_000);
+}
+
+#[test]
+fn a_match_that_cannot_be_checked_is_unknown() {
+    let dir = scene();
+    let wanted = Condition::FolderMatch(under(dir.path(), &["loo."]));
+    assert_eq!(decide(std::slice::from_ref(&wanted)).verdict, Unknown);
+}
+
+/// A context whose inventory holds `text` (none when `None`).
+fn inventory(text: Option<&str>) -> (tempfile::TempDir, Context) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    if let Some(text) = text {
+        let file = dir.path().join("inventories/host_vars/localhost.yml");
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+        std::fs::write(file, text).expect("inventory");
+    }
+    let context = Context::new(dir.path());
+    (dir, context)
+}
+
+#[test]
+fn an_inventory_that_cannot_be_read_leaves_appdata_unknown() {
+    let (dir, context) = inventory(None);
+    let file = dir.path().join("inventories/host_vars/localhost.yml");
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+    std::fs::write(&file, b"server_appdata_path: /srv/\xFF\n").expect("inventory");
+    assert_eq!(context.appdata(), None);
+}
+
+fn appdata(text: Option<&str>) -> Option<std::path::PathBuf> {
+    let (_dir, context) = inventory(text);
+    context.appdata().map(Path::to_path_buf)
+}
+
+#[test]
+fn appdata_is_read_strictly() {
+    let opt = Some(std::path::PathBuf::from("/opt"));
+    assert_eq!(
+        appdata(Some("server_appdata_path: \"srv/data\"\n")),
+        None,
+        "relative"
+    );
+    assert_eq!(appdata(None), opt, "no inventory");
+    assert_eq!(appdata(Some("other: 1\n")), opt, "not set");
+    assert_eq!(
+        appdata(Some("server_appdata_path: /srv/data\n")),
+        Some("/srv/data".into())
+    );
+    assert_eq!(
+        appdata(Some("server_appdata_path: \"/srv/data/\"\n")),
+        Some("/srv/data".into())
+    );
+    assert_eq!(
+        appdata(Some("server_appdata_path: \'/srv//data\'\n")),
+        Some("/srv/data".into())
+    );
+    assert_eq!(
+        appdata(Some("server_appdata_path: !unsafe /srv/data\n")),
+        Some("/srv/data".into())
+    );
+    for text in [
+        "server_appdata_path:\n",
+        "server_appdata_path: ~\n",
+        "server_appdata_path: 1_000\n",
+        "server_appdata_path: yes\n",
+        "server_appdata_path: srv/data\n",
+        "server_appdata_path: \"{{ server_root_path }}/opt\"\n",
+        "server_appdata_path: [/srv]\n",
+        "server_appdata_path: !custom /srv\n",
+        "server_appdata_path: /a\nserver_appdata_path: /b\n",
+        "server_appdata_path: \"/a\n",
+    ] {
+        assert_eq!(appdata(Some(text)), None, "{text}");
+    }
+}
+
+#[test]
+fn appdata_is_read_once_per_context() {
+    let (dir, context) = inventory(Some("server_appdata_path: /srv/one\n"));
+    assert_eq!(context.appdata(), Some(Path::new("/srv/one")));
+    std::fs::write(
+        dir.path().join("inventories/host_vars/localhost.yml"),
+        "server_appdata_path: /srv/two\n",
+    )
+    .expect("rewrite");
+    assert_eq!(context.appdata(), Some(Path::new("/srv/one")));
+}
+
+#[test]
+fn appdata_paths_and_patterns_start_at_the_inventorys_value() {
+    let data = tempfile::tempdir().expect("data");
+    let sonarr = folder(data.path(), "sonarr");
+    let config = file(&sonarr, "config.xml");
+    let (_dir, context) = inventory(Some(&format!(
+        "server_appdata_path: {}\n",
+        data.path().display()
+    )));
+    let decided = |condition: Condition| {
+        let decision = super::decide(std::slice::from_ref(&condition), &context);
+        (decision.verdict, decision.deciding.and_then(|d| d.path))
+    };
+    assert_eq!(
+        decided(Condition::File(path(
+            Base::Appdata,
+            &["sonarr", "config.xml"]
+        ))),
+        (Holds, Some(config))
+    );
+    assert_eq!(
+        decided(Condition::FolderMatch(pattern(Base::Appdata, &["son.rr"]))),
+        (Holds, Some(sonarr))
+    );
+    assert_eq!(
+        decided(Condition::Folder(path(Base::Appdata, &[]))).0,
+        Holds,
+        "{{appdata}} alone"
+    );
+    let (_dir, unknown) = inventory(Some("server_appdata_path: yes\n"));
+    let sonarr = [Condition::Folder(path(Base::Appdata, &["sonarr"]))];
+    let decision = super::decide(&sonarr, &unknown);
+    assert_eq!(
+        decision.verdict, Unknown,
+        "an inventory sb can't read exactly"
+    );
 }

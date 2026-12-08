@@ -10,8 +10,13 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use sb_ops::Checkout;
-use sb_ops::announcements::conditions::{Conditions, Problem};
+use sb_ops::announcements::conditions::{Conditions, Context, Problem};
 use sb_ops::announcements::{Announcement, applies, load};
+
+/// A context whose Saltbox root has no inventory.
+fn context() -> Context {
+    Context::new(std::path::Path::new("/nonexistent-invented-root"))
+}
 
 /// A log writer the test can read back (as sb-config's `facts_log.rs`).
 #[derive(Clone, Default)]
@@ -57,7 +62,7 @@ fn a_hidden_entry_names_itself_and_its_problem() {
         }),
         ..Announcement::default()
     };
-    let text = logged(|| assert!(!applies(Checkout::Saltbox, &entry)));
+    let text = logged(|| assert!(!applies(Checkout::Saltbox, &context(), &entry)));
     assert_eq!(text.lines().count(), 1, "{text}");
     for part in [
         "WARN",
@@ -127,7 +132,7 @@ fn a_decided_entry_names_its_result_and_deciding_condition() {
     )
     .expect("write");
     let entries = load(&path).expect("load").expect("a file");
-    let text = logged(|| assert!(!applies(Checkout::Sandbox, &entries[0])));
+    let text = logged(|| assert!(!applies(Checkout::Sandbox, &context(), &entries[0])));
     assert_eq!(text.lines().count(), 1, "{text}");
     for part in [
         "INFO",
@@ -152,7 +157,7 @@ fn an_entry_without_conditions_adds_no_record() {
         title: "Invented title".to_string(),
         ..Announcement::default()
     };
-    let text = logged(|| assert!(applies(Checkout::Saltbox, &entry)));
+    let text = logged(|| assert!(applies(Checkout::Saltbox, &context(), &entry)));
     assert_eq!(text, "");
 }
 
@@ -173,7 +178,7 @@ fn a_not_shows_its_leafs_own_answer_and_absent_fields_are_left_out() {
     )
     .expect("write");
     let entries = load(&path).expect("load").expect("a file");
-    let text = logged(|| assert!(!applies(Checkout::Saltbox, &entries[0])));
+    let text = logged(|| assert!(!applies(Checkout::Saltbox, &context(), &entries[0])));
     for part in [
         "result=fails",
         "leaf=holds",
@@ -181,7 +186,7 @@ fn a_not_shows_its_leafs_own_answer_and_absent_fields_are_left_out() {
     ] {
         assert!(text.contains(part), "{part} in {text}");
     }
-    let text = logged(|| assert!(applies(Checkout::Saltbox, &entries[1])));
+    let text = logged(|| assert!(applies(Checkout::Saltbox, &context(), &entries[1])));
     assert!(text.contains("result=holds"), "{text}");
     for absent in ["kind=", "value=", "leaf=", "path="] {
         assert!(!text.contains(absent), "{absent} in {text}");

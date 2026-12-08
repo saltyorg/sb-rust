@@ -26,6 +26,11 @@ sb-cli-core.workspace = true
 sb-config.workspace = true
 # The loaded file's nodes, walked as yaml.v3 decodes into sb-go's types.
 saphyr.workspace = true
+# Announcement patterns: a regex per path component, matched as bytes,
+# and regex-syntax's one-line reason a component doesn't compile (the
+# announcement-conditions spec, "Tech Stack").
+regex.workspace = true
+regex-syntax.workspace = true
 # `sb announcements`' runner step (term-ui).
 sb-term-ui.workspace = true
 # Display widths of bench's tables, for its rules' length (console is

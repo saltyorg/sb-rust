@@ -13,6 +13,9 @@ use sb_config::scalar::{Value, resolve};
 
 use super::{get, kind, null, untagged};
 
+mod walk;
+pub use walk::{Context, MAX_ENTRIES, MAX_RUN_ENTRIES};
+
 /// Nesting limit: a condition in `conditions` is at depth 1, and each
 /// `any`, `all` or `not` adds one.
 pub const MAX_DEPTH: usize = 4;
@@ -47,8 +50,8 @@ pub enum Conditions {
 pub enum Condition {
     Folder(PathSpec),
     File(PathSpec),
-    FolderMatch(PathSpec),
-    FileMatch(PathSpec),
+    FolderMatch(Pattern),
+    FileMatch(Pattern),
     Role(RoleName),
     Any(Vec<Condition>),
     All(Vec<Condition>),
@@ -71,14 +74,147 @@ pub struct PathSpec {
 pub struct RoleName(String);
 
 impl PathSpec {
-    /// The path, when it starts at `/`.
-    fn root_path(&self) -> Option<PathBuf> {
-        (self.base == Base::Root).then(|| {
-            std::iter::once("/")
-                .chain(self.components.iter().map(String::as_str))
-                .collect()
-        })
+    /// Where the path starts in this run: `/`, `{appdata}`'s value, or
+    /// none when sb can't tell (`{appdata}` unread, `{role:…}` not
+    /// resolved yet).
+    fn start(&self, context: &Context) -> Option<PathBuf> {
+        match &self.base {
+            Base::Root => Some(PathBuf::from("/")),
+            Base::Appdata => context.appdata().map(PathBuf::from),
+            Base::Role(_) => None,
+        }
     }
+
+    /// The whole path in this run, as [`PathSpec::start`] has it.
+    fn resolved(&self, context: &Context) -> Option<PathBuf> {
+        let mut path = self.start(context)?;
+        path.extend(&self.components);
+        Some(path)
+    }
+}
+
+/// A pattern: its path, and for each component whether it is matched by
+/// a regex (the spec's "Paths and patterns") or joined as it is. Only the
+/// decoder builds one ([`compile`]), having checked that each regex
+/// compiles; the walk compiles a component again only when it reaches
+/// it, so a file's patterns don't all stay compiled for the run.
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    spec: PathSpec,
+    regex: Vec<bool>,
+}
+
+/// Two patterns are equal when written alike: a regex compiles to the
+/// same one from the same text.
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.spec == other.spec
+    }
+}
+
+impl Eq for Pattern {}
+
+impl fmt::Display for Pattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.spec.fmt(f)
+    }
+}
+
+impl Pattern {
+    /// Whether no component has a metacharacter, so a `folder` or `file`
+    /// says the same (`check`'s hint).
+    pub(crate) fn is_literal(&self) -> bool {
+        !self.regex.contains(&true)
+    }
+}
+
+/// How deep a component's groups and classes may nest. Below regex's own
+/// limit (250), so a component that parses alone also compiles inside
+/// `^(?:…)$`, and the reason it doesn't is always regex-syntax's one line.
+const NEST_LIMIT: u32 = 200;
+
+/// The most a component's regex may compile to (the spec's "Limits"):
+/// enough for any name pattern (`[a-z0-9._-]{1,255}` is well under it),
+/// and small enough that a file of patterns can't exhaust memory.
+const REGEX_SIZE: usize = 64 * 1024;
+
+/// The longest component and the longest path or pattern (Linux's
+/// `NAME_MAX` and `PATH_MAX`): nothing longer can exist, so a longer one
+/// is a mistake (the spec's "Limits").
+const MAX_NAME: usize = 255;
+const MAX_PATH: usize = 4096;
+
+/// `component` parsed alone, with Unicode off, so a name is matched as
+/// its bytes (else the reason, on one line), `.` matching any byte but `\n`
+/// (<https://docs.rs/regex/1.13.1/regex/bytes/index.html>).
+fn parse(component: &str) -> Result<regex_syntax::hir::Hir, String> {
+    regex_syntax::ParserBuilder::new()
+        .unicode(false)
+        .utf8(false)
+        .nest_limit(NEST_LIMIT)
+        .build()
+        .parse(component)
+        .map_err(|err| match err {
+            regex_syntax::Error::Parse(err) => err.kind().to_string(),
+            regex_syntax::Error::Translate(err) => err.kind().to_string(),
+            other => other.to_string(),
+        })
+}
+
+/// `hir` compiled as it is matched, anchored at both ends, within
+/// [`REGEX_SIZE`]. The anchors are added to the parsed component, not to
+/// its text, so nothing inside it can undo them (`a)|(?:.*` doesn't
+/// parse) or swallow them (`(?x)a#c`'s comment would, in text). The
+/// parsed form's text is a regex that parses back to the same thing
+/// (<https://docs.rs/regex-syntax/0.8.11/regex_syntax/hir/struct.Hir.html#impl-Display-for-Hir>).
+fn build(hir: regex_syntax::hir::Hir) -> Result<regex::bytes::Regex, regex::Error> {
+    use regex_syntax::hir::{Hir, Look};
+    let anchored = Hir::concat(vec![Hir::look(Look::Start), hir, Hir::look(Look::End)]);
+    regex::bytes::RegexBuilder::new(&anchored.to_string())
+        .unicode(false)
+        .size_limit(REGEX_SIZE)
+        .build()
+}
+
+/// `spec`'s components checked, for the condition at `path`.
+///
+/// Each component is [`parse`]d alone first. One that
+/// parses to a literal equal to its own text has no metacharacters there
+/// (`sonarr-4k`: regex-syntax's `is_meta_character` also counts `-`, `#`,
+/// `&` and `~`, which mean nothing outside a class) and is joined as it
+/// is. An escape is never joined as what it stands for (`\.\.` would be
+/// `..`). Any other must [`build`]; the regex is dropped here. The reason
+/// a component doesn't compile is on one line, as sb-config words regex
+/// errors: the syntax error's kind, or the size limit. Why not
+/// sb-config's helper: it compiles `regex::Regex` with Unicode on.
+pub(super) fn compile(spec: PathSpec, path: &str) -> Result<Pattern, Problem> {
+    let regex = spec
+        .components
+        .iter()
+        .map(|component| {
+            let fault = |reason: String| {
+                problem(
+                    path,
+                    format!("`{spec}` component `{component}` doesn't compile: {reason}"),
+                )
+            };
+            let hir = parse(component).map_err(fault)?;
+            if let regex_syntax::hir::HirKind::Literal(literal) = hir.kind()
+                && *literal.0 == *component.as_bytes()
+            {
+                return Ok(false);
+            }
+            build(hir).map(|_| true).map_err(|err| {
+                fault(match err {
+                    regex::Error::CompiledTooBig(limit) => {
+                        format!("it compiles to more than the {limit}-byte limit")
+                    }
+                    other => other.to_string(),
+                })
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Pattern { spec, regex })
 }
 
 /// As written: `{appdata}/a`, `{role:x}`, `/srv/a`.
@@ -229,19 +365,31 @@ pub(crate) struct Deciding<'a> {
 /// An entry's `conditions`, every one of which must hold: Kleene's `all`
 /// (the spec's "Deciding an entry").
 #[must_use]
-pub(crate) fn decide(list: &[Condition]) -> Decision<'_> {
-    combine(list, Verdict::Fails)
+pub(crate) fn decide<'a>(list: &'a [Condition], context: &Context) -> Decision<'a> {
+    decide_capped(list, context, MAX_ENTRIES)
+}
+
+/// [`decide`], each pattern reading at most `entries` directory entries.
+fn decide_capped<'a>(list: &'a [Condition], context: &Context, entries: usize) -> Decision<'a> {
+    combine(list, Verdict::Fails, &Env { context, entries })
+}
+
+/// What a condition is decided with: the run's context, and the entries
+/// each pattern may read.
+struct Env<'c> {
+    context: &'c Context,
+    entries: usize,
 }
 
 /// `any` (`decisive` holds) or `all` (`decisive` fails) over `list` in
 /// three-valued logic: the first member that answers `decisive` decides,
 /// and the rest aren't checked; else the first unknown one; else the
 /// first member, all of whose verdicts are the other answer.
-fn combine(list: &[Condition], decisive: Verdict) -> Decision<'_> {
+fn combine<'a>(list: &'a [Condition], decisive: Verdict, env: &Env<'_>) -> Decision<'a> {
     let mut unknown = None;
     let mut first = None;
     for condition in list {
-        let (verdict, deciding) = condition.decide();
+        let (verdict, deciding) = condition.decide(env);
         if verdict == decisive {
             return Decision {
                 verdict,
@@ -266,6 +414,44 @@ fn combine(list: &[Condition], decisive: Verdict) -> Decision<'_> {
     }
 }
 
+/// `check`'s hints for an entry's `list`: each pattern with no
+/// metacharacters, at its path, pointing at the kind that says the same.
+pub(crate) fn hints(list: &[Condition]) -> Vec<String> {
+    fn visit(condition: &Condition, path: &str, found: &mut Vec<String>) {
+        match condition {
+            Condition::FolderMatch(pattern) | Condition::FileMatch(pattern)
+                if pattern.is_literal() =>
+            {
+                let plain = if matches!(condition, Condition::FolderMatch(_)) {
+                    "folder"
+                } else {
+                    "file"
+                };
+                found.push(format!(
+                    "{path}.{}: `{pattern}` has no metacharacters; use `{plain}`",
+                    condition.kind()
+                ));
+            }
+            Condition::Any(list) | Condition::All(list) => {
+                for (index, member) in list.iter().enumerate() {
+                    visit(
+                        member,
+                        &format!("{path}.{}[{index}]", condition.kind()),
+                        found,
+                    );
+                }
+            }
+            Condition::Not(inner) => visit(inner, &format!("{path}.not"), found),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for (index, condition) in list.iter().enumerate() {
+        visit(condition, &format!("conditions[{index}]"), &mut found);
+    }
+    found
+}
+
 impl Condition {
     /// The kind's key, as written in the file.
     #[must_use]
@@ -287,10 +473,8 @@ impl Condition {
     #[must_use]
     pub(crate) fn value(&self) -> String {
         match self {
-            Self::Folder(path)
-            | Self::File(path)
-            | Self::FolderMatch(path)
-            | Self::FileMatch(path) => path.to_string(),
+            Self::Folder(path) | Self::File(path) => path.to_string(),
+            Self::FolderMatch(pattern) | Self::FileMatch(pattern) => pattern.to_string(),
             Self::Role(name) => name.0.clone(),
             Self::Any(_) | Self::All(_) | Self::Not(_) => String::new(),
         }
@@ -298,10 +482,11 @@ impl Condition {
 
     /// This condition's verdict and the leaf that gave it.
     ///
-    /// `{appdata}`, `{role:…}`, patterns and `role` aren't resolved yet:
-    /// unknown, so an entry that uses them is shown (the spec's rule for
-    /// what sb can't tell).
-    fn decide(&self) -> (Verdict, Deciding<'_>) {
+    /// A path that can't start (`{appdata}` sb can't read exactly), and
+    /// `{role:…}` and `role`, which aren't resolved yet, are unknown, so
+    /// an entry that uses them is shown (the spec's rule for what sb
+    /// can't tell).
+    fn decide(&self, env: &Env<'_>) -> (Verdict, Deciding<'_>) {
         let leaf = |verdict, path| {
             (
                 verdict,
@@ -313,27 +498,40 @@ impl Condition {
             )
         };
         match self {
-            Self::Folder(spec) | Self::File(spec) => match spec.root_path() {
+            Self::Folder(spec) | Self::File(spec) => match spec.resolved(env.context) {
                 Some(path) => leaf(kind_at(&path, matches!(self, Self::Folder(_))), Some(path)),
                 None => leaf(Verdict::Unknown, None),
             },
-            Self::FolderMatch(_) | Self::FileMatch(_) | Self::Role(_) => {
-                leaf(Verdict::Unknown, None)
+            Self::FolderMatch(pattern) | Self::FileMatch(pattern) => {
+                let Some(start) = pattern.spec.start(env.context) else {
+                    return leaf(Verdict::Unknown, None);
+                };
+                let budget = env.entries.min(env.context.remaining());
+                let mut walk = walk::Walk::new(
+                    &pattern.spec.components,
+                    &pattern.regex,
+                    matches!(self, Self::FolderMatch(_)),
+                    budget,
+                );
+                let (verdict, path) = walk.run(start);
+                env.context.spend(budget - walk.budget());
+                leaf(verdict, path)
             }
+            Self::Role(_) => leaf(Verdict::Unknown, None),
             Self::Any(list) | Self::All(list) => {
                 let decisive = if matches!(self, Self::Any(_)) {
                     Verdict::Holds
                 } else {
                     Verdict::Fails
                 };
-                let decision = combine(list, decisive);
+                let decision = combine(list, decisive, env);
                 match decision.deciding {
                     Some(deciding) => (decision.verdict, deciding),
                     None => leaf(decision.verdict, None),
                 }
             }
             Self::Not(inner) => {
-                let (verdict, deciding) = inner.decide();
+                let (verdict, deciding) = inner.decide(env);
                 (!verdict, deciding)
             }
         }
@@ -397,8 +595,14 @@ fn condition(node: &MarkedYamlOwned, path: &str, depth: usize) -> Result<Conditi
     match key.as_str() {
         "folder" => Ok(Condition::Folder(path_spec(value, &here)?)),
         "file" => Ok(Condition::File(path_spec(value, &here)?)),
-        "folder_match" => Ok(Condition::FolderMatch(path_spec(value, &here)?)),
-        "file_match" => Ok(Condition::FileMatch(path_spec(value, &here)?)),
+        "folder_match" => Ok(Condition::FolderMatch(compile(
+            path_spec(value, &here)?,
+            &here,
+        )?)),
+        "file_match" => Ok(Condition::FileMatch(compile(
+            path_spec(value, &here)?,
+            &here,
+        )?)),
         "role" => Ok(Condition::Role(role_name(string(value, &here)?, &here)?)),
         "any" | "all" => {
             let members = match value.filter(|n| !null(n)) {
@@ -502,6 +706,12 @@ fn holds_placeholder(component: &str) -> bool {
 /// (<https://doc.rust-lang.org/std/path/struct.Path.html#method.components>).
 fn path_spec(node: Option<&MarkedYamlOwned>, path: &str) -> Result<PathSpec, Problem> {
     let text = string(node, path)?;
+    if text.len() > MAX_PATH {
+        return Err(problem(
+            path,
+            format!("the value is longer than {MAX_PATH} bytes"),
+        ));
+    }
     let (base, rest) = if let Some(rest) = text.strip_prefix('/') {
         (Base::Root, Some(rest))
     } else {
@@ -533,6 +743,9 @@ fn path_spec(node: Option<&MarkedYamlOwned>, path: &str) -> Result<PathSpec, Pro
         let fault = match component {
             "" => Some("has an empty component".to_string()),
             "." | ".." => Some(format!("has a `{component}` component")),
+            _ if component.len() > MAX_NAME => {
+                Some(format!("has a component longer than {MAX_NAME} bytes"))
+            }
             _ if holds_placeholder(component) => {
                 Some("has a placeholder that isn't its whole first component".to_string())
             }

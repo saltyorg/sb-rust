@@ -17,6 +17,7 @@ use sb_cli_core::cancel::Shutdown;
 use sb_cli_core::config::read_small;
 use sb_cli_core::exit;
 
+use super::conditions::{self, Conditions};
 use super::{Announcement, own_file, parse_file};
 use crate::Checkout;
 
@@ -128,6 +129,18 @@ pub fn problems(entries: &[Announcement], repo: Checkout, tags: &Tags) -> Vec<Pr
                 add(format!("`{field}` '{}' has a '..' component", shown(value)));
             }
         }
+        match &entry.conditions {
+            Conditions::Invalid(problem) => {
+                add(shown(&format!("{}: {}", problem.path, problem.message)));
+            }
+            Conditions::Valid(list) => {
+                for hint in conditions::hints(list) {
+                    add(shown(&hint));
+                }
+            }
+            // A file's version is the file's problem (`version_problem`).
+            Conditions::None | Conditions::Unknown(_) => {}
+        }
         for problem in sb_tui::markdown::problems(&entry.message) {
             add(shown(&problem.to_string()));
         }
@@ -151,6 +164,18 @@ pub fn problems(entries: &[Announcement], repo: Checkout, tags: &Tags) -> Vec<Pr
         }
     }
     found
+}
+
+/// The file's own problem when its `schema:` isn't a version sb supports
+/// (the announcement-conditions spec's "Version" rule): every entry then
+/// carries it, so it is said once, for the file. A file with no entries
+/// shows nothing, whatever its version.
+#[must_use]
+pub fn version_problem(entries: &[Announcement]) -> Option<&str> {
+    entries.iter().find_map(|entry| match &entry.conditions {
+        Conditions::Unknown(reason) => Some(reason.as_str()),
+        _ => None,
+    })
 }
 
 /// `tag`'s problem when `repo`'s tags (`own`) lack it: sb-ansible's
@@ -331,6 +356,10 @@ pub async fn check(
                 lines.len()
             }
             Ok(entries) => {
+                let version = version_problem(&entries);
+                if let Some(text) = version {
+                    write(out, &format!("  {}", shown(text)))?;
+                }
                 let found = problems(&entries, repo, &tags);
                 for problem in &found {
                     let entry = entries.get(problem.entry - 1);
@@ -343,7 +372,7 @@ pub async fn check(
                 if tagged && tags.of(repo).is_none() {
                     write(out, &format!("  note: {}", unchecked(repo)))?;
                 }
-                found.len()
+                found.len() + usize::from(version.is_some())
             }
         };
         total += count;

@@ -17,7 +17,7 @@ before each commit, Conventional Commits with `Library-check:` and
 - [x] 1: docs: spec amendments, the role-paths platform note, ADR-036.
 - [x] 2: parse `conditions` and the file's `schema:`.
 - [x] 3: the static evaluator, wired into `applies`; the run-log record.
-- [ ] 4: patterns and `{appdata}`; `check`'s static rules
+- [x] 4: patterns and `{appdata}`; `check`'s static rules
       (security-auditor).
 - [ ] 5: retire the legacy keys (`check` errors); ADR-037 (floor guard
       approval).

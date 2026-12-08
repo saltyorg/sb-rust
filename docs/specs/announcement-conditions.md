@@ -134,7 +134,9 @@ follows version 1, and sb supports version 1.
   written `^(?:…)$`:
   - names are compared as bytes, case-sensitively;
   - `/` separates components and can't appear inside one;
-  - a component with no metacharacters is joined to the path as it is,
+  - a component with no metacharacters (one regex-syntax parses to its
+    own text, so `-`, `#`, `&` and `~` outside a class count as plain;
+    an escape such as `\.` does not) is joined to the path as it is,
     and any other component reads its parent directory with `read_dir`.
 - **Placeholders** must be a whole component, and only the first one:
   - `{appdata}` is `server_appdata_path` from `localhost.yml`, or `/opt`
@@ -234,7 +236,16 @@ Each condition answers **holds**, **fails** or **unknown**.
     (ADR-022: a duplicate key, Ansible's loader errors) still fails the
     file, as everywhere else in it.
 - **Limits:**
-  - 10,000 directory entries read per pattern condition;
+  - 10,000 directory entries read per pattern condition, and 100,000 per
+    run across all of them; past either, a pattern with no match is
+    unknown, and the walk opens no further directory;
+  - a value at most 4,096 bytes long, and each component at most 255
+    (Linux's `PATH_MAX` and `NAME_MAX`: nothing longer can exist); a
+    longer one is invalid;
+  - each regex component compiles to at most 64 KiB (regex's
+    `size_limit`), and its groups nest at most 200 deep; a larger one is
+    invalid. sb checks this when it reads the file and compiles a
+    component again only when a walk reaches it;
   - nesting depth 4: a condition in `conditions` is at depth 1, and each
     `any`, `all` or `not` puts its members one deeper;
   - 32 conditions per entry, each `any`, `all` and `not` counted as well
@@ -428,8 +439,10 @@ example `conditions[0].any[1]`).
 - **Structure:** a list; each item a mapping with exactly one known kind;
   `any` and `all` lists not empty; the nesting and count limits.
 - **Paths:** absolute; no empty, `.` or `..` component; a placeholder
-  only as a whole first component, and only a known one.
-- **Patterns:** each component compiles. The reason is on one line, as
+  only as a whole first component, and only a known one; within the
+  length limits.
+- **Patterns:** each component compiles, within the size and nesting
+  limits. The reason is on one line, as
   sb-config words regex errors. A pattern with no metacharacters gets
   the hint "use `folder`" or "use `file`".
 - **Roles:** the named role exists in the entry's repository's `roles/`

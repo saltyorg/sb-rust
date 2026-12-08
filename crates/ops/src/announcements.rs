@@ -26,7 +26,7 @@ use sb_tui::announcements::Entry;
 use sb_tui::markdown;
 
 use crate::Checkout;
-use conditions::Conditions;
+use conditions::{Conditions, Context};
 
 /// One entry of `announcements.yml`, as sb-go's `Announcement` type holds
 /// it: every field the file's text, empty when absent or null.
@@ -353,6 +353,7 @@ fn yes_no(word: &str) -> Option<bool> {
 #[must_use]
 pub fn classify(
     repo: Checkout,
+    context: &Context,
     before: Option<&[Announcement]>,
     after: Option<&[Announcement]>,
 ) -> Vec<(Announcement, bool)> {
@@ -364,7 +365,7 @@ pub fn classify(
     let seen: HashSet<String> = before.unwrap_or_default().iter().map(key).collect();
     after
         .iter()
-        .filter(|a| applies(repo, a))
+        .filter(|a| applies(repo, context, a))
         .map(|a| (a.clone(), !seen.contains(&key(a))))
         .collect()
 }
@@ -388,21 +389,26 @@ pub fn only_new(classified: Vec<(Announcement, bool)>) -> Vec<Announcement> {
 #[must_use]
 pub fn new_entries(
     repo: Checkout,
+    context: &Context,
     before: Option<&[Announcement]>,
     after: Option<&[Announcement]>,
 ) -> Vec<Announcement> {
-    only_new(classify(repo, before, after))
+    only_new(classify(repo, context, before, after))
 }
 
 /// Every entry of `after` that applies, by date: what `sb announcements`
 /// shows, nothing compared and nothing called new (the maintainer,
 /// 2026-11-17). None without an after file.
 #[must_use]
-pub fn applicable(repo: Checkout, after: Option<&[Announcement]>) -> Vec<Announcement> {
+pub fn applicable(
+    repo: Checkout,
+    context: &Context,
+    after: Option<&[Announcement]>,
+) -> Vec<Announcement> {
     let mut shown: Vec<Announcement> = after
         .unwrap_or_default()
         .iter()
-        .filter(|a| applies(repo, a))
+        .filter(|a| applies(repo, context, a))
         .cloned()
         .collect();
     shown.sort_by(|a, b| a.date.cmp(&b.date));
@@ -427,7 +433,7 @@ pub fn applicable(repo: Checkout, after: Option<&[Announcement]>) -> Vec<Announc
 ///   the other kind, hides it; a path that can't be checked (a permission
 ///   error, a file where a directory should be) doesn't.
 #[must_use]
-pub fn applies(repo: Checkout, announcement: &Announcement) -> bool {
+pub fn applies(repo: Checkout, context: &Context, announcement: &Announcement) -> bool {
     match &announcement.conditions {
         Conditions::Invalid(problem) => {
             tracing::warn!(
@@ -442,7 +448,7 @@ pub fn applies(repo: Checkout, announcement: &Announcement) -> bool {
         }
         Conditions::Unknown(_) => return true,
         Conditions::Valid(list) => {
-            let decision = conditions::decide(list);
+            let decision = conditions::decide(list, context);
             let deciding = decision.deciding.as_ref();
             // An absent field (no deciding leaf, or no path) is left out
             // (tracing's `Option<T>: Value`,
@@ -702,6 +708,8 @@ pub(crate) async fn compare(
     );
     runner
         .step(labels, async |step| {
+            // One run's context: the inventory is read once, if at all.
+            let context = Context::new(root);
             let mut shown = Vec::new();
             let mut listed = Vec::new();
             for (checkout, before) in before {
@@ -727,7 +735,7 @@ pub(crate) async fn compare(
                         continue;
                     }
                 };
-                let classified = classify(checkout, before.as_deref(), after.as_deref());
+                let classified = classify(checkout, &context, before.as_deref(), after.as_deref());
                 let new = only_new(classified.clone());
                 tracing::info!(repo = checkout.name(), new = new.len(), "announcements compared");
                 if let Some(since) = since {
@@ -793,6 +801,7 @@ pub async fn announcements(
         .step(
             Labels::new("Reading announcements", "Read announcements"),
             async |step| {
+                let context = Context::new(root);
                 let mut listed = Vec::with_capacity(REPOS.len());
                 for repo in REPOS {
                     let path = own_file(repo, root);
@@ -822,7 +831,7 @@ pub async fn announcements(
                             ("error", None)
                         }
                     };
-                    let entries = applicable(repo, after.as_deref());
+                    let entries = applicable(repo, &context, after.as_deref());
                     tracing::info!(
                         repo = repo.name(),
                         path = %sb_cli_core::config::escape_controls(&path.display().to_string()),

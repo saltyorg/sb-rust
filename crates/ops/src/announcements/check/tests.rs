@@ -149,3 +149,70 @@ fn entries_are_labelled() {
         "migration tags not checked: no cached tags for Sandbox at its checkout's commit (sb list caches them)"
     );
 }
+
+/// The entries of a file whose one entry has `body` under `conditions:`.
+fn with_conditions(body: &str) -> Vec<Announcement> {
+    let text = format!(
+        "announcements:\n  - date: \"2027-01-10\"\n    title: \"T\"\n    message: \"M\"\n    \
+         conditions:\n{body}"
+    );
+    crate::announcements::parse_file("announcements.yml", &text).unwrap_or_else(|i| panic!("{i:?}"))
+}
+
+#[test]
+fn an_invalid_condition_is_a_problem_at_its_path() {
+    let entries = with_conditions("      - any:\n          - role: a\n          - nope: b\n");
+    assert_eq!(
+        texts(&problems(&entries, Checkout::Saltbox, &Tags::default())),
+        [(
+            1,
+            "conditions[0].any[1]: unknown kind `nope`; the kinds are folder, file, \
+             folder_match, file_match, role, any, all and not"
+        )]
+    );
+    let entries = with_conditions("      - folder_match: \"/srv/(a\"\n");
+    assert_eq!(
+        texts(&problems(&entries, Checkout::Saltbox, &Tags::default())),
+        [(
+            1,
+            "conditions[0].folder_match: `/srv/(a` component `(a` doesn't compile: unclosed group"
+        )]
+    );
+}
+
+#[test]
+fn a_pattern_with_no_metacharacters_gets_a_hint() {
+    let entries = with_conditions(
+        "      - folder_match: \"{appdata}/sonarr-4k\"\n      - not:\n          any:\n            \
+         - file_match: \"/srv/a/b\"\n            - file_match: \"/srv/a+\"\n",
+    );
+    assert_eq!(
+        texts(&problems(&entries, Checkout::Saltbox, &Tags::default())),
+        [
+            (
+                1,
+                "conditions[0].folder_match: `{appdata}/sonarr-4k` has no metacharacters; use `folder`"
+            ),
+            (
+                1,
+                "conditions[1].not.any[0].file_match: `/srv/a/b` has no metacharacters; use `file`"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_unsupported_version_is_a_file_problem() {
+    let text = "schema: 2\nannouncements:\n  - date: \"2027-01-10\"\n    title: \"T\"\n    \
+                message: \"M\"\n";
+    let entries = crate::announcements::parse_file("a.yml", text).expect("parses");
+    assert_eq!(
+        version_problem(&entries),
+        Some("the file's `schema: 2` isn't a version sb supports")
+    );
+    assert!(
+        problems(&entries, Checkout::Saltbox, &Tags::default()).is_empty(),
+        "not one per entry"
+    );
+    assert_eq!(version_problem(&with_conditions("      - role: a\n")), None);
+}
