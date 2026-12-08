@@ -10,16 +10,16 @@ before each commit, Conventional Commits with `Library-check:` and
 
 ## Before Task 1
 
-- [ ] The maintainer approves this plan.
+- [x] The maintainer approves this plan (2026-12-08).
 
 ## Phase A: static conditions
 
-- [ ] 1: docs: spec amendments, the role-paths platform note, ADR-037.
+- [x] 1: docs: spec amendments, the role-paths platform note, ADR-036.
 - [ ] 2: parse `conditions` and the file's `schema:`.
 - [ ] 3: the static evaluator, wired into `applies`; the run-log record.
 - [ ] 4: patterns and `{appdata}`; `check`'s static rules
       (security-auditor).
-- [ ] 5: retire the legacy keys (`check` errors); ADR-036 (floor guard
+- [ ] 5: retire the legacy keys (`check` errors); ADR-037 (floor guard
       approval).
 - [ ] Checkpoint A: `full`; static conditions end to end; maintainer
       review.

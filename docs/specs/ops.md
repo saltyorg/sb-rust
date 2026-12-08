@@ -674,6 +674,7 @@ signal, the disk test's file and the temporary directory removed.
 | `announcements` | none (decision 27, amended 2026-11-17: sb-go's `--before`, `--after` and `--repo` removed, difference 45) | no |
 | `announcements preview` | `--since <ref>` (default `HEAD`), `--repo <saltbox\|sandbox>`, `--run-migrations` (decision 34, 2026-11-18) | yes |
 | `announcements check` | `[file]`, `--repo <saltbox\|sandbox>` (decision 35, 2026-11-18) | yes |
+| `announcements resolve` | `<role>...`, `--repo <saltbox\|sandbox>`, `--json` (decision 52, 2026-12-08) | yes |
 
 Help texts are sb-go's (`Change the branch used by Saltbox`, and the
 others from cmd/). No `-v` anywhere (decision 18). sb-go's usage line
@@ -923,15 +924,20 @@ The maintainer's decisions of 2026-11-19 (decisions 40 and 41).
   Ansible-equivalent YAML entry (ADR-022) into a typed list, unknown keys
   ignored (yaml.v3 non-strict, research D §6.15). Fields: `date`
   (`YYYY-MM-DD`), `title`, `message` (Markdown), `migration.required`,
-  `migration.tag`, `required_folder`, `required_file`.
+  `migration.tag`, `conditions`; at the top level, `schema:`, the
+  `conditions` contract's version (decision 52). `required_folder` and
+  `required_file` are no longer read (the announcement-conditions spec,
+  D1).
 - **Missing file:** none. **Unreadable or invalid:** a warning naming the
   file and the issue (positions from sb-config), and that repository's
   announcements and migrations are skipped for this run (decision 23).
 - **New** (saltbox/announcements.go:166-231): no after file, nothing; no
   before file or an empty one, every after entry; otherwise entries
-  whose `date|title` the before file lacks. Then kept only if
-  `required_folder` is an existing directory and `required_file` an
-  existing non-directory (both when both are set); sorted by the date
+  whose `date|title` the before file lacks. Then kept only if their
+  `conditions` hold or are unknown, as the announcement-conditions spec
+  decides them (an invalid condition hides its entry, with a run-log
+  warning; a file whose `schema:` sb doesn't support shows every entry);
+  sorted by the date
   text within each repository (a stable sort; sb-go's `sort.Slice` left
   equal dates in any order), Saltbox's shown before Sandbox's.
 - **Shown:** info `Displaying new announcements`, then
@@ -1204,7 +1210,9 @@ as new. Everything after that is `update`'s own code:
 sb's lines (the would-run lines, the dry-run line, the warnings) go to
 stderr as `update`'s do, the table and the inline form to stdout. The run
 log records the ref, each file's outcome, the counts and the migrations
-decided, as `update` records them.
+decided, as `update` records them. After each listed entry's heading, one
+line gives its conditions' result and the deciding condition (the
+announcement-conditions spec), so an author sees why it applies.
 
 #### `sb announcements check` (hidden)
 
@@ -1222,9 +1230,11 @@ from 1:
 - `date`, `title` and `message` are set: `` `<field>` is missing ``;
 - `date` is a real date as `YYYY-MM-DD` (the heading's rule): `` `date`
   '<text>' isn't a date as YYYY-MM-DD ``;
-- `required_folder` and `required_file`, when set, are absolute paths
-  without a `..` component: `` `<field>` '<path>' isn't an absolute path
-  ``, `` `<field>` '<path>' has a '..' component ``;
+- `required_folder` and `required_file` are errors: `` `<field>` is
+  read only by sb-go; use `conditions` `` (announcement-conditions D13);
+- `conditions` and the file's `schema:` follow the announcement-conditions
+  spec's rules ("`sb announcements check`, added rules"), each problem
+  naming the condition's path within the entry (`conditions[0].any[1]`);
 - the message renders: no HTML (tui's Markdown shows it as text: ``
   `message` has HTML, which sb shows as text: '<html>' ``, one for an
   HTML block) and no reference link (`[text][label]`, `[label][]`)
@@ -1258,6 +1268,22 @@ as a line `<path>:`, then each problem as `  entry <n> (<date>, "<title>"):
 sb's error `announcements check found <n> problems`, exit 1; none, exit 0.
 Every text from the file is escaped as sb's other output (cli-core's
 `escaped`).
+
+#### `sb announcements resolve` (hidden)
+
+For tools: Saltbox's and Sandbox's conformance corpus and sb's own CI
+(decision 52). It prints what the announcement gate's role resolver
+answers for each named role: its instances and their `_paths_location`,
+or why it can't tell. Its arguments, inputs, JSON shape and exit codes
+are the announcement-conditions spec's ("`sb announcements resolve`").
+Like every ops command it runs as root.
+
+#### Announcement run-log record
+
+Each decided entry adds an `announcement conditions` record: `repo`,
+`date`, `title`, the result, and the deciding condition (its kind, value
+and resolved path). Inventory values other than resolved paths are never
+logged.
 
 ## Differences from sb-go (the complete list)
 
@@ -2075,7 +2101,9 @@ the real services.
    output), apart from the listed differences.
 17. The announcement diff, gating and order match sb-go's rules on every
    unit case; sb-go's own fixture files from Saltbox and Sandbox
-   (date, title, message; `required_folder`) give the same new entries.
+   (date, title, message) give the same new entries. *Amended
+   2026-12-08 (decision 52):* the gate is `conditions`, so the legacy
+   `required_folder` no longer filters them.
 18. Migrations run all or none, each with its tag in its repository; a
    skip leaves the warning in the output and the run log.
 19. `sb branch <name>` ends on `<name>` with no prompt; an invalid name
@@ -2089,6 +2117,16 @@ the real services.
 22. `update` ends with the block and the hint of "What moved, and the
    closing hint", its tags only from an old cache entry valid for the
    commit before the pull, every case of decision 37 tested.
+
+Announcement conditions (the maintainer, 2026-12-08; decision 52):
+78. Entries are gated by `conditions` (the announcement-conditions spec);
+    sb-go ignores the key and shows such an entry to everyone.
+79. `required_folder` and `required_file` aren't read; sb-go still gates
+    on them. `check` reports them as errors.
+80. `sb announcements preview` adds a condition line per entry, and the
+    hidden `sb announcements resolve` is new.
+81. A top-level `schema:` names the `conditions` contract's version; sb-go
+    ignores it.
 
 ## Decisions
 
@@ -2562,6 +2600,14 @@ the real services.
     under the step: it reports the step, as the step's other notices
     do. Release's self-update takes no message of its own any more:
     `sb update` was its only caller with one.
+52. **Announcement conditions** (the maintainer, 2026-12-08): entries
+    are gated by `conditions` as the announcement-conditions spec
+    decides them, with its role resolver over each role's metadata;
+    `required_folder` and `required_file` are retired (its D1, ADR-037);
+    `preview` shows each entry's deciding condition; a hidden
+    `announcements resolve` serves the conformance corpus. That spec
+    holds the rules; this one points to it (its D10). Differences 78 to
+    81.
 
 ## Known limits
 

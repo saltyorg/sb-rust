@@ -39,10 +39,9 @@ Choices this plan makes:
    types follow the design's schema 1 until Saltbox publishes
    `schema/saltbox_role.v1.schema.json`; Task 13 checks them against the
    published file and corpus, and 1.0.0 waits for that.
-4. **ADR numbers:** ADR-036 retires the legacy keys; ADR-037 records the
-   role metadata as the resolver's input and the verification moving to
-   the corpus (D11, D14, D15). The numbers are taken when the ADR is
-   written.
+4. **ADR numbers:** ADR-036 records the role metadata as the
+   resolver's input and the verification moving to the corpus (D11,
+   D14, D15); ADR-037 retires the legacy keys.
 
 ## Phase A: static conditions
 
@@ -52,14 +51,14 @@ Apply the spec's amendments to the ops and config specs (validate-config's
 renamed and ignored variables included) and the capability map; write
 `docs/platform-notes/saltbox-role-paths.md` (role_var's key order,
 precedence, the instance loop, how the metadata plugin emits the
-variables), with the Saltbox revision and the method used; ADR-037.
+variables), with the Saltbox revision and the method used; ADR-036.
 
 - Acceptance: each amendment in "Amendments to other specs" is in its
   spec; the platform note cites `role_var.py` and the files it describes,
-  with no environment details; ADR-037 records D11, D14 and D15.
+  with no environment details; ADR-036 records D11, D14 and D15.
 - Verify: `scripts/check.sh fast`.
 - Files: `docs/specs/ops.md`, `docs/specs/config.md`, the capability
-  map, `docs/platform-notes/saltbox-role-paths.md`, ADR-037.
+  map, `docs/platform-notes/saltbox-role-paths.md`, ADR-036.
 - Dependencies: none. Review: none (docs only).
 
 ### Task 2: parse `conditions` (S)
@@ -113,7 +112,7 @@ a plain absolute value, `/opt` when unset, anything else unknown.
 
 ### Task 5: retire the legacy keys (S)
 
-ADR-036 (D1). The gate ignores `required_folder` and `required_file`;
+ADR-037 (D1). The gate ignores `required_folder` and `required_file`;
 the parser still accepts them so files with them keep loading; `check`
 reports each as an error, "read only by sb-go; use `conditions`" (D13);
 `check` also rejects an unsupported `schema:`. The ops spec's MIGRATING and

@@ -77,7 +77,7 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   | providers.yml | schema/providers.schema.yml, duplicate keys only where the Saltbox checkout has none | Saltbox's default copied in, else error |
   | settings.yml | schema/settings.schema.yml | Saltbox's default copied in, else error |
   | motd.yml | schema/motd.schema.yml | skipped, logged |
-  | inventories/host_vars/localhost.yml | none: duplicate keys only | skipped, logged |
+  | inventories/host_vars/localhost.yml | none: duplicate keys, then renamed and ignored variables (decision 13) | skipped, logged |
 
   A missing required file is that file's issue (`required config file not
   found: <path>`); a missing schema for a present file is its issue too
@@ -492,6 +492,18 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
     spec's `--json` convention, *amended 2026-11-30*).
   - Example: `{"schema":1,"files":[{"file":"accounts.yml","outcome":"validated","issues":[]},{"file":"settings.yml","outcome":"failed","issues":[{"file":"settings.yml","line":12,"column":3,"path":"downloads.path","severity":"error","message":"must be an absolute path"}]},{"file":"motd.yml","outcome":"skipped","reason":"motd.yml not found; skipped","issues":[]}],"checks":[{"check":"cloudflare","outcome":"validated"},{"check":"dockerhub","outcome":"skipped","reason":"no Docker Hub credentials set; skipped"}]}`.
 
+- **Renamed and ignored variables in localhost.yml** (decision 13; the
+  announcement-conditions spec, "Renamed and ignored variables"): after
+  the duplicate-key check, the step reads every role's
+  `meta/saltbox_role.yml` (Saltbox's `roles/`, and Sandbox's when that
+  checkout exists; not `roles_retired/`) and reports each top-level key
+  that is an old name in a role's `renamed_from` as an issue naming the
+  new key; a configured instance's `<instance>_paths_folder`, which
+  Ansible ignores, and a declared sidecar's `<parent>_<id>_paths_folder`,
+  which now takes effect (through 1.0.x), as warnings. Matching is by
+  exact name. A metadata file sb can't read adds no names, and the run
+  log says so.
+
 ### Differences from sb-go (the complete list)
 
 - Every issue in every file, with positions, sorted (sb-go: the first
@@ -619,6 +631,9 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   *Amended 2026-11-18 by the maintainer's decision: `-v` and `--verbose` are accepted, hidden from help, and change nothing; the run prints one notice on stderr before its steps, naming this run in the run log (`-v isn't needed: sb logs full detail to <file> (run <id>)`), once however often the flag is given (crates/sb/src/verbose.rs).*
 - No `validate_rclone_remote` (decision 6): a schema naming it fails
   loading, naming it.
+- localhost.yml's renamed variables are issues, and two kinds of ignored
+  or newly effective keys are warnings (decision 13); sb-go checks only
+  duplicate keys.
 - A schema file with an anchor, an alias, a tag or a merge key fails
   loading, naming the line (decision 12; sb-go's yaml.v3 reads them).
   So does one with a byte order mark past its start or content after a
@@ -633,6 +648,11 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
 - **cli-core:** `config::INVENTORY` (cli-core spec, theme) moves with
   `SB_SALTBOX_DIR`; that spec gets the amendment with this module's first
   task that touches it.
+
+- **announcement-conditions:** sb-config's `roles` module (the metadata
+  reader, the resolver and its guards) and the YAML 1.1 decline rule for
+  the values it reads are specified there (its D5 and "The role
+  resolver"); this spec points to it.
 
 ### Capability map correction
 
@@ -840,3 +860,9 @@ docs/specs/config.md      this spec
     serde-saphyr's did. Anchors, aliases, tags and merge keys are
     refused with an error naming the file and the line: Saltbox's
     schemas use none.
+13. **Renamed and ignored variables** (the maintainer, 2026-12-08; the
+    announcement-conditions spec's D11, D13, D16 and D20): validate-config's
+    localhost.yml step reports old names from the roles' `renamed_from` as
+    issues and two kinds of ignored or newly effective path keys as
+    warnings, so `sb update`'s validation (ops spec, step 11) stops on a
+    rename on the update that brings it.
