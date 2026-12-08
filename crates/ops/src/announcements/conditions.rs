@@ -4,6 +4,10 @@
 //! issue: the entry keeps the first problem found, and the gate hides it
 //! (decision D3), so the rest of the file still loads.
 
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
 use saphyr::{MarkedYamlOwned, YamlDataOwned};
 use sb_config::scalar::{Value, resolve};
 
@@ -66,6 +70,50 @@ pub struct PathSpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleName(String);
 
+impl PathSpec {
+    /// The path, when it starts at `/`.
+    fn root_path(&self) -> Option<PathBuf> {
+        (self.base == Base::Root).then(|| {
+            std::iter::once("/")
+                .chain(self.components.iter().map(String::as_str))
+                .collect()
+        })
+    }
+}
+
+/// As written: `{appdata}/a`, `{role:x}`, `/srv/a`.
+impl fmt::Display for PathSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.base {
+            Base::Root if self.components.is_empty() => return f.write_str("/"),
+            Base::Root => {}
+            Base::Appdata => f.write_str("{appdata}")?,
+            Base::Role(name) => write!(f, "{{role:{}}}", name.0)?,
+        }
+        for component in &self.components {
+            write!(f, "/{component}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether `path` is a directory (`directory`) or something else, links
+/// followed (`std::fs::metadata`,
+/// <https://doc.rust-lang.org/std/fs/fn.metadata.html>; the spec's
+/// "Paths"): missing or the wrong kind fails; any other error (permission
+/// denied, a path under a file, a link loop, a name too long) is unknown,
+/// as the legacy gate treats a path it can't check. Why not
+/// `Path::is_dir` or `Path::try_exists`: they fold those errors into an
+/// answer.
+fn kind_at(path: &std::path::Path, directory: bool) -> Verdict {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() == directory => Verdict::Holds,
+        Ok(_) => Verdict::Fails,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Verdict::Fails,
+        Err(_) => Verdict::Unknown,
+    }
+}
+
 /// A path's first component.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Base {
@@ -127,7 +175,170 @@ pub(super) fn decode(node: Option<&MarkedYamlOwned>) -> Conditions {
     Conditions::Valid(list)
 }
 
+/// What a condition, and an entry, comes to (the spec's "Deciding an
+/// entry").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Holds,
+    Fails,
+    /// sb can't tell: the entry is shown.
+    Unknown,
+}
+
+/// `not`: holds and fails swap; unknown stays.
+impl std::ops::Not for Verdict {
+    type Output = Self;
+
+    fn not(self) -> Self {
+        match self {
+            Self::Holds => Self::Fails,
+            Self::Fails => Self::Holds,
+            Self::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// The word the run log gives it.
+impl fmt::Display for Verdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Holds => "holds",
+            Self::Fails => "fails",
+            Self::Unknown => "unknown",
+        })
+    }
+}
+
+/// An entry's verdict and the condition that gave it.
+#[derive(Debug)]
+pub(crate) struct Decision<'a> {
+    pub(crate) verdict: Verdict,
+    /// None for an empty list, which holds.
+    pub(crate) deciding: Option<Deciding<'a>>,
+}
+
+/// The leaf condition a verdict came from: its own answer, which a `not`
+/// above it turns around, and the path it checked.
+#[derive(Debug)]
+pub(crate) struct Deciding<'a> {
+    pub(crate) condition: &'a Condition,
+    pub(crate) verdict: Verdict,
+    pub(crate) path: Option<PathBuf>,
+}
+
+/// An entry's `conditions`, every one of which must hold: Kleene's `all`
+/// (the spec's "Deciding an entry").
+#[must_use]
+pub(crate) fn decide(list: &[Condition]) -> Decision<'_> {
+    combine(list, Verdict::Fails)
+}
+
+/// `any` (`decisive` holds) or `all` (`decisive` fails) over `list` in
+/// three-valued logic: the first member that answers `decisive` decides,
+/// and the rest aren't checked; else the first unknown one; else the
+/// first member, all of whose verdicts are the other answer.
+fn combine(list: &[Condition], decisive: Verdict) -> Decision<'_> {
+    let mut unknown = None;
+    let mut first = None;
+    for condition in list {
+        let (verdict, deciding) = condition.decide();
+        if verdict == decisive {
+            return Decision {
+                verdict,
+                deciding: Some(deciding),
+            };
+        }
+        if verdict == Verdict::Unknown {
+            unknown.get_or_insert(deciding);
+        } else {
+            first.get_or_insert(deciding);
+        }
+    }
+    match unknown {
+        Some(deciding) => Decision {
+            verdict: Verdict::Unknown,
+            deciding: Some(deciding),
+        },
+        None => Decision {
+            verdict: !decisive,
+            deciding: first,
+        },
+    }
+}
+
 impl Condition {
+    /// The kind's key, as written in the file.
+    #[must_use]
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Folder(_) => "folder",
+            Self::File(_) => "file",
+            Self::FolderMatch(_) => "folder_match",
+            Self::FileMatch(_) => "file_match",
+            Self::Role(_) => "role",
+            Self::Any(_) => "any",
+            Self::All(_) => "all",
+            Self::Not(_) => "not",
+        }
+    }
+
+    /// The value as written: a path or pattern, or a role's name; empty
+    /// for `any`, `all` and `not`.
+    #[must_use]
+    pub(crate) fn value(&self) -> String {
+        match self {
+            Self::Folder(path)
+            | Self::File(path)
+            | Self::FolderMatch(path)
+            | Self::FileMatch(path) => path.to_string(),
+            Self::Role(name) => name.0.clone(),
+            Self::Any(_) | Self::All(_) | Self::Not(_) => String::new(),
+        }
+    }
+
+    /// This condition's verdict and the leaf that gave it.
+    ///
+    /// `{appdata}`, `{role:…}`, patterns and `role` aren't resolved yet:
+    /// unknown, so an entry that uses them is shown (the spec's rule for
+    /// what sb can't tell).
+    fn decide(&self) -> (Verdict, Deciding<'_>) {
+        let leaf = |verdict, path| {
+            (
+                verdict,
+                Deciding {
+                    condition: self,
+                    verdict,
+                    path,
+                },
+            )
+        };
+        match self {
+            Self::Folder(spec) | Self::File(spec) => match spec.root_path() {
+                Some(path) => leaf(kind_at(&path, matches!(self, Self::Folder(_))), Some(path)),
+                None => leaf(Verdict::Unknown, None),
+            },
+            Self::FolderMatch(_) | Self::FileMatch(_) | Self::Role(_) => {
+                leaf(Verdict::Unknown, None)
+            }
+            Self::Any(list) | Self::All(list) => {
+                let decisive = if matches!(self, Self::Any(_)) {
+                    Verdict::Holds
+                } else {
+                    Verdict::Fails
+                };
+                let decision = combine(list, decisive);
+                match decision.deciding {
+                    Some(deciding) => (decision.verdict, deciding),
+                    None => leaf(decision.verdict, None),
+                }
+            }
+            Self::Not(inner) => {
+                let (verdict, deciding) = inner.decide();
+                (!verdict, deciding)
+            }
+        }
+    }
+
     /// This condition and every one inside it.
     fn count(&self) -> usize {
         1 + match self {

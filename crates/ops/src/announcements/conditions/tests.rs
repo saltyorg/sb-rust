@@ -324,15 +324,18 @@ fn an_invalid_condition_hides_its_entry() {
         conditions: Conditions::Invalid(problem),
         ..Default::default()
     };
-    assert!(!applies(&entry));
+    assert!(!applies(crate::Checkout::Saltbox, &entry));
 }
 
 #[test]
 fn an_unsupported_file_version_shows_its_entries() {
     let dir = tempfile::tempdir().expect("temp dir");
     let entry = legacy_hidden(&dir, Conditions::Unknown("the file's version".to_string()));
-    assert!(applies(&entry));
-    assert!(!applies(&legacy_hidden(&dir, Conditions::None)));
+    assert!(applies(crate::Checkout::Saltbox, &entry));
+    assert!(!applies(
+        crate::Checkout::Saltbox,
+        &legacy_hidden(&dir, Conditions::None)
+    ));
 }
 
 #[test]
@@ -423,4 +426,301 @@ fn a_schema_that_is_a_collection_is_not_a_version() {
         parse_file("a.yml", text).unwrap()[0].conditions,
         Conditions::Unknown("the file's `schema:` is a sequence, not a version number".to_string())
     );
+}
+
+use Verdict::{Fails, Holds, Unknown};
+
+const VERDICTS: [Verdict; 3] = [Holds, Fails, Unknown];
+
+/// A temporary directory holding `present/`, a folder, and `loop`, a
+/// link to itself, which can't be checked.
+fn scene() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir(dir.path().join("present")).expect("dir");
+    std::os::unix::fs::symlink(dir.path().join("loop"), dir.path().join("loop")).expect("link");
+    dir
+}
+
+/// A folder condition in `dir` (from [`scene`]) that answers `verdict`:
+/// `present` holds, `missing` fails, `loop` is unknown.
+fn answering(dir: &tempfile::TempDir, verdict: Verdict) -> Condition {
+    let name = match verdict {
+        Holds => "present",
+        Fails => "missing",
+        Unknown => "loop",
+    };
+    Condition::Folder(rooted(&dir.path().join(name)))
+}
+
+fn verdict(condition: &Condition) -> Verdict {
+    decide(std::slice::from_ref(condition)).verdict
+}
+
+#[test]
+fn any_all_and_not_follow_kleene_logic() {
+    let dir = scene();
+    let kleene_or = |a: Verdict, b: Verdict| match (a, b) {
+        (Holds, _) | (_, Holds) => Holds,
+        (Fails, Fails) => Fails,
+        _ => Unknown,
+    };
+    let kleene_not = |a: Verdict| match a {
+        Holds => Fails,
+        Fails => Holds,
+        Unknown => Unknown,
+    };
+    for a in VERDICTS {
+        assert_eq!(verdict(&answering(&dir, a)), a, "the leaf itself");
+        assert_eq!(
+            verdict(&Condition::Not(Box::new(answering(&dir, a)))),
+            kleene_not(a),
+            "not {a:?}"
+        );
+        for b in VERDICTS {
+            let pair = || vec![answering(&dir, a), answering(&dir, b)];
+            assert_eq!(
+                verdict(&Condition::Any(pair())),
+                kleene_or(a, b),
+                "{a:?} or {b:?}"
+            );
+            assert_eq!(
+                verdict(&Condition::All(pair())),
+                kleene_not(kleene_or(kleene_not(a), kleene_not(b))),
+                "{a:?} and {b:?}"
+            );
+            // The entry's list is an `all`.
+            assert_eq!(
+                decide(&pair()).verdict,
+                verdict(&Condition::All(pair())),
+                "list {a:?}, {b:?}"
+            );
+            for c in VERDICTS {
+                let triple = || vec![answering(&dir, a), answering(&dir, b), answering(&dir, c)];
+                let or = kleene_or(kleene_or(a, b), c);
+                let and = kleene_not(kleene_or(
+                    kleene_or(kleene_not(a), kleene_not(b)),
+                    kleene_not(c),
+                ));
+                assert_eq!(
+                    verdict(&Condition::Any(triple())),
+                    or,
+                    "any {a:?} {b:?} {c:?}"
+                );
+                assert_eq!(
+                    verdict(&Condition::All(triple())),
+                    and,
+                    "all {a:?} {b:?} {c:?}"
+                );
+                assert_eq!(decide(&triple()).verdict, and, "list {a:?} {b:?} {c:?}");
+            }
+        }
+    }
+}
+
+/// Which leaf a list reports: the first that answers the list's result,
+/// for `any` and `all` alike.
+#[test]
+fn the_reported_leaf_is_the_first_with_the_result() {
+    let dir = scene();
+    let leaf = |list: &Condition| {
+        let decision = decide(std::slice::from_ref(list));
+        let deciding = decision.deciding.expect("a leaf");
+        (
+            decision.verdict,
+            deciding.condition.clone(),
+            deciding.verdict,
+        )
+    };
+    let present = answering(&dir, Holds);
+    let missing = answering(&dir, Fails);
+    let looping = answering(&dir, Unknown);
+    let missing_too = Condition::Folder(rooted(&dir.path().join("missing-too")));
+    let looping_too = Condition::Folder(rooted(&dir.path().join("loop/x")));
+    let present_too = Condition::Folder(rooted(dir.path()));
+    for (list, want) in [
+        (
+            Condition::All(vec![present.clone(), present_too.clone()]),
+            (Holds, present.clone()),
+        ),
+        (
+            Condition::Any(vec![missing.clone(), missing_too.clone()]),
+            (Fails, missing.clone()),
+        ),
+        (
+            Condition::Any(vec![looping.clone(), looping_too.clone()]),
+            (Unknown, looping.clone()),
+        ),
+        (
+            Condition::All(vec![looping.clone(), present.clone(), missing.clone()]),
+            (Fails, missing.clone()),
+        ),
+        (
+            Condition::Any(vec![looping.clone(), missing.clone(), present.clone()]),
+            (Holds, present.clone()),
+        ),
+        (
+            Condition::All(vec![present.clone(), looping.clone()]),
+            (Unknown, looping.clone()),
+        ),
+    ] {
+        let (verdict, condition, own) = leaf(&list);
+        assert_eq!((verdict, &condition), (want.0, &want.1), "{list:?}");
+        assert_eq!(own, verdict, "no not: the leaf's own answer is the result");
+    }
+}
+
+#[test]
+fn an_empty_list_holds() {
+    let decision = decide(&[]);
+    assert_eq!(decision.verdict, Holds);
+    assert!(decision.deciding.is_none());
+}
+
+/// `name`, absolute, as a root path spec.
+fn rooted(path: &std::path::Path) -> PathSpec {
+    PathSpec {
+        base: Base::Root,
+        components: path
+            .components()
+            .skip(1)
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect(),
+    }
+}
+
+#[test]
+fn folder_and_file_check_the_kind_links_followed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let folder = dir.path().join("folder");
+    let file = dir.path().join("file");
+    std::fs::create_dir(&folder).expect("dir");
+    std::fs::write(&file, "x").expect("file");
+    std::os::unix::fs::symlink(&folder, dir.path().join("to-folder")).expect("link");
+    std::os::unix::fs::symlink(&file, dir.path().join("to-file")).expect("link");
+    std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join("dangling")).expect("link");
+    let folder_is = |name: &str| verdict(&Condition::Folder(rooted(&dir.path().join(name))));
+    let file_is = |name: &str| verdict(&Condition::File(rooted(&dir.path().join(name))));
+    assert_eq!(folder_is("folder"), Holds);
+    assert_eq!(folder_is("to-folder"), Holds, "a link to a folder");
+    assert_eq!(folder_is("file"), Fails, "the wrong kind");
+    assert_eq!(folder_is("missing"), Fails);
+    assert_eq!(folder_is("dangling"), Fails, "a link to nothing is missing");
+    assert_eq!(file_is("file"), Holds);
+    assert_eq!(file_is("to-file"), Holds, "a link to a file");
+    assert_eq!(file_is("folder"), Fails, "the wrong kind");
+    assert_eq!(file_is("missing"), Fails);
+    assert_eq!(
+        folder_is("file/below"),
+        Unknown,
+        "under a file can't be checked, as the legacy gate says"
+    );
+}
+
+#[test]
+fn a_path_that_cannot_be_checked_is_unknown() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("file"), "x").expect("file");
+    assert_eq!(
+        verdict(&Condition::File(rooted(&dir.path().join("file/below")))),
+        Unknown,
+        "under a file"
+    );
+    std::os::unix::fs::symlink(dir.path().join("b"), dir.path().join("a")).expect("link");
+    std::os::unix::fs::symlink(dir.path().join("a"), dir.path().join("b")).expect("link");
+    assert_eq!(
+        verdict(&Condition::Folder(rooted(&dir.path().join("a")))),
+        Unknown,
+        "a link loop"
+    );
+    let long = "n".repeat(300);
+    assert_eq!(
+        verdict(&Condition::File(rooted(&dir.path().join(long)))),
+        Unknown,
+        "a name too long"
+    );
+}
+
+#[test]
+fn placeholders_patterns_and_roles_are_not_resolved_yet() {
+    for condition in [
+        Condition::Folder(path(Base::Appdata, &["x"])),
+        Condition::File(path(Base::Role(role("sonarr")), &["config.xml"])),
+        Condition::FolderMatch(path(Base::Root, &["srv", "a+"])),
+        Condition::FileMatch(path(Base::Root, &["srv", "a+"])),
+        Condition::Role(role("sonarr")),
+    ] {
+        assert_eq!(verdict(&condition), Unknown, "{condition:?}");
+    }
+}
+
+#[test]
+fn the_deciding_condition_is_the_leaf_that_gave_the_result() {
+    let dir = scene();
+    let holds = answering(&dir, Holds);
+    let fails = answering(&dir, Fails);
+    let unknown = answering(&dir, Unknown);
+    let list = [
+        holds.clone(),
+        Condition::Any(vec![fails.clone(), unknown.clone()]),
+        fails.clone(),
+    ];
+    let decision = decide(&list);
+    assert_eq!(decision.verdict, Fails);
+    assert_eq!(
+        decision.deciding.expect("a leaf").condition,
+        &fails,
+        "the first failing"
+    );
+    let list = [
+        holds.clone(),
+        Condition::Any(vec![fails.clone(), unknown.clone()]),
+    ];
+    let decision = decide(&list);
+    assert_eq!(decision.verdict, Unknown);
+    assert_eq!(decision.deciding.expect("a leaf").condition, &unknown);
+    let list = [Condition::Not(Box::new(fails.clone()))];
+    let decision = decide(&list);
+    assert_eq!(decision.verdict, Holds);
+    let deciding = decision.deciding.expect("a leaf");
+    assert_eq!(deciding.condition, &fails, "not's member");
+    assert_eq!(deciding.verdict, Fails, "its own answer, before the not");
+    assert_eq!(
+        deciding.path.as_deref(),
+        Some(dir.path().join("missing").as_path())
+    );
+}
+
+#[test]
+fn a_condition_reads_as_written() {
+    assert_eq!(
+        path(Base::Appdata, &["sonarr", "config.xml"]).to_string(),
+        "{appdata}/sonarr/config.xml"
+    );
+    assert_eq!(
+        path(Base::Role(role("plex")), &[]).to_string(),
+        "{role:plex}"
+    );
+    assert_eq!(path(Base::Root, &["srv", "a{2}"]).to_string(), "/srv/a{2}");
+    assert_eq!(path(Base::Root, &[]).to_string(), "/");
+    assert_eq!(Condition::Role(role("plex")).kind(), "role");
+    assert_eq!(
+        Condition::FileMatch(path(Base::Root, &["x"])).kind(),
+        "file_match"
+    );
+}
+
+#[test]
+fn conditions_decide_an_entry_over_the_legacy_keys() {
+    let dir = scene();
+    let repo = crate::Checkout::Saltbox;
+    // The legacy folder is missing; the conditions hold: shown.
+    let entry = legacy_hidden(&dir, Conditions::Valid(vec![answering(&dir, Holds)]));
+    assert!(applies(repo, &entry));
+    let entry = legacy_hidden(&dir, Conditions::Valid(vec![answering(&dir, Unknown)]));
+    assert!(applies(repo, &entry), "unknown is shown");
+    let entry = Announcement {
+        conditions: Conditions::Valid(vec![answering(&dir, Fails)]),
+        ..Default::default()
+    };
+    assert!(!applies(repo, &entry), "failing conditions hide it");
 }

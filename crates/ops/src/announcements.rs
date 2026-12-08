@@ -85,7 +85,7 @@ pub fn load(path: &Path) -> Result<Option<Vec<Announcement>>, LoadError> {
         _ => None,
     }) {
         tracing::warn!(
-            path = %path.display(),
+            path = %sb_cli_core::config::escape_controls(&path.display().to_string()),
             reason = %reason,
             "announcement conditions unknown: every entry shown"
         );
@@ -352,6 +352,7 @@ fn yes_no(word: &str) -> Option<bool> {
 /// viewer (tui spec, "The announcement viewer", Input).
 #[must_use]
 pub fn classify(
+    repo: Checkout,
     before: Option<&[Announcement]>,
     after: Option<&[Announcement]>,
 ) -> Vec<(Announcement, bool)> {
@@ -363,7 +364,7 @@ pub fn classify(
     let seen: HashSet<String> = before.unwrap_or_default().iter().map(key).collect();
     after
         .iter()
-        .filter(|a| applies(a))
+        .filter(|a| applies(repo, a))
         .map(|a| (a.clone(), !seen.contains(&key(a))))
         .collect()
 }
@@ -386,42 +387,51 @@ pub fn only_new(classified: Vec<(Announcement, bool)>) -> Vec<Announcement> {
 /// ([`only_new`]).
 #[must_use]
 pub fn new_entries(
+    repo: Checkout,
     before: Option<&[Announcement]>,
     after: Option<&[Announcement]>,
 ) -> Vec<Announcement> {
-    only_new(classify(before, after))
+    only_new(classify(repo, before, after))
 }
 
 /// Every entry of `after` that applies, by date: what `sb announcements`
 /// shows, nothing compared and nothing called new (the maintainer,
 /// 2026-11-17). None without an after file.
 #[must_use]
-pub fn applicable(after: Option<&[Announcement]>) -> Vec<Announcement> {
+pub fn applicable(repo: Checkout, after: Option<&[Announcement]>) -> Vec<Announcement> {
     let mut shown: Vec<Announcement> = after
         .unwrap_or_default()
         .iter()
-        .filter(|a| applies(a))
+        .filter(|a| applies(repo, a))
         .cloned()
         .collect();
     shown.sort_by(|a, b| a.date.cmp(&b.date));
     shown
 }
 
-/// Whether `announcement`'s gates hold (sb-go's `shouldShowAnnouncement`):
-/// a set `required_folder` must be a directory and a set `required_file`
-/// something else, links followed (`os.Stat`). As in sb-go, only a path
-/// that doesn't exist, or is of the other kind, hides it; a path that
-/// can't be checked (a permission error, a file where a directory
-/// should be) doesn't.
+/// Whether `announcement` is shown, for `repo`'s file.
 ///
-/// An entry whose `conditions` are invalid is hidden, with a run-log
-/// warning naming it (decision D3); one in a file whose contract version
-/// sb doesn't support is shown (D22).
+/// - Invalid `conditions` hide it, with a run-log warning naming it
+///   (decision D3).
+/// - In a file whose contract version sb doesn't support, it is shown
+///   (D22).
+/// - Valid `conditions` decide it alone: shown unless they fail (the
+///   announcement-conditions spec, "Deciding an entry"), with an
+///   `announcement conditions` record naming the result and the
+///   condition that gave it, with that condition's own answer (ops spec,
+///   "Announcement run-log record").
+/// - Without `conditions`, the legacy gates (sb-go's
+///   `shouldShowAnnouncement`): a set `required_folder` must be a
+///   directory and a set `required_file` something else, links followed
+///   (`os.Stat`). As in sb-go, only a path that doesn't exist, or is of
+///   the other kind, hides it; a path that can't be checked (a permission
+///   error, a file where a directory should be) doesn't.
 #[must_use]
-pub fn applies(announcement: &Announcement) -> bool {
+pub fn applies(repo: Checkout, announcement: &Announcement) -> bool {
     match &announcement.conditions {
         Conditions::Invalid(problem) => {
             tracing::warn!(
+                repo = repo.name(),
                 date = %announcement.date,
                 title = %announcement.title,
                 condition = %problem.path,
@@ -431,7 +441,30 @@ pub fn applies(announcement: &Announcement) -> bool {
             return false;
         }
         Conditions::Unknown(_) => return true,
-        Conditions::None | Conditions::Valid(_) => {}
+        Conditions::Valid(list) => {
+            let decision = conditions::decide(list);
+            let deciding = decision.deciding.as_ref();
+            // An absent field (no deciding leaf, or no path) is left out
+            // (tracing's `Option<T>: Value`,
+            // <https://docs.rs/tracing-core/0.1.36/tracing_core/field/trait.Value.html>).
+            let escaped =
+                |text: String| tracing::field::display(sb_cli_core::config::escape_controls(&text));
+            tracing::info!(
+                repo = repo.name(),
+                date = %announcement.date,
+                title = %announcement.title,
+                result = %decision.verdict,
+                kind = deciding.map(|d| d.condition.kind()),
+                value = deciding.map(|d| escaped(d.condition.value())),
+                leaf = deciding.map(|d| tracing::field::display(d.verdict)),
+                path = deciding
+                    .and_then(|d| d.path.as_deref())
+                    .map(|p| escaped(p.display().to_string())),
+                "announcement conditions"
+            );
+            return decision.verdict != conditions::Verdict::Fails;
+        }
+        Conditions::None => {}
     }
     let hides = |path: &str, directory: bool| {
         !path.is_empty()
@@ -694,7 +727,7 @@ pub(crate) async fn compare(
                         continue;
                     }
                 };
-                let classified = classify(before.as_deref(), after.as_deref());
+                let classified = classify(checkout, before.as_deref(), after.as_deref());
                 let new = only_new(classified.clone());
                 tracing::info!(repo = checkout.name(), new = new.len(), "announcements compared");
                 if let Some(since) = since {
@@ -789,7 +822,7 @@ pub async fn announcements(
                             ("error", None)
                         }
                     };
-                    let entries = applicable(after.as_deref());
+                    let entries = applicable(repo, after.as_deref());
                     tracing::info!(
                         repo = repo.name(),
                         path = %sb_cli_core::config::escape_controls(&path.display().to_string()),

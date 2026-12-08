@@ -1281,9 +1281,10 @@ Like every ops command it runs as root.
 #### Announcement run-log record
 
 Each decided entry adds an `announcement conditions` record: `repo`,
-`date`, `title`, the result, and the deciding condition (its kind, value
-and resolved path). Inventory values other than resolved paths are never
-logged.
+`date`, `title`, the result, and the deciding condition (its kind, value,
+its own answer, which a `not` above it turns around, and resolved path);
+a field with nothing to give is left out. Inventory values other than
+resolved paths are never logged.
 
 ## Differences from sb-go (the complete list)
 

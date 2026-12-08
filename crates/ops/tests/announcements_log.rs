@@ -9,6 +9,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+use sb_ops::Checkout;
 use sb_ops::announcements::conditions::{Conditions, Problem};
 use sb_ops::announcements::{Announcement, applies, load};
 
@@ -56,7 +57,7 @@ fn a_hidden_entry_names_itself_and_its_problem() {
         }),
         ..Announcement::default()
     };
-    let text = logged(|| assert!(!applies(&entry)));
+    let text = logged(|| assert!(!applies(Checkout::Saltbox, &entry)));
     assert_eq!(text.lines().count(), 1, "{text}");
     for part in [
         "WARN",
@@ -108,4 +109,81 @@ fn a_supported_file_logs_nothing() {
         load(&path).expect("load").expect("a file");
     });
     assert_eq!(text, "");
+}
+
+#[test]
+fn a_decided_entry_names_its_result_and_deciding_condition() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let missing = dir.path().join("missing");
+    let path = dir.path().join("announcements.yml");
+    std::fs::write(
+        &path,
+        format!(
+            "announcements:\n  - date: \"2027-01-10\"\n    title: \"Invented title\"\n    \
+             conditions:\n      - not:\n          file: \"{}\"\n      - folder: \"{}\"\n",
+            dir.path().join("absent").display(),
+            missing.display()
+        ),
+    )
+    .expect("write");
+    let entries = load(&path).expect("load").expect("a file");
+    let text = logged(|| assert!(!applies(Checkout::Sandbox, &entries[0])));
+    assert_eq!(text.lines().count(), 1, "{text}");
+    for part in [
+        "INFO",
+        "announcement conditions",
+        "repo=\"Sandbox\"",
+        "date=2027-01-10",
+        "title=Invented title",
+        "result=fails",
+        "leaf=fails",
+        "kind=\"folder\"",
+        &format!("value={}", missing.display()),
+        &format!("path={}", missing.display()),
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+}
+
+#[test]
+fn an_entry_without_conditions_adds_no_record() {
+    let entry = Announcement {
+        date: "2027-01-10".to_string(),
+        title: "Invented title".to_string(),
+        ..Announcement::default()
+    };
+    let text = logged(|| assert!(applies(Checkout::Saltbox, &entry)));
+    assert_eq!(text, "");
+}
+
+#[test]
+fn a_not_shows_its_leafs_own_answer_and_absent_fields_are_left_out() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let present = dir.path().join("present");
+    std::fs::create_dir(&present).expect("dir");
+    let path = dir.path().join("announcements.yml");
+    std::fs::write(
+        &path,
+        format!(
+            "announcements:\n  - date: \"2027-01-10\"\n    title: \"Moved\"\n    \
+             conditions:\n      - not:\n          folder: \"{}\"\n  - date: \"2027-01-11\"\n    \
+             title: \"Empty\"\n    conditions: []\n",
+            present.display()
+        ),
+    )
+    .expect("write");
+    let entries = load(&path).expect("load").expect("a file");
+    let text = logged(|| assert!(!applies(Checkout::Saltbox, &entries[0])));
+    for part in [
+        "result=fails",
+        "leaf=holds",
+        &format!("path={}", present.display()),
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    let text = logged(|| assert!(applies(Checkout::Saltbox, &entries[1])));
+    assert!(text.contains("result=holds"), "{text}");
+    for absent in ["kind=", "value=", "leaf=", "path="] {
+        assert!(!text.contains(absent), "{absent} in {text}");
+    }
 }

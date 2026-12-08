@@ -65,7 +65,10 @@ fn sandboxs_shape_gives_the_entries_its_folder_allows() {
     let after = parsed(&sandbox_like(dir.path()));
     assert_eq!(after.len(), 2);
     assert_eq!(after[0].required_folder, dir.path().display().to_string());
-    assert_eq!(titles(&new_entries(None, Some(&after))), ["Roles moved"]);
+    assert_eq!(
+        titles(&new_entries(Checkout::Saltbox, None, Some(&after))),
+        ["Roles moved"]
+    );
 }
 
 #[test]
@@ -260,15 +263,24 @@ fn several_issues_are_joined() {
 
 #[test]
 fn no_after_file_shows_nothing() {
-    assert_eq!(new_entries(Some(&[entry("2026-01-01", "a")]), None), []);
-    assert_eq!(new_entries(None, None), []);
+    assert_eq!(
+        new_entries(Checkout::Saltbox, Some(&[entry("2026-01-01", "a")]), None),
+        []
+    );
+    assert_eq!(new_entries(Checkout::Saltbox, None, None), []);
 }
 
 #[test]
 fn no_before_file_or_an_empty_one_shows_every_entry() {
     let after = [entry("2026-01-02", "b"), entry("2026-01-01", "a")];
-    assert_eq!(titles(&new_entries(None, Some(&after))), ["a", "b"]);
-    assert_eq!(titles(&new_entries(Some(&[]), Some(&after))), ["a", "b"]);
+    assert_eq!(
+        titles(&new_entries(Checkout::Saltbox, None, Some(&after))),
+        ["a", "b"]
+    );
+    assert_eq!(
+        titles(&new_entries(Checkout::Saltbox, Some(&[]), Some(&after))),
+        ["a", "b"]
+    );
 }
 
 #[test]
@@ -281,7 +293,7 @@ fn new_means_a_date_and_title_the_before_file_lacks() {
         entry("2026-01-03", "c"),
     ];
     assert_eq!(
-        titles(&new_entries(Some(&before), Some(&after))),
+        titles(&new_entries(Checkout::Saltbox, Some(&before), Some(&after))),
         ["b renamed", "c", "b"]
     );
 }
@@ -304,13 +316,21 @@ fn classify_keeps_every_applicable_entry_marking_the_new_ones() {
         listed.into_iter().map(|(a, new)| (a.title, new)).collect()
     };
     assert_eq!(
-        marked(classify(Some(&before), Some(&after))),
+        marked(classify(Checkout::Saltbox, Some(&before), Some(&after))),
         [("c".into(), true), ("a".into(), false), ("b".into(), true)]
     );
-    assert!(classify(None, Some(&after)).iter().all(|(_, new)| *new));
-    assert_eq!(classify(Some(&before), None), []);
+    assert!(
+        classify(Checkout::Saltbox, None, Some(&after))
+            .iter()
+            .all(|(_, new)| *new)
+    );
+    assert_eq!(classify(Checkout::Saltbox, Some(&before), None), []);
     assert_eq!(
-        titles(&only_new(classify(Some(&before), Some(&after)))),
+        titles(&only_new(classify(
+            Checkout::Saltbox,
+            Some(&before),
+            Some(&after)
+        ))),
         ["b", "c"]
     );
 }
@@ -320,7 +340,11 @@ fn the_identity_is_sb_gos_joined_text() {
     // `2026|x` + `y` and `2026` + `x|y` are one key in sb-go.
     let before = [entry("2026|x", "y")];
     assert_eq!(
-        new_entries(Some(&before), Some(&[entry("2026", "x|y")])),
+        new_entries(
+            Checkout::Saltbox,
+            Some(&before),
+            Some(&[entry("2026", "x|y")])
+        ),
         []
     );
 }
@@ -334,7 +358,7 @@ fn equal_dates_keep_the_files_order() {
         entry("2026-01-02", "third"),
     ];
     assert_eq!(
-        titles(&new_entries(None, Some(&after))),
+        titles(&new_entries(Checkout::Saltbox, None, Some(&after))),
         ["older", "first", "second", "third"]
     );
 }
@@ -350,10 +374,16 @@ fn a_required_folder_must_be_a_directory() {
         required_folder: path.display().to_string(),
         ..entry("2026-01-01", "a")
     };
-    assert!(applies(&gated(dir.path())));
-    assert!(applies(&gated(&link)), "a link to a directory");
-    assert!(!applies(&gated(&file)));
-    assert!(!applies(&gated(&dir.path().join("missing"))));
+    assert!(applies(Checkout::Saltbox, &gated(dir.path())));
+    assert!(
+        applies(Checkout::Saltbox, &gated(&link)),
+        "a link to a directory"
+    );
+    assert!(!applies(Checkout::Saltbox, &gated(&file)));
+    assert!(!applies(
+        Checkout::Saltbox,
+        &gated(&dir.path().join("missing"))
+    ));
 }
 
 #[test]
@@ -365,9 +395,12 @@ fn a_required_file_must_be_no_directory() {
         required_file: path.display().to_string(),
         ..entry("2026-01-01", "a")
     };
-    assert!(applies(&gated(&file)));
-    assert!(!applies(&gated(dir.path())));
-    assert!(!applies(&gated(&dir.path().join("missing"))));
+    assert!(applies(Checkout::Saltbox, &gated(&file)));
+    assert!(!applies(Checkout::Saltbox, &gated(dir.path())));
+    assert!(!applies(
+        Checkout::Saltbox,
+        &gated(&dir.path().join("missing"))
+    ));
 }
 
 #[test]
@@ -381,10 +414,10 @@ fn with_both_set_both_must_hold() {
         required_file: file.display().to_string(),
         ..entry("2026-01-01", "a")
     };
-    assert!(applies(&gated(dir.path(), &file)));
-    assert!(!applies(&gated(dir.path(), &missing)));
-    assert!(!applies(&gated(&missing, &file)));
-    assert!(applies(&entry("2026-01-01", "ungated")));
+    assert!(applies(Checkout::Saltbox, &gated(dir.path(), &file)));
+    assert!(!applies(Checkout::Saltbox, &gated(dir.path(), &missing)));
+    assert!(!applies(Checkout::Saltbox, &gated(&missing, &file)));
+    assert!(applies(Checkout::Saltbox, &entry("2026-01-01", "ungated")));
 }
 
 #[test]
@@ -399,7 +432,7 @@ fn a_path_that_cant_be_checked_doesnt_hide_it() {
         required_folder: under_file.display().to_string(),
         ..entry("2026-01-01", "a")
     };
-    assert!(applies(&gated));
+    assert!(applies(Checkout::Saltbox, &gated));
 }
 
 #[test]
@@ -412,10 +445,20 @@ fn gated_entries_are_left_out_of_the_new_ones() {
         },
         entry("2026-01-02", "shown"),
     ];
-    assert_eq!(titles(&new_entries(None, Some(&after))), ["shown"]);
-    assert_eq!(titles(&new_entries(Some(&[]), Some(&after))), ["shown"]);
     assert_eq!(
-        titles(&new_entries(Some(&[entry("x", "y")]), Some(&after))),
+        titles(&new_entries(Checkout::Saltbox, None, Some(&after))),
+        ["shown"]
+    );
+    assert_eq!(
+        titles(&new_entries(Checkout::Saltbox, Some(&[]), Some(&after))),
+        ["shown"]
+    );
+    assert_eq!(
+        titles(&new_entries(
+            Checkout::Saltbox,
+            Some(&[entry("x", "y")]),
+            Some(&after)
+        )),
         ["shown"]
     );
 }
@@ -605,12 +648,12 @@ fn applicable_is_every_entry_that_applies_by_date() {
         missing.display()
     );
     let after = parsed(&text);
-    let titles: Vec<String> = applicable(Some(&after))
+    let titles: Vec<String> = applicable(Checkout::Saltbox, Some(&after))
         .into_iter()
         .map(|a| a.title)
         .collect();
     assert_eq!(titles, ["Earlier", "Later"]);
-    assert_eq!(applicable(None), []);
+    assert_eq!(applicable(Checkout::Saltbox, None), []);
 }
 
 /// The viewer's list (tui spec, "Input"): each repository's entries in

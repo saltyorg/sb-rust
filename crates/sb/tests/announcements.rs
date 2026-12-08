@@ -1255,3 +1255,51 @@ fn check_a_given_files_repository_and_reading() {
         both(&out)
     );
 }
+
+/// Entries with `conditions` (the announcement-conditions spec, "Deciding
+/// an entry"): one whose folder is there is shown, one whose folder is
+/// missing is hidden, one that is invalid is hidden with a warning, and
+/// each decided one leaves an `announcement conditions` record.
+#[test]
+fn conditions_decide_which_entries_show() {
+    if !root_gate::requested() {
+        return;
+    }
+    let files = Files::new();
+    let present = files.path("present");
+    std::fs::create_dir(&present).expect("present");
+    files.saltbox_file(&format!(
+        "announcements:\n  - date: \"2027-01-10\"\n    title: \"Shown\"\n    message: Here.\n    \
+         conditions:\n      - folder: \"{present}\"\n  - date: \"2027-01-11\"\n    \
+         title: \"Hidden\"\n    message: Not here.\n    conditions:\n      \
+         - not:\n          folder: \"{present}\"\n  - date: \"2027-01-12\"\n    \
+         title: \"Invalid\"\n    message: Broken.\n    conditions:\n      - nope: x\n",
+        present = present.display()
+    ));
+    let logs = files.path("logs");
+    let out = files.run_logged(&[], Some(&logs));
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(
+        stdout(&out),
+        "# Saltbox Announcement - January 10, 2027\n\nHere.\n",
+        "{}",
+        both(&out)
+    );
+    let log = std::fs::read_to_string(logs.join("sb.log")).unwrap_or_default();
+    let record = |title: &str| {
+        log.lines()
+            .find(|line| line.contains("announcement conditions") && line.contains(title))
+            .unwrap_or_else(|| panic!("no record for {title}: {log}"))
+            .to_owned()
+    };
+    assert!(record("title=Shown").contains("result=holds"), "{log}");
+    assert!(record("title=Hidden").contains("result=fails"), "{log}");
+    assert!(
+        log.lines().any(
+            |line| line.contains("announcement hidden: invalid condition")
+                && line.contains("title=Invalid")
+                && line.contains("unknown kind `nope`")
+        ),
+        "{log}"
+    );
+}
