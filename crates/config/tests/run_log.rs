@@ -201,3 +201,59 @@ async fn files_issues_and_checks_are_logged_without_secrets() {
         assert!(!text.contains(secret), "{secret}\n{text}");
     }
 }
+
+/// localhost.yml's folder keys (the announcement-conditions spec,
+/// "Renamed and ignored variables"): a role's instances are resolved only
+/// when the file sets a `_paths_folder` key, and instances sb can't tell
+/// are a record naming the role, with no warning.
+#[tokio::test]
+async fn unknown_instances_are_logged_only_when_a_folder_key_needs_them() {
+    let log = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let log = log.clone();
+            move || log.clone()
+        })
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let root = tempfile::tempdir().expect("root");
+    saltbox_root(root.path());
+    let meta = root.path().join("roles/app/meta");
+    std::fs::create_dir_all(&meta).expect("dirs");
+    std::fs::write(
+        meta.join("saltbox_role.yml"),
+        "schema: 1\ninstances:\n  multi: [\"app\"]\npaths: {}\n",
+    )
+    .expect("metadata");
+    let inventory = root.path().join("inventories/host_vars/localhost.yml");
+    std::fs::create_dir_all(inventory.parent().expect("parent")).expect("dirs");
+    std::fs::write(&inventory, "app_instances: invented\nother: 1\n").expect("inventory");
+    let (_held, url) = refused();
+    let settings = Settings {
+        root: root.path().to_path_buf(),
+        zoneinfo: Vec::new(),
+        http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
+        cloudflare_url: url.clone(),
+        dockerhub_url: url,
+        backoff: no_wait,
+    };
+    let _ = validate(&settings).await;
+    let unknown = "role instances unknown; its folder keys aren't checked";
+    assert!(!log.text().contains(unknown), "{}", log.text());
+
+    std::fs::write(
+        &inventory,
+        "app_instances: invented\napp-x_paths_folder: invented\n",
+    )
+    .expect("inventory");
+    let _ = validate(&settings).await;
+    let text = log.text();
+    assert!(
+        text.lines()
+            .any(|line| line.contains(unknown) && line.contains("role=\"app\"")),
+        "{text}"
+    );
+    assert!(!text.contains("app-x_paths_folder"), "{text}");
+}

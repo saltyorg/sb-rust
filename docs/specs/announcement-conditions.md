@@ -443,11 +443,27 @@ when the checkout exists (not `roles_retired/`), and reports each top-level key 
   update that brings the rename.
 - **is `<instance>_paths_folder` for a configured instance of a `multi`
   role: a warning** that Ansible ignores it, naming
-  `<instance>_paths_location` as the key that works.
+  `<instance>_paths_location` as the key that works:
+
+  ```
+  inventories/host_vars/localhost.yml:14:1: sonarr-4k_paths_folder: Ansible ignores this key; use sonarr-4k_paths_location to move the instance 'sonarr-4k' (role sonarr)
+  ```
 - **is `<parent>_<id>_paths_folder` for a declared sidecar: a warning**
   that the key now moves the sidecar's folder; it had no effect before
   the metadata (D16). The warning ships through 1.0.x and is removed in a
-  later release, after which the key just works (D20).
+  later release, after which the key just works (D20):
+
+  ```
+  inventories/host_vars/localhost.yml:15:1: authelia_redis_paths_folder: now moves the folder of the sidecar 'redis'; before sb 1.0 it had no effect (role authelia)
+  ```
+
+  `<parent>` is each configured instance of the role that declares the
+  sidecar, and only a sidecar with a folder counts.
+- One finding per key: an old name is an issue even when it also has
+  one of the other two forms, and a sidecar's key wins over an instance
+  whose name it also reads as. Roles whose instances sb can't tell add
+  no warnings, with a run-log record; their instances are resolved only
+  when the file sets a `_paths_folder` key no old name covers.
 
 Matching is by exact name only. A metadata file sb can't read adds no
 names, and a run-log record says so. These are new differences from
@@ -511,6 +527,8 @@ New entries for the ops spec's list:
 - **`required_folder` and `required_file`:** sb ignores them; sb-go
   still gates on them.
 - **`sb announcements preview`'s condition lines:** new.
+- **validate-config's renamed and ignored variables:** new; sb-go has no
+  such check.
 
 ## Tech Stack
 

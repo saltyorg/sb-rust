@@ -230,6 +230,40 @@ fn update_shows_the_entries_whose_conditions_allow_it() {
     );
 }
 
+/// The update that brings a rename fails at its validation step when
+/// `localhost.yml` still sets the old name (the announcement-conditions
+/// spec, "Renamed and ignored variables").
+#[test]
+fn an_old_name_the_pull_renames_fails_validation() {
+    if !root_gate::requested() {
+        return;
+    }
+    let world = World::new("master", "master");
+    let _ = sb_ops::testing::git(
+        &world.sb.saltbox_remote.work(),
+        &["checkout", "--quiet", "master"],
+    );
+    world.sb.saltbox_remote.commit(
+        "roles/whisparr/meta/saltbox_role.yml",
+        "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths: {}\nrenamed_from:\n  \
+         whisparr_role_paths_folder:\n    - {name: \"whisparr_paths_folder\"}\n",
+    );
+    let inventory = world.saltbox().join("inventories/host_vars/localhost.yml");
+    let text = std::fs::read_to_string(&inventory).expect("inventory");
+    std::fs::write(&inventory, text + "whisparr_paths_folder: invented\n").expect("inventory");
+    let out = world.update(&["--migrations", "skip"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    in_order(
+        &stderr,
+        &[
+            "Validating Saltbox configuration",
+            "inventories/host_vars/localhost.yml:2:1: whisparr_paths_folder: renamed to \
+             whisparr_role_paths_folder (role whisparr)",
+        ],
+    );
+}
+
 /// Piped with every flag: self-update off (a raw build), no apt refresh
 /// (ops decision 49), both checkouts reset, then Saltbox's runtime, the
 /// config permissions, both tags caches (ops spec, decision 46), the

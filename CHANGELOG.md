@@ -37,6 +37,11 @@ you could trip over.
   `--json` on both. They work while `sb fact` is open, and Tab completes
   the names. sb-go's `sb fact` took no arguments.
 - **`sb edit` validates the file you edited** and offers to edit it again.
+- **validate-config reports outdated variables in localhost.yml** that
+  Saltbox's and Sandbox's role metadata names: a renamed variable is an error naming
+  its new name, so the update that brings a rename stops until it is
+  fixed; a per-instance `_paths_folder`, which Ansible ignores, and a
+  sidecar's `_paths_folder`, which now takes effect, are warnings.
 - **validate-config checks providers.yml** (the DNS providers' credentials)
   after hetzner_vlan.yml, against `schema/providers.schema.yml` where
   the Saltbox checkout has it, and for duplicate keys otherwise. A

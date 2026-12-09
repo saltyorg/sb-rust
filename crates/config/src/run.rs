@@ -103,7 +103,7 @@ pub const FILES: [File; 8] = [
         default: None,
     },
     File {
-        path: "inventories/host_vars/localhost.yml",
+        path: INVENTORY,
         schema: None,
         schema_optional: false,
         required: false,
@@ -684,10 +684,27 @@ fn check_parsed(
             tree: Some(tree),
             notices: Vec::new(),
         },
+        // The inventory: its renamed and ignored variables, which the
+        // roles' metadata names (the config spec, decision 13).
+        Ok(None) if file.path == INVENTORY => {
+            let found = crate::roles::outdated::check(&settings.root, file.path, &prepared);
+            Checked {
+                report: Report {
+                    issues: found.issues,
+                    warnings: found.warnings,
+                    ..Report::default()
+                },
+                tree: None,
+                notices: Vec::new(),
+            }
+        }
         Ok(None) => only(Vec::new()),
         Err(issues) => only(issues),
     })
 }
+
+/// The inventory's path in [`FILES`], relative to the Saltbox root.
+const INVENTORY: &str = "inventories/host_vars/localhost.yml";
 
 /// `file` checked ([`check_file`]) and drawn under `step`, the file's own
 /// step (opened with [`file_labels`]), exactly as validate-config draws it:

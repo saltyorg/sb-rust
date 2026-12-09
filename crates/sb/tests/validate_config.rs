@@ -678,3 +678,87 @@ fn json_notes_a_copied_default_and_hides_its_credentials() {
         assert!(!text.contains(DNS_TOKEN), "{name}:\n{text}");
     }
 }
+
+/// Renamed and ignored variables in `localhost.yml` (the
+/// announcement-conditions spec, "Renamed and ignored variables"): an
+/// old name a role's metadata lists is an issue naming the new key, with
+/// its position, and fails the run; a configured instance's ignored
+/// `_paths_folder` is a warning; a role whose metadata sb can't read adds
+/// nothing.
+#[test]
+fn renamed_and_ignored_variables_in_the_inventory() {
+    if !root_gate::requested() {
+        return;
+    }
+    let root = saltbox_root("valid").expect("root");
+    let put = |relative: &str, text: &str| {
+        let path = root.path().join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, text).expect("write");
+    };
+    put(
+        "inventories/group_vars/all.yml",
+        sb_ops::testing::SALTBOX_ALL_YML,
+    );
+    put(
+        "roles/whisparr/meta/saltbox_role.yml",
+        "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths: {}\nrenamed_from:\n  \
+         whisparr_role_paths_folder:\n    - {name: \"whisparr_paths_folder\"}\n  \
+         whisparr_role_paths_location:\n    \
+         - {name: \"whisparr_paths_location\", instance: \"whisparr\"}\n",
+    );
+    put(
+        "roles/radarr/meta/saltbox_role.yml",
+        "schema: 1\ninstances:\n  multi: [\"radarr\"]\npaths: {}\n",
+    );
+    put("roles/broken/meta/saltbox_role.yml", "schema: 2\n");
+    put(
+        "inventories/host_vars/localhost.yml",
+        &format!(
+            "server_appdata_path: \"{}\"\nwhisparr_instances: [whisparr, whisparr-x]\n\
+             whisparr_paths_folder: invented\nwhisparr_paths_location: /srv/invented\n\
+             whisparr-x_paths_folder: invented\nbroken_old: 1\n\
+             radarr_instances: invented\nradarr-x_paths_folder: invented\n",
+            root.path().join("appdata").display()
+        ),
+    );
+    let logs = tempfile::tempdir().expect("logs");
+    let fake = healthy();
+    let out = common::sb()
+        .arg("validate-config")
+        .env("SB_SALTBOX_DIR", root.path())
+        .env("SB_LOG_DIR", logs.path())
+        .env("CLOUDFLARE_BASE_URL", format!("{}/client/v4/", fake.url()))
+        .env(
+            "SB_DOCKERHUB_URL",
+            format!("{}/v2/users/login/", fake.url()),
+        )
+        .output()
+        .expect("run sb");
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    // radarr's instances sb can't tell: no warning, and the log says why.
+    assert!(!text.contains("radarr-x_paths_folder"), "{text}");
+    let log = std::fs::read_to_string(logs.path().join("sb.log")).expect("log");
+    assert!(
+        log.lines()
+            .any(|line| line.contains("role instances unknown")
+                && line.contains("radarr")
+                && line.contains("radarr_instances")),
+        "{log}"
+    );
+    for line in [
+        "inventories/host_vars/localhost.yml:3:1: whisparr_paths_folder: renamed to \
+         whisparr_role_paths_folder (role whisparr)",
+        "inventories/host_vars/localhost.yml:4:1: whisparr_paths_location: now sets only the \
+         instance 'whisparr'; use whisparr_role_paths_location to set every instance (role \
+         whisparr)",
+        "! inventories/host_vars/localhost.yml:5:1: whisparr-x_paths_folder: Ansible ignores \
+         this key; use whisparr-x_paths_location to move the instance 'whisparr-x' (role \
+         whisparr)",
+        "Fix with: sb edit inventory",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("broken_old"), "{text}");
+}

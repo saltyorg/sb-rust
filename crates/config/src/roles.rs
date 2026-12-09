@@ -8,6 +8,7 @@
 
 pub mod inventory;
 pub mod metadata;
+pub(crate) mod outdated;
 mod values;
 
 use std::borrow::Cow;

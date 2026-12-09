@@ -232,8 +232,17 @@ porkbun:
 async fn a_missing_providers_schema_is_a_notice() {
     let root = saltbox_root();
     std::fs::remove_file(root.path().join("schema/providers.schema.yml")).expect("remove");
-    // Off the schema's rules: no unknown-field issue without it.
+    // Off the schema's rules: no unknown-field issue without it; and a
+    // role's old name is the inventory's finding only.
     std::fs::write(root.path().join("providers.yml"), "anything:\n  goes: 1\n").expect("write");
+    let meta = root.path().join("roles/app/meta");
+    std::fs::create_dir_all(&meta).expect("dirs");
+    std::fs::write(
+        meta.join("saltbox_role.yml"),
+        "schema: 1\ninstances:\n  single: \"app\"\npaths: {}\nrenamed_from:\n  \
+         app_role_paths_folder:\n    - {name: \"anything\"}\n",
+    )
+    .expect("write");
     let (passed, screen, results) = run_on(root.path()).await;
     let notice = "schema/providers.schema.yml not found; checked for duplicate keys only";
     assert!(passed, "{screen}");

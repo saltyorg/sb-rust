@@ -31,7 +31,7 @@ before each commit, Conventional Commits with `Library-check:` and
 - [x] 8: resolver, locations and users' values.
 - [x] 9: `role` and `{role:…}`; `check`'s role rule; `preview`; cost
       (security-auditor).
-- [ ] 10: validate-config's renamed and ignored variables.
+- [x] 10: validate-config's renamed and ignored variables.
 - [ ] 11: the hidden `resolve` command.
 - [ ] Checkpoint B: `full`; success criteria 1 to 8; maintainer review.
 
