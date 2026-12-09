@@ -1,8 +1,9 @@
 //! `sb announcements` (ops spec, "`sb announcements`"): Saltbox's and
 //! Sandbox's announcements, read on sb's current-thread runtime; its
-//! hidden `preview` and `check` (decisions 34 and 35).
+//! hidden `preview` and `check` (decisions 34 and 35), and `resolve`
+//! (the announcement-conditions spec, D18).
 
-use std::io::IsTerminal as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::path::Path;
 
 use sb_cli_core::cancel::Shutdown;
@@ -90,4 +91,33 @@ pub fn check(
         shutdown,
         &mut sb_cli_core::tail::Tracked::stdout(std::io::stdout().lock()),
     ))?
+}
+
+/// `sb announcements resolve`: sb-ops' answers for `roles` as `repo`'s
+/// entries see them, on stdout: the JSON document, or the `appdata` line
+/// and the table.
+///
+/// # Errors
+///
+/// sb-ops' resolve's fatal error, with stdout empty; a failed write.
+pub fn resolve(roles: &[String], repo: sb_ops::Checkout, json: bool) -> anyhow::Result<()> {
+    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
+    let answers =
+        sb_ops::announcements::resolve::resolve(&sb_ops::announcements::resolve::Resolve {
+            root: &root,
+            roles,
+            repo,
+        })?;
+    let mut stdout = sb_cli_core::tail::Tracked::stdout(std::io::stdout().lock());
+    if json {
+        stdout
+            .write_all(answers.json().as_bytes())
+            .and_then(|()| stdout.flush())
+            .map_err(sb_cli_core::exit::output_error)?;
+        return Ok(());
+    }
+    writeln!(stdout, "{}", answers.appdata_line()).map_err(sb_cli_core::exit::output_error)?;
+    drop(stdout);
+    answers.table().print()?;
+    Ok(())
 }

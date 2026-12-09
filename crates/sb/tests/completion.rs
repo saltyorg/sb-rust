@@ -223,6 +223,7 @@ fn hidden_commands_and_flags_are_never_offered() {
         &["help", "self"],
         &["announcements", "p"],
         &["announcements", "c"],
+        &["announcements", "r"],
         &["update", "--skip-g"],
         &["update", "--skip-git"],
         &["update", "--verify"],

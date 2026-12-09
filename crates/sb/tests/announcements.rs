@@ -299,6 +299,105 @@ fn its_help_has_no_flags_of_its_own() {
     assert!(!help.contains("new"), "\"new\" is sb update's word: {help}");
 }
 
+/// `resolve` is hidden as `preview` and `check` are: not in
+/// `announcements`' help; its own help names its arguments, and a role is
+/// required (a usage error, exit 2).
+#[test]
+fn resolve_is_hidden_with_help_of_its_own() {
+    let out = common::sb()
+        .args(["announcements", "--help", "--color=never"])
+        .output()
+        .expect("run sb");
+    assert!(!stdout(&out).contains("resolve"), "{}", both(&out));
+    let out = common::sb()
+        .args(["announcements", "resolve", "--help", "--color=never"])
+        .output()
+        .expect("run sb");
+    let help = stdout(&out);
+    for text in [
+        "Show what sb resolves of roles' instances and locations",
+        "sb announcements resolve <role>",
+        "--repo     Whose roles they are, as an entry of that repository sees them (saltbox)",
+        "--json     Print the answers as JSON",
+    ] {
+        assert!(help.contains(text), "{text}: {help}");
+    }
+    let out = common::sb()
+        .args(["announcements", "resolve"])
+        .output()
+        .expect("run sb");
+    assert_eq!(out.status.code(), Some(2), "{}", both(&out));
+}
+
+/// `resolve` reads what the gate reads: a role's configured instances
+/// and their locations as a table, an unknown role with its reason; with
+/// `--json`, the same answers as one object (exit 0, unknown answers
+/// included).
+#[test]
+fn resolve_answers_as_a_table_or_json() {
+    if !root_gate::requested() {
+        return;
+    }
+    let files = Files::new();
+    let root = files.dir.path();
+    let appdata = files.path("appdata");
+    let put = |relative: &str, text: &str| {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, text).expect("write");
+    };
+    put(
+        "roles/sonarr/meta/saltbox_role.yml",
+        "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths: {}\n",
+    );
+    put(
+        "inventories/host_vars/localhost.yml",
+        &format!(
+            "server_appdata_path: \"{}\"\nsonarr_instances: [sonarr, sonarr-4k]\n\
+             sonarr-4k_paths_location: /data/s4k\n",
+            appdata.display()
+        ),
+    );
+    let out = files.run(&["resolve", "sonarr", "example"]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert!(
+        text.starts_with(&format!("appdata: {}\n", appdata.display())),
+        "{text}"
+    );
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .filter(|line| line.starts_with('│'))
+        .map(|line| line.trim_matches('│').split('│').map(str::trim).collect())
+        .collect();
+    let sonarr = appdata.join("sonarr").display().to_string();
+    assert_eq!(
+        rows,
+        [
+            vec!["Role", "Instance", "Location"],
+            vec!["sonarr", "sonarr", sonarr.as_str()],
+            vec!["sonarr", "sonarr-4k", "/data/s4k"],
+            vec![
+                "example",
+                "",
+                "unknown: no roles directory has role example"
+            ],
+        ],
+        "{text}"
+    );
+    let out = files.run(&["resolve", "sonarr", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{{\"schema\":1,\"appdata\":\"{0}\",\"roles\":[{{\"role\":\"sonarr\",\
+             \"instances\":[{{\"name\":\"sonarr\",\"location\":\"{0}/sonarr\"}},\
+             {{\"name\":\"sonarr-4k\",\"location\":\"/data/s4k\"}}]}}]}}\n",
+            appdata.display()
+        )
+    );
+}
+
 /// On a terminal, the viewer: every entry that applies, each row labelled
 /// with its repository, nothing called new; `q` closes it, exit 0, the
 /// terminal restored.

@@ -939,6 +939,7 @@ pub async fn announcements(
 pub mod check;
 pub mod conditions;
 pub mod preview;
+pub mod resolve;
 
 #[cfg(test)]
 mod tests;

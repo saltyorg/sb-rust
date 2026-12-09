@@ -110,8 +110,10 @@ you could trip over.
   a role that is deployed under any instance name and appdata path
   (`role`, and `{role:<name>}` in a path), and `any`, `all` and `not` of
   those. sb shows an entry when they hold, and when it can't tell.
-  `sb announcements check` checks them, and `sb announcements preview`
-  says why each entry applies.
+  `sb announcements check` checks them, `sb announcements preview`
+  says why each entry applies, and the hidden `sb announcements resolve`
+  prints the roles' instances and locations sb finds, for Saltbox's and
+  Sandbox's conformance tests.
 
 ### Changed
 

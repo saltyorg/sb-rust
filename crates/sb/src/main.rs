@@ -64,7 +64,7 @@ struct Cli {
 // completion request builds every command, and there each deferred one
 // costs about 0.7 k instructions more (clap moves it to run its step), so
 // a group's subcommands are deferred only where their arguments are worth
-// it at every start (`AnnouncementsCommand`'s five): deferring docker's
+// it at every start (`AnnouncementsCommand`'s eight): deferring docker's
 // and completion's too made `sb <Tab>` 4 k instructions dearer than
 // before, for 50 k at a start.
 #[command(defer = true)]
@@ -276,8 +276,9 @@ enum AnnouncementsGroup {
     // Shown, not hidden as sb-go's test harness was: it reads
     // announcements now, and migrations stay with `update` (ops decision
     // 27, the maintainer, 2026-11-15). No verbose mode (ops decision 18):
-    // sb-go's `-v` only hidden, with a notice (`verbose`). Its two
-    // subcommands are hidden (ops decisions 34 and 35): its help, usage line
+    // sb-go's `-v` only hidden, with a notice (`verbose`). Its three
+    // subcommands are hidden (ops decisions 34 and 35; the
+    // announcement-conditions spec, D18): its help, usage line
     // and flags stay as they are (cli-core's help lists only shown
     // subcommands), and no `help` subcommand is added.
     #[command(long_about = ANNOUNCEMENTS_LONG, disable_help_subcommand = true)]
@@ -397,7 +398,7 @@ enum CompletionCommand {
 // "`sb announcements preview`" and "`sb announcements check`").
 #[cfg_attr(test, derive(Debug))]
 #[derive(Subcommand, Clone)]
-// Its two subcommands' five arguments wait for their build (`Command`).
+// Its three subcommands' eight arguments wait for their build (`Command`).
 #[command(defer = true)]
 enum AnnouncementsCommand {
     /// Show what the next sb update would show of the announcements
@@ -421,6 +422,24 @@ enum AnnouncementsCommand {
         /// The repository the file's migration tags belong to
         #[arg(long, value_enum, value_name = "saltbox|sandbox")]
         repo: Option<RepoArg>,
+    },
+    /// Show what sb resolves of roles' instances and locations
+    #[command(long_about = RESOLVE_LONG, hide = true)]
+    Resolve {
+        /// The roles to resolve
+        #[arg(required = true, value_name = "role")]
+        roles: Vec<String>,
+        /// Whose roles they are, as an entry of that repository sees them
+        #[arg(
+            long,
+            value_enum,
+            value_name = "saltbox|sandbox",
+            default_value_t = RepoArg::Saltbox
+        )]
+        repo: RepoArg,
+        /// Print the answers as JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -455,6 +474,15 @@ const CHECK_LONG: &str = "Check announcement files for problems
 Checks a file, or both repositories' own files: each entry's fields,
 date, paths, Markdown and migration, and its migration tag against the
 repository's cached tags. Exits 1 when there are problems.";
+
+/// `sb announcements resolve`'s long help.
+const RESOLVE_LONG: &str = "Show what sb resolves of roles' instances and locations
+
+Answers, for each role named, its configured instances and each one's
+location (its _paths_location), as the announcement gate reads them
+from the checkouts, localhost.yml and the config files; or the reason
+sb can't tell. --repo says whose roles they are. For conformance tests:
+--json prints one object.";
 
 /// `sb announcements`' long help: what it reads now that it is shown
 /// (ops spec, "`sb announcements`").
@@ -709,6 +737,7 @@ impl Command {
                     None => "announcements",
                     Some(AnnouncementsCommand::Preview { .. }) => "announcements preview",
                     Some(AnnouncementsCommand::Check { .. }) => "announcements check",
+                    Some(AnnouncementsCommand::Resolve { .. }) => "announcements resolve",
                 }
             }
             Command::Restore(_) => "restore",
@@ -1526,6 +1555,35 @@ fn notice(message: impl std::fmt::Display) {
     let _ = writeln!(stderr(), "{style}!{style:#} {message}");
 }
 
+/// `sb announcements` and its hidden subcommands.
+fn run_announcements(
+    command: Option<&AnnouncementsCommand>,
+    shutdown: &Shutdown,
+    log: Option<&RunLog>,
+) -> anyhow::Result<()> {
+    match command {
+        None => announcements::announcements(shutdown, log)?,
+        Some(AnnouncementsCommand::Preview {
+            since,
+            repo,
+            run_migrations,
+        }) => announcements::preview(
+            since,
+            repo.map(RepoArg::checkout),
+            *run_migrations,
+            shutdown,
+            log,
+        )?,
+        Some(AnnouncementsCommand::Check { file, repo }) => {
+            announcements::check(file.as_deref(), repo.map(RepoArg::checkout), shutdown)?;
+        }
+        Some(AnnouncementsCommand::Resolve { roles, repo, json }) => {
+            announcements::resolve(roles, repo.checkout(), *json)?;
+        }
+    }
+    Ok(())
+}
+
 fn run(
     command: &Command,
     invoked: &str,
@@ -1567,23 +1625,7 @@ fn run(
         Command::ReinstallPython => python_env::reinstall_python(shutdown, log)?,
         Command::ReinstallFacts => python_env::reinstall_facts(shutdown, log)?,
         Command::Announcements(AnnouncementsGroup::Announcements { ref command }) => {
-            match command {
-                None => announcements::announcements(shutdown, log)?,
-                Some(AnnouncementsCommand::Preview {
-                    since,
-                    repo,
-                    run_migrations,
-                }) => announcements::preview(
-                    since,
-                    repo.map(RepoArg::checkout),
-                    *run_migrations,
-                    shutdown,
-                    log,
-                )?,
-                Some(AnnouncementsCommand::Check { file, repo }) => {
-                    announcements::check(file.as_deref(), repo.map(RepoArg::checkout), shutdown)?;
-                }
-            }
+            run_announcements(command.as_ref(), shutdown, log)?;
         }
         Command::Restore(ref args) => restore::restore(args, shutdown)?,
         Command::Bench => bench::bench(shutdown, log)?,
@@ -3056,6 +3098,7 @@ mod tests {
             &["announcements"],
             &["announcements", "preview"],
             &["announcements", "check"],
+            &["announcements", "resolve", "sonarr"],
             &["edit", "settings"],
             &["fact"],
             &["bench"],

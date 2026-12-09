@@ -485,14 +485,18 @@ sb's own CI (D18).
 - **Output:** with `--json`, one object per ADR-034:
 
   ```json
-  {"schema":1,"appdata":"/srv/appdata","roles":[{"role":"sonarr","instances":[{"name":"sonarr","location":"/srv/appdata/sonarr"},{"name":"sonarr-4k","location":"/data/s4k"}]},{"role":"example","unknown":"no metadata sb can read"}]}
+  {"schema":1,"appdata":"/srv/appdata","roles":[{"role":"sonarr","instances":[{"name":"sonarr","location":"/srv/appdata/sonarr"},{"name":"sonarr-4k","location":"/data/s4k"}]},{"role":"example","unknown":"no roles directory has role example"}]}
   ```
 
   An unknown answer carries its reason in place of the instances; an
-  unknown location gives `"location": null` with a `reason`. Without
-  `--json`, the same as a table.
+  unknown location gives `"location": null` with a `reason`, and an
+  unknown `appdata` `"appdata": null` with an `appdata_reason`. Without
+  `--json`, an `appdata:` line, then a table with a row per instance and
+  one per role whose instances are unknown; every value printed is
+  escaped for a terminal (a role name is the caller's text).
 - **Exit:** 0 when the answers were produced, unknown ones included; 1
-  on a fatal error, with stdout empty.
+  on a fatal error, with stdout empty: the Saltbox checkout, or for
+  `--repo sandbox` the Sandbox one, isn't a directory.
 
 ## `sb announcements check`, added rules
 

@@ -38,7 +38,8 @@ const SB_GO_TREE: &str = include_str!("../tests/fixtures/sb-go-command-tree.tsv"
 /// `sb restore --user` and `--password-file` (ops spec, decision 8; the
 /// cli-core spec's extensions), `sb announcements`' hidden `preview`
 /// and `check` with their flags (ops decisions 34 and 35, differences 60
-/// and 61), `sb self-update --channel` (release spec, "Release
+/// and 61) and `resolve` with its (the announcement-conditions spec,
+/// D18), `sb self-update --channel` (release spec, "Release
 /// channels", difference 12), `sb edit motd` and `sb edit providers`
 /// (tui spec, Difference 38), and `--discard-local` on `update`, `setup`
 /// and the branch commands with `update`'s hidden `--skip-git` (ops
@@ -71,6 +72,9 @@ const EXTENSIONS: &[&str] = &[
     "flag\tsb announcements preview\tlocal\trun-migrations",
     "command\tsb announcements check",
     "flag\tsb announcements check\tlocal\trepo",
+    "command\tsb announcements resolve",
+    "flag\tsb announcements resolve\tlocal\trepo",
+    "flag\tsb announcements resolve\tlocal\tjson",
     "flag\tsb self-update\tlocal\tchannel",
     "command\tsb edit motd",
     "command\tsb edit providers",

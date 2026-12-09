@@ -33,12 +33,12 @@ pub const MAX_RUN_ENTRIES: usize = 100_000;
 pub struct Context {
     root: PathBuf,
     resolver: Resolver,
-    appdata: OnceCell<Option<PathBuf>>,
+    appdata: OnceCell<Result<PathBuf, Rc<str>>>,
     /// Each checkout's roles, as its entries see them: Saltbox's, and
     /// Sandbox's then Saltbox's.
     roles: [OnceCell<Roles>; 2],
-    /// Each checkout's roles' instance locations, by role.
-    located: [RefCell<HashMap<String, Starts>>; 2],
+    /// Each checkout's roles' answers, by role.
+    located: [RefCell<HashMap<String, Resolved>>; 2],
     /// Each checkout's decided entries' descriptions, by date and title
     /// (the key `update` tells entries apart by): what `preview`'s
     /// condition line says, so it names the decision that showed it.
@@ -75,31 +75,46 @@ impl Context {
     /// (the spec's "Placeholders"), or `None` when it's unknown, with the
     /// reason logged once (the resolver's reasons quote no value).
     pub(crate) fn appdata(&self) -> Option<&Path> {
-        self.appdata
-            .get_or_init(|| {
-                self.resolver
-                    .appdata()
-                    .inspect_err(|reason| {
-                        tracing::info!(
-                            reason = %reason,
-                            "announcement conditions: {{appdata}} unknown"
-                        );
-                    })
-                    .ok()
+        self.appdata_answer().as_deref().ok()
+    }
+
+    /// `server_appdata_path` as the role resolver answers it, or the
+    /// reason it's unknown, logged once.
+    pub(crate) fn appdata_answer(&self) -> &Result<PathBuf, Rc<str>> {
+        self.appdata.get_or_init(|| {
+            self.resolver.appdata().inspect_err(|reason| {
+                tracing::info!(
+                    reason = %reason,
+                    "announcement conditions: {{appdata}} unknown"
+                );
             })
-            .as_deref()
+        })
     }
 
     /// `{role:<role>}` for an entry of `repo`'s file: each configured
     /// instance's location (`_paths_location`, the spec's "Placeholders"),
     /// `None` for one the resolver can't tell, or one `None` when it can't
-    /// tell the instances. Each reason is logged once per run and
-    /// checkout (reasons quote no value; instance names are logged, as
-    /// the spec's Never list allows); answers are kept for the run.
+    /// tell the instances ([`Context::resolved`]).
     pub(crate) fn role(&self, repo: Checkout, role: &str) -> Starts {
+        match self.resolved(repo, role) {
+            Ok(instances) => instances
+                .iter()
+                .map(|(_, location)| location.as_ref().ok().cloned())
+                .collect(),
+            Err(_) => Rc::from([None]),
+        }
+    }
+
+    /// Role `role`'s configured instances, as an entry of `repo`'s file
+    /// sees them, each with its location or the reason it's unknown; or
+    /// the reason the instances are unknown. Each reason is logged once
+    /// per run and checkout (reasons quote no value; instance names are
+    /// logged, as the spec's Never list allows); answers are kept for the
+    /// run.
+    pub(crate) fn resolved(&self, repo: Checkout, role: &str) -> Resolved {
         let slot = slot(repo);
         if let Some(found) = self.located[slot].borrow().get(role) {
-            return Rc::clone(found);
+            return found.clone();
         }
         let roles = self.roles[slot].get_or_init(|| {
             let saltbox = Checkout::Saltbox.path(&self.root);
@@ -108,31 +123,32 @@ impl Context {
                 Checkout::Sandbox => Roles::sandbox(&Checkout::Sandbox.path(&self.root), &saltbox),
             }
         });
-        let unknown = |instance: Option<&str>, reason: &str| {
+        let logged = |instance: Option<&str>, reason: Rc<str>| {
             tracing::info!(
                 repo = repo.name(),
                 role,
                 instance,
-                reason,
+                reason = &*reason,
                 "announcement conditions: role unknown"
             );
-            None
+            reason
         };
-        let found: Starts = match self.resolver.instances(roles, role) {
-            Ok(instances) => instances
-                .iter()
-                .map(
-                    |instance| match self.resolver.location(roles, role, instance) {
-                        Ok(path) => Some(path),
-                        Err(reason) => unknown(Some(instance), &reason),
-                    },
-                )
-                .collect(),
-            Err(reason) => Rc::from([unknown(None, &reason)]),
+        let found: Resolved = match self.resolver.instances(roles, role) {
+            Ok(instances) => Ok(instances
+                .into_iter()
+                .map(|instance| {
+                    let location = self
+                        .resolver
+                        .location(roles, role, &instance)
+                        .map_err(|reason| logged(Some(&instance), reason));
+                    (instance, location)
+                })
+                .collect()),
+            Err(reason) => Err(logged(None, reason)),
         };
         self.located[slot]
             .borrow_mut()
-            .insert(role.to_string(), Rc::clone(&found));
+            .insert(role.to_string(), found.clone());
         found
     }
 }
@@ -158,6 +174,10 @@ impl Context {
 /// Where a path starts in a run: one start per instance, `None` for one
 /// sb can't tell.
 pub(crate) type Starts = Rc<[Option<PathBuf>]>;
+
+/// A role's configured instances, each with its location or the reason
+/// it's unknown; or the reason the instances are unknown.
+pub(crate) type Resolved = Result<Rc<[(String, Result<PathBuf, Rc<str>>)]>, Rc<str>>;
 
 /// `repo`'s place in [`Context`]'s per-checkout arrays.
 const fn slot(repo: Checkout) -> usize {

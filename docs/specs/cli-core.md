@@ -585,7 +585,8 @@ release spec.*
 **`--json`** (the maintainer, 2026-11-30): one convention for every
 command that has the flag (`version`, `docker ps`, `docker start`,
 `docker stop`, `docker restart`, `validate-config`, `list`, `motd`,
-`fact get`, `fact list`). `--json` is how scripts read sb: there is no
+`fact get`, `fact list`, and the hidden `announcements resolve`, for
+the conformance tests). `--json` is how scripts read sb: there is no
 `--plain` or tab-separated mode, and the tables stay as they are, for
 people.
 

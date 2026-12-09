@@ -455,3 +455,42 @@ fn fact_get_and_list_follow_the_convention() {
     fails(&fact(&["fact", "get", "plexx", "token", "--json"]));
     fails(&fact(&["fact", "list", "plexx", "--json"]));
 }
+
+/// `announcements resolve`: the answers, unknown ones included (exit 0);
+/// a checkout that isn't there is fatal.
+#[test]
+fn announcements_resolve_follows_the_convention() {
+    if !root_gate::requested() {
+        return;
+    }
+    let dir = temp();
+    let root = dir.path().join("saltbox");
+    std::fs::create_dir_all(root.join("inventories/host_vars")).expect("root");
+    std::fs::write(
+        root.join("inventories/host_vars/localhost.yml"),
+        format!(
+            "server_appdata_path: {}\n",
+            dir.path().join("appdata").display()
+        ),
+    )
+    .expect("inventory");
+    let run =
+        Run::new(&["announcements", "resolve", "example", "--json"]).env("SB_SALTBOX_DIR", &root);
+    let document = reports(&run, 0);
+    assert!(document["roles"][0]["unknown"].is_string(), "{document}");
+    let fatal = Run::new(&[
+        "announcements",
+        "resolve",
+        "example",
+        "--repo",
+        "sandbox",
+        "--json",
+    ])
+    .env("SB_SALTBOX_DIR", &root);
+    fails(&fatal);
+    assert_eq!(
+        fatal.output(&[], &[]).status.code(),
+        Some(1),
+        "the spec's 1"
+    );
+}
