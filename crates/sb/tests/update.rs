@@ -13,6 +13,7 @@
 //! only to the tree's fake GitHub.
 
 mod common;
+mod conditions;
 mod raw_pty;
 mod root_gate;
 mod sb_go_files;
@@ -187,6 +188,33 @@ fn update_is_shown_with_sb_gos_flags_and_migrations() {
         .args(["update", "-v", "--help"])
         .assert()
         .success();
+}
+
+/// `update` shows the new entries whose conditions hold or can't be
+/// told, and none that fail (the announcement-conditions spec, "Deciding
+/// an entry" and "Where it applies").
+#[test]
+fn update_shows_the_entries_whose_conditions_allow_it() {
+    if !root_gate::requested() {
+        return;
+    }
+    let world = World::new("master", "master");
+    conditions::write_tree(&world.sb.appdata());
+    let _ = sb_ops::testing::git(
+        &world.sb.saltbox_remote.work(),
+        &["checkout", "--quiet", "master"],
+    );
+    world
+        .sb
+        .saltbox_remote
+        .commit("announcements.yml", &conditions::entries());
+    let out = world.update(&["--migrations", "skip"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    conditions::assert_decided(&String::from_utf8_lossy(&out.stdout));
 }
 
 /// Piped with every flag: self-update off (a raw build), no apt refresh

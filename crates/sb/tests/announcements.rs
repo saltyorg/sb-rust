@@ -10,6 +10,7 @@
 //! log screens' harness), the viewer opens and closes.
 
 mod common;
+mod conditions;
 mod root_gate;
 
 use std::io::{Read as _, Write as _};
@@ -1111,6 +1112,30 @@ fn check_a_good_file_and_both_checkouts() {
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     assert!(
         stderr(&out).contains("no announcements file to check"),
+        "{}",
+        both(&out)
+    );
+}
+
+/// `sb announcements` and `preview` show and hide the same entries by
+/// their conditions (the announcement-conditions spec, "Deciding an
+/// entry" and "Where it applies").
+#[test]
+fn announcements_and_preview_decide_alike() {
+    if !root_gate::requested() {
+        return;
+    }
+    let files = Files::new();
+    conditions::write_tree(&files.path("appdata"));
+    files.saltbox_repository(Some(SALTBOX_ONE), &conditions::entries());
+    let out = files.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    conditions::assert_decided(&stdout(&out));
+    let out = files.run(&["preview"]);
+    assert!(out.status.success(), "{}", both(&out));
+    conditions::assert_decided(&stdout(&out));
+    assert!(
+        stderr(&out).contains("Saltbox: 4 new since HEAD"),
         "{}",
         both(&out)
     );
