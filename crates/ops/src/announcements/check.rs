@@ -2,7 +2,7 @@
 //! decision 35): every problem in an announcement file, for developers
 //! and Saltbox's CI. The file is loaded by the loader `update` uses (its
 //! own words for a file that doesn't load); each entry's fields, date,
-//! paths, Markdown (sb-tui's `markdown::problems`) and migration are
+//! conditions, Markdown (sb-tui's `markdown::problems`) and migration are
 //! checked, and its migration tag against the repository's tags as the
 //! tags cache holds them for the checkout's commit (sb-ansible's install
 //! validation), never rebuilt: a cache that isn't fresh skips that check
@@ -109,24 +109,13 @@ pub fn problems(entries: &[Announcement], repo: Checkout, tags: &Tags) -> Vec<Pr
                 shown(&entry.date)
             ));
         }
+        // Read only by sb-go (ADR-037): a checked file carries none.
         for (field, value) in [
             ("required_folder", &entry.required_folder),
             ("required_file", &entry.required_file),
         ] {
-            if value.is_empty() {
-                continue;
-            }
-            let path = Path::new(value);
-            if !path.is_absolute() {
-                add(format!(
-                    "`{field}` '{}' isn't an absolute path",
-                    shown(value)
-                ));
-            } else if path
-                .components()
-                .any(|part| part == std::path::Component::ParentDir)
-            {
-                add(format!("`{field}` '{}' has a '..' component", shown(value)));
+            if !value.is_empty() {
+                add(format!("`{field}` is read only by sb-go; use `conditions`"));
             }
         }
         match &entry.conditions {

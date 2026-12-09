@@ -100,6 +100,10 @@ you could trip over.
   `sb edit localhost` for the inventory.
 - **`version` and `self-update` on an unsupported Ubuntu release,** with a
   warning, so such a host can still update sb.
+- **Announcement conditions:** an entry's `conditions` say who sees it:
+  a folder or file that exists, a folder or file that matches a pattern,
+  and `any`, `all` and `not` of those. sb shows an entry when they hold,
+  and when it can't tell. `sb announcements check` checks them.
 
 ### Changed
 
@@ -253,6 +257,9 @@ you could trip over.
   CPU, and a broken apt source no longer fails it. `sb setup`, `sb gha`
   and the deadsnakes cleanup still refresh the lists before they need
   them.
+- **Announcements' `required_folder` and `required_file`** aren't read:
+  an entry with only them is shown to everyone, and `sb announcements
+  check` reports them. sb-go still reads them.
 
 [Unreleased]: https://github.com/saltyorg/sb-rust/compare/1.0.0...HEAD
 [1.0.0]: https://github.com/saltyorg/sb-rust/releases/tag/1.0.0

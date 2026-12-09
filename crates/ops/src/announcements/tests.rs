@@ -1,5 +1,3 @@
-use std::os::unix::fs::symlink;
-
 use super::*;
 
 /// A context whose Saltbox root has no inventory.
@@ -14,14 +12,16 @@ const SALTBOX_LIKE: &str = "---\nannouncements:\n  - date: \"2026-02-01\"\n    \
                             title: \"Breaking Changes\"\n    message: |\n      \
                             ## Heads up\n\n      Read https://docs.example.org first.\n";
 
-/// Shaped as Sandbox's (saltyorg/Sandbox master, 2026-11-15): two
-/// entries gated by a folder; synthetic text and paths.
+/// Shaped as Sandbox's (saltyorg/Sandbox master, 2026-11-15), with its
+/// folder gates in `conditions` as Sandbox migrates them: two entries
+/// gated by a folder; synthetic text and paths.
 fn sandbox_like(folder: &Path) -> String {
     format!(
         "---\nannouncements:\n  - date: \"2026-03-04\"\n    title: \"Roles moved\"\n    \
-         required_folder: \"{folder}\"\n    message: |\n      ### Moved\n\n      \
+         conditions:\n      - folder: \"{folder}\"\n    message: |\n      ### Moved\n\n      \
          `/opt/sandbox/roles` changed.\n  - date: \"2026-03-01\"\n    title: \"Images\"\n    \
-         required_folder: \"{folder}/missing\"\n    message: |\n      Image `x/y` renamed.\n",
+         conditions:\n      - folder: \"{folder}/missing\"\n    message: |\n      \
+         Image `x/y` renamed.\n",
         folder = folder.display()
     )
 }
@@ -69,7 +69,15 @@ fn sandboxs_shape_gives_the_entries_its_folder_allows() {
     let dir = tempfile::tempdir().expect("temp dir");
     let after = parsed(&sandbox_like(dir.path()));
     assert_eq!(after.len(), 2);
-    assert_eq!(after[0].required_folder, dir.path().display().to_string());
+    let Conditions::Valid(list) = &after[0].conditions else {
+        panic!("valid conditions: {:?}", after[0].conditions);
+    };
+    assert_eq!(
+        list.iter()
+            .map(conditions::Condition::value)
+            .collect::<Vec<_>>(),
+        [dir.path().display().to_string()]
+    );
     assert_eq!(
         titles(&new_entries(
             Checkout::Saltbox,
@@ -334,8 +342,12 @@ fn new_means_a_date_and_title_the_before_file_lacks() {
 fn classify_keeps_every_applicable_entry_marking_the_new_ones() {
     let before = [entry("2026-01-01", "a")];
     let dir = tempfile::tempdir().expect("dir");
-    let mut gated = entry("2026-01-04", "gated");
-    gated.required_file = dir.path().join("missing").display().to_string();
+    let gated = parsed(&format!(
+        "announcements:\n  - date: \"2026-01-04\"\n    title: gated\n    message: m\n    \
+         conditions:\n      - file: \"{}\"\n",
+        dir.path().join("missing").display()
+    ))
+    .remove(0);
     let after = [
         entry("2026-01-03", "c"),
         entry("2026-01-01", "a"),
@@ -409,49 +421,7 @@ fn equal_dates_keep_the_files_order() {
 }
 
 #[test]
-fn a_required_folder_must_be_a_directory() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let file = dir.path().join("file");
-    std::fs::write(&file, "").expect("write");
-    let link = dir.path().join("link");
-    symlink(dir.path(), &link).expect("symlink");
-    let gated = |path: &Path| Announcement {
-        required_folder: path.display().to_string(),
-        ..entry("2026-01-01", "a")
-    };
-    assert!(applies(Checkout::Saltbox, &context(), &gated(dir.path())));
-    assert!(
-        applies(Checkout::Saltbox, &context(), &gated(&link)),
-        "a link to a directory"
-    );
-    assert!(!applies(Checkout::Saltbox, &context(), &gated(&file)));
-    assert!(!applies(
-        Checkout::Saltbox,
-        &context(),
-        &gated(&dir.path().join("missing"))
-    ));
-}
-
-#[test]
-fn a_required_file_must_be_no_directory() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let file = dir.path().join("file");
-    std::fs::write(&file, "").expect("write");
-    let gated = |path: &Path| Announcement {
-        required_file: path.display().to_string(),
-        ..entry("2026-01-01", "a")
-    };
-    assert!(applies(Checkout::Saltbox, &context(), &gated(&file)));
-    assert!(!applies(Checkout::Saltbox, &context(), &gated(dir.path())));
-    assert!(!applies(
-        Checkout::Saltbox,
-        &context(),
-        &gated(&dir.path().join("missing"))
-    ));
-}
-
-#[test]
-fn with_both_set_both_must_hold() {
+fn the_legacy_keys_no_longer_gate_an_entry() {
     let dir = tempfile::tempdir().expect("temp dir");
     let file = dir.path().join("file");
     std::fs::write(&file, "").expect("write");
@@ -461,53 +431,29 @@ fn with_both_set_both_must_hold() {
         required_file: file.display().to_string(),
         ..entry("2026-01-01", "a")
     };
-    assert!(applies(
-        Checkout::Saltbox,
-        &context(),
-        &gated(dir.path(), &file)
-    ));
-    assert!(!applies(
-        Checkout::Saltbox,
-        &context(),
-        &gated(dir.path(), &missing)
-    ));
-    assert!(!applies(
-        Checkout::Saltbox,
-        &context(),
-        &gated(&missing, &file)
-    ));
-    assert!(applies(
-        Checkout::Saltbox,
-        &context(),
-        &entry("2026-01-01", "ungated")
-    ));
-}
-
-#[test]
-fn a_path_that_cant_be_checked_doesnt_hide_it() {
-    // sb-go hides an entry only for a path that doesn't exist (`os.IsNotExist`):
-    // a file where a directory should be is ENOTDIR, which shows it.
-    let dir = tempfile::tempdir().expect("temp dir");
-    let file = dir.path().join("file");
-    std::fs::write(&file, "").expect("write");
-    let under_file = file.join("below");
-    let gated = Announcement {
-        required_folder: under_file.display().to_string(),
-        ..entry("2026-01-01", "a")
-    };
-    assert!(applies(Checkout::Saltbox, &context(), &gated));
+    for (folder, file) in [
+        (missing.as_path(), file.as_path()),
+        (file.as_path(), missing.as_path()),
+        (dir.path(), dir.path()),
+    ] {
+        assert!(
+            applies(Checkout::Saltbox, &context(), &gated(folder, file)),
+            "{} {}: read only by sb-go",
+            folder.display(),
+            file.display()
+        );
+    }
 }
 
 #[test]
 fn gated_entries_are_left_out_of_the_new_ones() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let after = [
-        Announcement {
-            required_folder: dir.path().join("missing").display().to_string(),
-            ..entry("2026-01-01", "hidden")
-        },
-        entry("2026-01-02", "shown"),
-    ];
+    let after = parsed(&format!(
+        "announcements:\n  - date: \"2026-01-01\"\n    title: hidden\n    message: m\n    \
+         conditions:\n      - folder: \"{}\"\n  - date: \"2026-01-02\"\n    title: shown\n    \
+         message: m\n",
+        dir.path().join("missing").display()
+    ));
     assert_eq!(
         titles(&new_entries(
             Checkout::Saltbox,
@@ -718,7 +664,8 @@ fn applicable_is_every_entry_that_applies_by_date() {
     let text = format!(
         "announcements:\n  - date: \"2026-03-01\"\n    title: Later\n    message: m\n  \
          - date: \"2026-01-01\"\n    title: Earlier\n    message: m\n  \
-         - date: \"2026-02-01\"\n    title: Gated\n    required_folder: \"{}\"\n    message: m\n",
+         - date: \"2026-02-01\"\n    title: Gated\n    message: m\n    \
+         conditions:\n      - folder: \"{}\"\n",
         missing.display()
     );
     let after = parsed(&text);

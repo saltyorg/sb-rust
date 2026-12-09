@@ -238,7 +238,8 @@ impl fmt::Display for PathSpec {
 /// <https://doc.rust-lang.org/std/fs/fn.metadata.html>; the spec's
 /// "Paths"): missing or the wrong kind fails; any other error (permission
 /// denied, a path under a file, a link loop, a name too long) is unknown,
-/// as the legacy gate treats a path it can't check. Why not
+/// as sb-go's `shouldShowAnnouncement` treats a path it can't check.
+/// Why not
 /// `Path::is_dir` or `Path::try_exists`: they fold those errors into an
 /// answer.
 fn kind_at(path: &std::path::Path, directory: bool) -> Verdict {

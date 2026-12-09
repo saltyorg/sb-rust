@@ -1,7 +1,7 @@
 //! Announcements (ops spec, "Announcements" and "`sb announcements`"):
 //! `<repo>/announcements.yml` loaded through Saltbox's YAML entry, the new
-//! entries since the file before an update, gated by their required
-//! folder and file and sorted by date, the migrations they ask for, and
+//! entries since the file before an update, gated by their `conditions`
+//! (the announcement-conditions spec) and sorted by date, the migrations they ask for, and
 //! their headings. The rules are sb-go's
 //! (saltbox/announcements.go:166-231, 460-571), as pure functions over
 //! paths and parsed files; [`announcements`] is the command that reads
@@ -38,7 +38,10 @@ pub struct Announcement {
     /// Markdown.
     pub message: String,
     pub migration: Migration,
+    /// Read only by `check`, which reports it: sb-go's gate, not sb's
+    /// (ADR-037).
     pub required_folder: String,
+    /// As `required_folder`.
     pub required_file: String,
     /// The entry's `conditions` (the announcement-conditions spec).
     pub conditions: Conditions,
@@ -426,12 +429,9 @@ pub fn applicable(
 ///   `announcement conditions` record naming the result and the
 ///   condition that gave it, with that condition's own answer (ops spec,
 ///   "Announcement run-log record").
-/// - Without `conditions`, the legacy gates (sb-go's
-///   `shouldShowAnnouncement`): a set `required_folder` must be a
-///   directory and a set `required_file` something else, links followed
-///   (`os.Stat`). As in sb-go, only a path that doesn't exist, or is of
-///   the other kind, hides it; a path that can't be checked (a permission
-///   error, a file where a directory should be) doesn't.
+/// - Without `conditions`, it is shown: sb doesn't read the legacy keys
+///   `required_folder` and `required_file`, which only sb-go reads
+///   (ADR-037).
 #[must_use]
 pub fn applies(repo: Checkout, context: &Context, announcement: &Announcement) -> bool {
     match &announcement.conditions {
@@ -444,9 +444,8 @@ pub fn applies(repo: Checkout, context: &Context, announcement: &Announcement) -
                 problem = %problem.message,
                 "announcement hidden: invalid condition"
             );
-            return false;
+            false
         }
-        Conditions::Unknown(_) => return true,
         Conditions::Valid(list) => {
             let decision = conditions::decide(list, context);
             let deciding = decision.deciding.as_ref();
@@ -468,18 +467,12 @@ pub fn applies(repo: Checkout, context: &Context, announcement: &Announcement) -
                     .map(|p| escaped(p.display().to_string())),
                 "announcement conditions"
             );
-            return decision.verdict != conditions::Verdict::Fails;
+            decision.verdict != conditions::Verdict::Fails
         }
-        Conditions::None => {}
+        // An unsupported file version (D22), or no conditions: the
+        // legacy keys are read only by sb-go (ADR-037).
+        Conditions::Unknown(_) | Conditions::None => true,
     }
-    let hides = |path: &str, directory: bool| {
-        !path.is_empty()
-            && match std::fs::metadata(path) {
-                Err(err) => err.kind() == io::ErrorKind::NotFound,
-                Ok(meta) => meta.is_dir() != directory,
-            }
-    };
-    !hides(&announcement.required_folder, true) && !hides(&announcement.required_file, false)
 }
 
 /// A migration a new announcement asks for.

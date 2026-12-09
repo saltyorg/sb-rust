@@ -327,8 +327,8 @@ fn a_file_names_its_contract_version() {
 }
 
 /// An entry whose legacy folder is missing (under a fresh temporary
-/// directory), so the old gate hides it.
-fn legacy_hidden(dir: &tempfile::TempDir, conditions: Conditions) -> Announcement {
+/// directory), which hid it before sb stopped reading the legacy keys.
+fn legacy_missing(dir: &tempfile::TempDir, conditions: Conditions) -> Announcement {
     Announcement {
         date: "2027-01-10".to_string(),
         title: "T".to_string(),
@@ -354,12 +354,15 @@ fn an_invalid_condition_hides_its_entry() {
 #[test]
 fn an_unsupported_file_version_shows_its_entries() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let entry = legacy_hidden(&dir, Conditions::Unknown("the file's version".to_string()));
+    let entry = legacy_missing(&dir, Conditions::Unknown("the file's version".to_string()));
     assert!(applies(crate::Checkout::Saltbox, &entry));
-    assert!(!applies(
-        crate::Checkout::Saltbox,
-        &legacy_hidden(&dir, Conditions::None)
-    ));
+    assert!(
+        applies(
+            crate::Checkout::Saltbox,
+            &legacy_missing(&dir, Conditions::None)
+        ),
+        "the legacy keys are read only by sb-go"
+    );
 }
 
 #[test]
@@ -636,7 +639,7 @@ fn folder_and_file_check_the_kind_links_followed() {
     assert_eq!(
         folder_is("file/below"),
         Unknown,
-        "under a file can't be checked, as the legacy gate says"
+        "under a file can't be checked, as sb-go's gate says"
     );
 }
 
@@ -735,9 +738,9 @@ fn conditions_decide_an_entry_over_the_legacy_keys() {
     let dir = scene();
     let repo = crate::Checkout::Saltbox;
     // The legacy folder is missing; the conditions hold: shown.
-    let entry = legacy_hidden(&dir, Conditions::Valid(vec![answering(&dir, Holds)]));
+    let entry = legacy_missing(&dir, Conditions::Valid(vec![answering(&dir, Holds)]));
     assert!(applies(repo, &entry));
-    let entry = legacy_hidden(&dir, Conditions::Valid(vec![answering(&dir, Unknown)]));
+    let entry = legacy_missing(&dir, Conditions::Valid(vec![answering(&dir, Unknown)]));
     assert!(applies(repo, &entry), "unknown is shown");
     let entry = Announcement {
         conditions: Conditions::Valid(vec![answering(&dir, Fails)]),

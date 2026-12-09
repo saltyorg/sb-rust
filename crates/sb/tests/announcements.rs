@@ -30,7 +30,7 @@ const SALTBOX: &str = "---\nannouncements:\n  - date: \"2026-01-10\"\n    title:
                        Run the **migration** when asked.\n  - date: \"2026-02-14\"\n    \
                        title: \"New defaults\"\n    message: |\n      ### What changed\n\n      \
                        ```yaml\n      network: saltbox\n      ```\n  - date: \"2026-02-20\"\n    \
-                       title: \"Gated\"\n    required_file: \"MISSING\"\n    \
+                       title: \"Gated\"\n    conditions:\n      - file: \"MISSING\"\n    \
                        message: Not shown.\n";
 
 /// Saltbox's file with its one old entry.
@@ -93,8 +93,7 @@ impl Files {
     /// the directory that can't exist, so no file on the host decides the
     /// gated entry.
     fn saltbox_file(&self, text: &str) {
-        let missing = self.path("missing/file");
-        let text = text.replace("MISSING", &missing.display().to_string());
+        let text = with_missing(self.dir.path(), text);
         std::fs::write(self.path("announcements.yml"), text).expect("saltbox file");
     }
 
@@ -716,10 +715,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
 /// alone when `None`), then `tree` written over it.
 fn repository(dir: &Path, committed: Option<&str>, tree: &str) {
     std::fs::create_dir_all(dir).expect("checkout");
+    let committed = committed.map(|text| with_missing(dir, text));
+    let tree = with_missing(dir, tree);
     git(dir, &["init", "--quiet"]);
     let file = dir.join("announcements.yml");
     if let Some(text) = committed {
-        std::fs::write(&file, text).expect("committed");
+        std::fs::write(&file, &text).expect("committed");
         git(dir, &["add", "announcements.yml"]);
     } else {
         std::fs::write(dir.join("README"), "x\n").expect("readme");
@@ -727,6 +728,12 @@ fn repository(dir: &Path, committed: Option<&str>, tree: &str) {
     }
     git(dir, &["commit", "--quiet", "-m", "before"]);
     std::fs::write(&file, tree).expect("tree");
+}
+
+/// `text` with `MISSING` made a path under `dir` that can't exist, so no
+/// file on the host decides the gated entry.
+fn with_missing(dir: &Path, text: &str) -> String {
+    text.replace("MISSING", &dir.join("missing/file").display().to_string())
 }
 
 impl Files {
@@ -1051,7 +1058,7 @@ fn preview_a_big_file_at_the_ref_and_a_branch() {
     git(dir, &["checkout", "--quiet", "-b", "develop"]);
     git(dir, &["add", "announcements.yml"]);
     git(dir, &["commit", "--quiet", "-m", "one"]);
-    std::fs::write(dir.join("announcements.yml"), SALTBOX).expect("tree");
+    std::fs::write(dir.join("announcements.yml"), with_missing(dir, SALTBOX)).expect("tree");
     let out = files.run(&["preview", "--since", "develop"]);
     assert!(out.status.success(), "{}", both(&out));
     assert!(
@@ -1166,7 +1173,7 @@ fn check_a_bad_file() {
     let expected = |tag_line: &str, note: &str, count: usize| {
         format!(
             "{}:\n  entry 1 (2026-02-30, \"Bad\"): `date` '2026-02-30' isn't a date as YYYY-MM-DD\n  \
-             entry 1 (2026-02-30, \"Bad\"): `required_folder` 'relative' isn't an absolute path\n  \
+             entry 1 (2026-02-30, \"Bad\"): `required_folder` is read only by sb-go; use `conditions`\n  \
              entry 1 (2026-02-30, \"Bad\"): `message` has HTML, which sb shows as text: '<b>'\n  \
              entry 1 (2026-02-30, \"Bad\"): `message` has HTML, which sb shows as text: '</b>'\n\
              {tag_line}  entry 2 (no date, \"Bad\"): `date` is missing\n  \
@@ -1293,7 +1300,9 @@ fn check_a_given_files_repository_and_reading() {
 /// Entries with `conditions` (the announcement-conditions spec, "Deciding
 /// an entry"): one whose folder is there is shown, one whose folder is
 /// missing is hidden, one that is invalid is hidden with a warning, and
-/// each decided one leaves an `announcement conditions` record.
+/// each decided one leaves an `announcement conditions` record. One
+/// gated only by the legacy `required_folder` is shown, though its folder
+/// is missing (ADR-037).
 #[test]
 fn conditions_decide_which_entries_show() {
     if !root_gate::requested() {
@@ -1307,7 +1316,9 @@ fn conditions_decide_which_entries_show() {
          conditions:\n      - folder: \"{present}\"\n  - date: \"2027-01-11\"\n    \
          title: \"Hidden\"\n    message: Not here.\n    conditions:\n      \
          - not:\n          folder: \"{present}\"\n  - date: \"2027-01-12\"\n    \
-         title: \"Invalid\"\n    message: Broken.\n    conditions:\n      - nope: x\n",
+         title: \"Invalid\"\n    message: Broken.\n    conditions:\n      - nope: x\n  \
+         - date: \"2027-01-09\"\n    title: \"Legacy\"\n    message: Everyone.\n    \
+         required_folder: \"{present}/missing\"\n",
         present = present.display()
     ));
     let logs = files.path("logs");
@@ -1315,7 +1326,8 @@ fn conditions_decide_which_entries_show() {
     assert_eq!(out.status.code(), Some(0), "{}", both(&out));
     assert_eq!(
         stdout(&out),
-        "# Saltbox Announcement - January 10, 2027\n\nHere.\n",
+        "# Saltbox Announcement - January 9, 2027\n\nEveryone.\n\n\
+         # Saltbox Announcement - January 10, 2027\n\nHere.\n",
         "{}",
         both(&out)
     );

@@ -56,8 +56,11 @@ fn each_rule_finds_its_problem() {
             (2, "`message` is missing"),
             (3, "`date` '2026-02-30' isn't a date as YYYY-MM-DD"),
             (4, "`date` '26-01-01' isn't a date as YYYY-MM-DD"),
-            (5, "`required_folder` 'relative/dir' isn't an absolute path"),
-            (5, "`required_file` '/opt/../etc/file' has a '..' component"),
+            (
+                5,
+                "`required_folder` is read only by sb-go; use `conditions`"
+            ),
+            (5, "`required_file` is read only by sb-go; use `conditions`"),
             (6, "`message` has HTML, which sb shows as text: '<b>'"),
             (6, "`message` has HTML, which sb shows as text: '</b>'"),
             (6, "`message` links to '[y]', which it doesn't define"),

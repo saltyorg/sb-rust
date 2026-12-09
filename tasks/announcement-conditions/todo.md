@@ -19,7 +19,7 @@ before each commit, Conventional Commits with `Library-check:` and
 - [x] 3: the static evaluator, wired into `applies`; the run-log record.
 - [x] 4: patterns and `{appdata}`; `check`'s static rules
       (security-auditor).
-- [ ] 5: retire the legacy keys (`check` errors); ADR-037 (floor guard
+- [x] 5: retire the legacy keys (`check` errors); ADR-037 (floor guard
       approval).
 - [ ] Checkpoint A: `full`; static conditions end to end; maintainer
       review.

@@ -101,6 +101,8 @@ completion files call a command sb doesn't have.
   `--banner-file` over 1 MiB are refused.
 - **Self-update** takes downloads only from the release's own URL, and
   runs the new binary before swapping it in.
+- **`sb announcements check` reports `required_folder` and
+  `required_file`** as errors, and checks `conditions`.
 
 ### Different output
 
@@ -133,6 +135,9 @@ completion files call a command sb doesn't have.
 - **Errors** go to stderr as a `✗` block, with a `details:` line pointing
   at the run log. A failed playbook's block has none: Ansible's output
   above it says what failed, as with sb-go.
+- **Announcements gated by `required_folder` or `required_file`** are
+  shown to everyone: sb reads an entry's `conditions` instead. Saltbox and
+  Sandbox move their entries to `conditions`.
 
 ## What's new
 
