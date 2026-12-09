@@ -60,7 +60,8 @@ impl fmt::Display for Reference<'_> {
     }
 }
 
-/// `text`'s pieces, or the reason sb doesn't read it.
+/// `text`'s pieces, or the reason sb doesn't read it, which quotes none of
+/// `text` (values aren't logged: the spec's Never list).
 pub(crate) fn pieces(text: &str) -> Result<Vec<Piece<'_>>, String> {
     if text.contains("{%") || text.contains("{#") {
         return Err("`{%` and `{#` aren't read".to_string());
@@ -74,7 +75,8 @@ pub(crate) fn pieces(text: &str) -> Result<Vec<Piece<'_>>, String> {
         let after = &rest[start + 2..];
         let end = after.find("}}").ok_or("`{{` isn't closed")?;
         let inner = &after[..end];
-        let reference = reference(inner).map_err(|reason| format!("`{{{{{inner}}}}}` {reason}"))?;
+        let reference =
+            reference(inner).map_err(|reason| format!("a `{{{{ }}}}` block {reason}"))?;
         pieces.push(Piece::Var(reference));
         rest = &after[end + 2..];
     }
@@ -93,7 +95,7 @@ const SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 /// such as `items`, or one of its `_` attributes) or as an index is
 /// refused, and so is a subscript with a backslash.
 fn reference(inner: &str) -> Result<Reference<'_>, &'static str> {
-    const NOT_BARE: &str = "isn't a bare variable name";
+    const NOT_BARE: &str = "holds more than a variable and its keys";
     let mut rest = inner.trim_start_matches(SPACE);
     let end = rest
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -128,6 +130,11 @@ fn reference(inner: &str) -> Result<Reference<'_>, &'static str> {
             if key.contains('\\') {
                 return Err(NOT_BARE);
             }
+            // A key is quoted in reasons, which are logged: one a terminal
+            // shows as written, of a length a reason can carry.
+            if key.len() > MAX_KEY || crate::issue::escape_controls(key) != key {
+                return Err("has a key sb won't quote in a reason");
+            }
             rest = rest[close + 2..].trim_start_matches(SPACE);
             rest = rest.strip_prefix(']').ok_or(NOT_BARE)?;
             keys.push(key);
@@ -137,10 +144,13 @@ fn reference(inner: &str) -> Result<Reference<'_>, &'static str> {
         rest = rest.trim_start_matches(SPACE);
     }
     if is_reserved(name) {
-        return Err("is a name Jinja or Ansible defines");
+        return Err("names a variable Jinja or Ansible defines");
     }
     Ok(Reference { name, keys })
 }
+
+/// The longest subscript key sb reads, in bytes.
+const MAX_KEY: usize = 255;
 
 /// The attributes of Ansible's mapping type (`dict` and ansible-core
 /// 2.22's `_AnsibleTaggedDict`) that aren't `_`-prefixed: Jinja's

@@ -2,7 +2,8 @@
 //! spec, "Inputs"): once per run, through ADR-022's pre-pass and loader, so
 //! sb accepts what Ansible accepts. A file sb can't read exactly is unknown
 //! as a whole; a value Ansible's YAML 1.1 reads as anything but a string is
-//! unknown on its own.
+//! unknown on its own. No reason quotes a value (the spec's Never list:
+//! values aren't logged), only keys.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -226,9 +227,6 @@ fn item(node: &MarkedYamlOwned) -> Result<String, String> {
     }
 }
 
-/// The longest value a reason quotes, in bytes.
-const QUOTED: usize = 64;
-
 /// What the value `node` (not a list) is to Ansible: a string, an
 /// `!unsafe` one, a null, or unknown for a collection, a tag other than
 /// Ansible's `!unsafe`, or a plain scalar another of YAML 1.1's implicit
@@ -262,11 +260,7 @@ fn scalar(node: &MarkedYamlOwned) -> Setting {
             if matches!(value.as_str(), "" | "~" | "null" | "Null" | "NULL") {
                 return Setting::Null;
             }
-            if value.len() > QUOTED {
-                "YAML 1.1 reads it as something other than a string".to_string()
-            } else {
-                format!("YAML 1.1 reads `{value}` as something other than a string")
-            }
+            "YAML 1.1 reads it as something other than a string".to_string()
         }
         YamlDataOwned::Tagged(..) => "it has a tag".to_string(),
         YamlDataOwned::Mapping(_) => "it's a mapping".to_string(),

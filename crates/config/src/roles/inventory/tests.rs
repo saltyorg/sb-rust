@@ -72,7 +72,7 @@ fn a_value_is_text_a_list_absent_or_unknown() {
     assert_eq!(found.get("b"), Setting::Text("yes".into()));
     assert_eq!(
         found.get("c"),
-        Setting::Unknown("YAML 1.1 reads `yes` as something other than a string".into())
+        Setting::Unknown("YAML 1.1 reads it as something other than a string".into())
     );
     assert_eq!(
         found.get("d"),
@@ -84,7 +84,7 @@ fn a_value_is_text_a_list_absent_or_unknown() {
         found.get("f"),
         Setting::List(vec![
             Ok("x".into()),
-            Err("YAML 1.1 reads `1` as something other than a string".into()),
+            Err("YAML 1.1 reads it as something other than a string".into()),
             Ok("2".into()),
             Err("it's a list".into()),
         ])
@@ -94,7 +94,7 @@ fn a_value_is_text_a_list_absent_or_unknown() {
     };
     assert_eq!(
         g.get("h"),
-        Setting::Unknown("YAML 1.1 reads `1` as something other than a string".into())
+        Setting::Unknown("YAML 1.1 reads it as something other than a string".into())
     );
     assert_eq!(found.get("i"), Setting::Null, "role_var passes over a null");
     assert_eq!(
@@ -191,18 +191,18 @@ fn unsafe_text_is_typed_as_a_plain_scalar() {
     );
     assert_eq!(
         found.get("a"),
-        Setting::Unknown("YAML 1.1 reads `yes` as something other than a string".into())
+        Setting::Unknown("YAML 1.1 reads it as something other than a string".into())
     );
     assert_eq!(
         found.get("b"),
-        Setting::Unknown("YAML 1.1 reads `0755` as something other than a string".into())
+        Setting::Unknown("YAML 1.1 reads it as something other than a string".into())
     );
     assert_eq!(found.get("c"), Setting::Null);
     assert_eq!(found.get("d"), Setting::Unsafe("{{ x }}".into()));
     assert_eq!(
         found.get("e"),
         Setting::List(vec![Err(
-            "YAML 1.1 reads `yes` as something other than a string".into()
+            "YAML 1.1 reads it as something other than a string".into()
         )])
     );
 }
@@ -255,17 +255,16 @@ fn a_value_longer_than_a_path_is_unknown() {
 }
 
 #[test]
-fn a_long_value_isnt_quoted_in_its_reason() {
-    let found = inventory(&format!("a: {}\nb: {}\n", "1".repeat(64), "1".repeat(65)));
+fn no_reason_quotes_a_value() {
+    let found = inventory("a: 0755\nb: [yes]\n");
     assert_eq!(
         found.get("a"),
-        Setting::Unknown(format!(
-            "YAML 1.1 reads `{}` as something other than a string",
-            "1".repeat(64)
-        ))
+        Setting::Unknown("YAML 1.1 reads it as something other than a string".into())
     );
     assert_eq!(
         found.get("b"),
-        Setting::Unknown("YAML 1.1 reads it as something other than a string".into())
+        Setting::List(vec![Err(
+            "YAML 1.1 reads it as something other than a string".into()
+        )])
     );
 }

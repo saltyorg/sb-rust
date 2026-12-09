@@ -223,7 +223,7 @@ fn a_multi_roles_instances_sb_cant_use_are_unknown() {
         ("sonarr_instances:\n", "`sonarr_instances` is null"),
         (
             "sonarr_instances: [sonarr, yes]\n",
-            "`sonarr_instances[1]`: YAML 1.1 reads `yes` as something other than a string",
+            "`sonarr_instances[1]`: YAML 1.1 reads it as something other than a string",
         ),
         (
             "sonarr_instances: [sonarr, \"\"]\n",
@@ -279,7 +279,7 @@ fn a_single_roles_instance_is_the_users_name_else_the_metadatas() {
         ("plex_name: [a]\n", "`plex_name` is a list, not a string"),
         (
             "plex_name: 1\n",
-            "`plex_name`: YAML 1.1 reads `1` as something other than a string",
+            "`plex_name`: YAML 1.1 reads it as something other than a string",
         ),
         ("plex_name: \"{{ a }}\"\n", "`plex_name` is a template"),
         ("plex_name:\n", "`plex_name` is null"),
@@ -521,7 +521,7 @@ fn users_values_sb_cant_read_exactly_are_unknown() {
         ),
         (
             "sonarr_role_paths_location: \"{{ n }}\"\nn: 1\n",
-            "`n`: YAML 1.1 reads `1` as something other than a string",
+            "`n`: YAML 1.1 reads it as something other than a string",
         ),
         (
             "sonarr_role_paths_location: \"{{ n }}\"\nn:\n",
@@ -533,7 +533,7 @@ fn users_values_sb_cant_read_exactly_are_unknown() {
         ),
         (
             "sonarr_role_paths_location: \"{{ x | lower }}\"\n",
-            "`sonarr_role_paths_location`: `{{ x | lower }}` isn't a bare variable name",
+            "`sonarr_role_paths_location`: a `{{ }}` block holds more than a variable and its keys",
         ),
         (
             "server_appdata_path: \"{% if a %}/a{% endif %}\"\n",
@@ -554,7 +554,7 @@ fn users_values_sb_cant_read_exactly_are_unknown() {
         ),
         (
             "sonarr_role_paths_location: yes\n",
-            "`sonarr_role_paths_location`: YAML 1.1 reads `yes` as something other than a string",
+            "`sonarr_role_paths_location`: YAML 1.1 reads it as something other than a string",
         ),
     ] {
         assert_eq!(
