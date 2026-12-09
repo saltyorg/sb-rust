@@ -77,6 +77,10 @@ impl Files {
             ),
         )
         .expect("inventory");
+        // Saltbox's all.yml, which the role resolver checks first.
+        let group = dir.path().join("inventories/group_vars");
+        std::fs::create_dir_all(&group).expect("group_vars");
+        std::fs::write(group.join("all.yml"), sb_ops::testing::SALTBOX_ALL_YML).expect("all.yml");
         // A playbook stand-in that would mark any run.
         let playbook = dir.path().join("ansible-playbook");
         sb_cli_core::testing::write_program(
@@ -1127,18 +1131,49 @@ fn announcements_and_preview_decide_alike() {
     }
     let files = Files::new();
     conditions::write_tree(&files.path("appdata"));
+    conditions::add_inventory(files.dir.path());
+    for (path, text) in conditions::METADATA {
+        let path = files.path(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, text).expect("metadata");
+    }
     files.saltbox_repository(Some(SALTBOX_ONE), &conditions::entries());
     let out = files.run(&[]);
     assert_eq!(out.status.code(), Some(0), "{}", both(&out));
     conditions::assert_decided(&stdout(&out));
     let out = files.run(&["preview"]);
     assert!(out.status.success(), "{}", both(&out));
-    conditions::assert_decided(&stdout(&out));
+    let shown = stdout(&out);
+    conditions::assert_decided(&shown);
     assert!(
-        stderr(&out).contains("Saltbox: 4 new since HEAD"),
+        stderr(&out).contains("Saltbox: 8 new since HEAD"),
         "{}",
         both(&out)
     );
+    // Each entry's condition line, under its heading.
+    let uhd = files.path("appdata/sonarr-uhd");
+    for line in [
+        format!(
+            "Conditions: holds; role sonarr holds at {}\n\nshown-sonarr",
+            uhd.display()
+        ),
+        "Conditions: unknown; role example unknown\n\nshown-role-unknown".to_string(),
+        format!(
+            "Conditions: holds; file {{role:sonarr}}/config.xml holds at {}/config.xml",
+            uhd.display()
+        ),
+    ] {
+        assert!(shown.contains(&line), "{line}:\n{shown}");
+    }
+    // The shown entry's migration once; the hidden one's never.
+    assert!(
+        shown.contains("folder_match {appdata}/present/app-\\d holds"),
+        "a pattern as written:\n{shown}"
+    );
+    let err = stderr(&out);
+    let would = |tag: &str| err.matches(&format!("Would run: sb install {tag}")).count();
+    assert_eq!(would(conditions::SHOWN_TAG), 1, "{err}");
+    assert_eq!(would(conditions::HIDDEN_TAG), 0, "{err}");
 }
 
 /// `check` says a file's unsupported version once, for the file, and
@@ -1373,4 +1408,50 @@ fn conditions_decide_which_entries_show() {
         ),
         "{log}"
     );
+}
+
+/// `check`'s role rule (the announcement-conditions spec, "`sb
+/// announcements check`, added rules"): on each checkout's own file, each
+/// role without metadata its entries can see is named; Sandbox's entries
+/// see Sandbox's roles, then Saltbox's; a file that isn't a checkout's
+/// own isn't checked for roles.
+#[test]
+fn check_names_roles_without_metadata() {
+    if !root_gate::requested() {
+        return;
+    }
+    let files = Files::new();
+    let text = "announcements:\n  - date: \"2027-04-01\"\n    title: \"Roles\"\n    \
+                message: Text.\n    conditions:\n      - any:\n          - role: sonarr\n          \
+                - role: example\n          - role: extra\n";
+    files.saltbox_repository(None, text);
+    files.sandbox_repository(None, text);
+    let put = |path: PathBuf| {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, "schema: 1\ninstances:\n  single: \"x\"\n").expect("metadata");
+    };
+    put(files.path("roles/sonarr/meta/saltbox_role.yml"));
+    put(files.path("appdata/sandbox/roles/extra/meta/saltbox_role.yml"));
+    let missing = |role: &str, index: usize| {
+        format!(
+            "  entry 1 (2027-04-01, \"Roles\"): conditions[0].any[{index}].role: `role` '{role}' \
+             has no metadata sb can read; the entry is shown to everyone running sb\n"
+        )
+    };
+    let out = files.run(&["check"]);
+    assert_eq!(out.status.code(), Some(1), "{}", both(&out));
+    let shown = stdout(&out);
+    let (saltbox, sandbox) = shown
+        .split_once("sandbox/announcements.yml:")
+        .expect("both files");
+    assert!(saltbox.contains(&missing("example", 1)), "{shown}");
+    assert!(saltbox.contains(&missing("extra", 2)), "{shown}");
+    assert!(sandbox.contains(&missing("example", 1)), "{shown}");
+    assert!(!sandbox.contains("'extra'"), "{shown}");
+    assert!(!shown.contains("'sonarr'"), "{shown}");
+    let elsewhere = files.path("elsewhere.yml");
+    std::fs::write(&elsewhere, text).expect("elsewhere");
+    let out = files.run(&["check", elsewhere.to_str().expect("utf-8")]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert!(!stdout(&out).contains("has no metadata"), "{}", both(&out));
 }

@@ -408,10 +408,16 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// `all.yml`'s two lines as Saltbox has them, which the role resolver
+/// checks before it answers (sb-config's `roles` guard).
+pub const SALTBOX_ALL_YML: &str = "---\nserver_root_path: \"/\"\n\
+     server_appdata_path: \"{{ server_root_path | regex_replace('\\\\/$', '') + '/opt' }}\"\n";
+
 /// A bare repository standing in for Saltbox's on a temporary root, with
 /// the working copy it is pushed from: `master` and `develop`, each
 /// holding the given files, `branch.txt` naming the branch, a default for
-/// accounts.yml (naming the Saltbox user) and settings.yml, and
+/// accounts.yml (naming the Saltbox user) and settings.yml, Saltbox's
+/// `all.yml` ([`SALTBOX_ALL_YML`]), and
 /// Saltbox's hooks script; Saltbox's configs, the fact, the inventory's
 /// `localhost.yml` and sb's tags cache ignored, as Saltbox's .gitignore
 /// has them. The working
@@ -455,6 +461,7 @@ impl Remote {
             ),
             ("defaults/accounts.yml.default", accounts.as_str()),
             ("defaults/settings.yml.default", "settings: seed\n"),
+            ("inventories/group_vars/all.yml", SALTBOX_ALL_YML),
             ("bin/git/init-hooks", "true\n"),
             ("branch.txt", "master\n"),
         ];

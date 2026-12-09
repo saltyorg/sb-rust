@@ -716,3 +716,90 @@ fn the_viewer_lists_every_entry_with_its_repository_and_mark() {
     assert_eq!(full[0].message, "A's message");
     assert_eq!(viewer_entries(Vec::new()), []);
 }
+
+/// `preview`'s condition line: none without `conditions`; the result,
+/// the deciding leaf and its path, Markdown's punctuation escaped; the
+/// reason a file's version isn't read; an invalid list's problem.
+#[test]
+fn the_condition_line_names_the_result_and_its_condition() {
+    let entry = |conditions: &str| {
+        format!("  - date: \"2026-05-01\"\n    title: \"T\"\n    message: M\n{conditions}")
+    };
+    let line = |text: &str| {
+        let entries = parsed(text);
+        condition_line(Checkout::Saltbox, &context(), &entries[0])
+    };
+    assert_eq!(line(&format!("announcements:\n{}", entry(""))), None);
+    assert_eq!(
+        line(&format!(
+            "announcements:\n{}",
+            entry("    conditions:\n      - not:\n          file: \"/nonexistent-invented-root/a*b\"\n")
+        ))
+        .as_deref(),
+        Some(
+            r"Conditions\: holds\; file \/nonexistent\-invented\-root\/a\*b fails at \/nonexistent\-invented\-root\/a\*b"
+        )
+    );
+    assert_eq!(
+        line(&format!(
+            "schema: 2\nannouncements:\n{}",
+            entry("    conditions:\n      - role: sonarr\n")
+        ))
+        .as_deref(),
+        Some(r"Conditions\: not read\; the file\'s \`schema\: 2\` isn\'t a version sb supports")
+    );
+    let invalid = line(&format!(
+        "announcements:\n{}",
+        entry("    conditions:\n      - nope: x\n")
+    ))
+    .expect("a line");
+    assert!(
+        invalid.starts_with(r"Conditions\: invalid\; conditions\[0\]"),
+        "{invalid}"
+    );
+}
+
+/// The condition line escapes control characters and keeps a backslash
+/// as written, whatever text it holds.
+#[test]
+fn the_condition_line_escapes_controls() {
+    let mut entry = parsed(&format!(
+        "announcements:\n{}",
+        "  - date: \"2026-05-01\"\n    title: \"T\"\n    message: M\n"
+    ))
+    .remove(0);
+    entry.conditions = Conditions::Invalid(conditions::Problem {
+        path: "conditions[0]".to_string(),
+        message: "a\u{1b}[31m b\\c".to_string(),
+    });
+    assert_eq!(
+        condition_line(Checkout::Saltbox, &context(), &entry).as_deref(),
+        Some(r"Conditions\: invalid\; conditions\[0\]\: a\\u\{1b\}\[31m b\\c")
+    );
+}
+
+/// The condition line names the decision `applies` made in the same run,
+/// not one made again: the folder removed after it, the line still says
+/// what showed the entry. In a run that hasn't decided it, it is decided.
+#[test]
+fn the_condition_line_names_the_runs_own_decision() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let folder = dir.path().join("present");
+    std::fs::create_dir(&folder).expect("folder");
+    let entries = parsed(&format!(
+        "announcements:\n  - date: \"2026-05-01\"\n    title: \"T\"\n    message: M\n    \
+         conditions:\n      - folder: \"{}\"\n",
+        folder.display()
+    ));
+    let run = context();
+    assert!(applies(Checkout::Saltbox, &run, &entries[0]));
+    std::fs::remove_dir(&folder).expect("remove");
+    let line =
+        |context: &Context, repo| condition_line(repo, context, &entries[0]).expect("a line");
+    assert!(line(&run, Checkout::Saltbox).starts_with(r"Conditions\: holds"));
+    assert!(line(&context(), Checkout::Saltbox).starts_with(r"Conditions\: fails"));
+    assert!(
+        line(&run, Checkout::Sandbox).starts_with(r"Conditions\: fails"),
+        "kept per checkout"
+    );
+}

@@ -1,20 +1,20 @@
 //! Where a condition's paths start, and the pattern walk (the
 //! announcement-conditions spec, "Paths and patterns" and "Deciding an
-//! entry"): `{appdata}` read strictly from the inventory once per run,
+//! entry"): `{appdata}` as the role resolver answers it, once per run,
 //! and `folder_match`/`file_match` matched one component at a time.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use saphyr::{MarkedYamlOwned, YamlDataOwned};
-use sb_cli_core::config::yaml;
-use sb_config::parse;
+use sb_config::roles::{Resolver, Roles};
 
 use super::Verdict;
-use crate::announcements::{get, untagged};
+use crate::Checkout;
 
 /// Directory entries a pattern condition reads at most (the spec's
 /// "Limits"). Past it, a pattern with no match is unknown.
@@ -25,13 +25,24 @@ pub const MAX_ENTRIES: usize = 10_000;
 /// unknown.
 pub const MAX_RUN_ENTRIES: usize = 100_000;
 
-/// What one run's conditions share: the Saltbox root's inventory, read
-/// at most once, when a condition first needs `{appdata}`, and the
-/// directory entries the run's patterns may still read.
+/// What one run's conditions share: the role resolver for the Saltbox
+/// root, which reads its inputs at most once, when a condition first
+/// needs them, and the directory entries the run's patterns may still
+/// read.
 #[derive(Debug)]
 pub struct Context {
-    inventory: PathBuf,
+    root: PathBuf,
+    resolver: Resolver,
     appdata: OnceCell<Option<PathBuf>>,
+    /// Each checkout's roles, as its entries see them: Saltbox's, and
+    /// Sandbox's then Saltbox's.
+    roles: [OnceCell<Roles>; 2],
+    /// Each checkout's roles' instance locations, by role.
+    located: [RefCell<HashMap<String, Starts>>; 2],
+    /// Each checkout's decided entries' descriptions, by date and title
+    /// (the key `update` tells entries apart by): what `preview`'s
+    /// condition line says, so it names the decision that showed it.
+    described: [RefCell<HashMap<(String, String), String>>; 2],
     pub(super) entries: Cell<usize>,
 }
 
@@ -40,8 +51,12 @@ impl Context {
     #[must_use]
     pub fn new(root: &Path) -> Self {
         Self {
-            inventory: sb_cli_core::config::inventory_path(root),
+            root: root.to_path_buf(),
+            resolver: Resolver::new(root),
             appdata: OnceCell::new(),
+            roles: [OnceCell::new(), OnceCell::new()],
+            located: [RefCell::default(), RefCell::default()],
+            described: [RefCell::default(), RefCell::default()],
             entries: Cell::new(MAX_RUN_ENTRIES),
         }
     }
@@ -56,69 +71,100 @@ impl Context {
         self.entries.set(self.entries.get().saturating_sub(read));
     }
 
-    /// `{appdata}`: `server_appdata_path`, or `/opt` when the inventory
-    /// doesn't set it; `None` when sb can't read it exactly.
+    /// `{appdata}`: `server_appdata_path` as the role resolver answers it
+    /// (the spec's "Placeholders"), or `None` when it's unknown, with the
+    /// reason logged once (the resolver's reasons quote no value).
     pub(crate) fn appdata(&self) -> Option<&Path> {
         self.appdata
             .get_or_init(|| {
-                read_appdata(&self.inventory)
+                self.resolver
+                    .appdata()
                     .inspect_err(|reason| {
-                        tracing::info!(reason, "announcement conditions: {{appdata}} unknown");
+                        tracing::info!(
+                            reason = %reason,
+                            "announcement conditions: {{appdata}} unknown"
+                        );
                     })
                     .ok()
             })
             .as_deref()
     }
+
+    /// `{role:<role>}` for an entry of `repo`'s file: each configured
+    /// instance's location (`_paths_location`, the spec's "Placeholders"),
+    /// `None` for one the resolver can't tell, or one `None` when it can't
+    /// tell the instances. Each reason is logged once per run and
+    /// checkout (reasons quote no value; instance names are logged, as
+    /// the spec's Never list allows); answers are kept for the run.
+    pub(crate) fn role(&self, repo: Checkout, role: &str) -> Starts {
+        let slot = slot(repo);
+        if let Some(found) = self.located[slot].borrow().get(role) {
+            return Rc::clone(found);
+        }
+        let roles = self.roles[slot].get_or_init(|| {
+            let saltbox = Checkout::Saltbox.path(&self.root);
+            match repo {
+                Checkout::Saltbox => Roles::saltbox(&saltbox),
+                Checkout::Sandbox => Roles::sandbox(&Checkout::Sandbox.path(&self.root), &saltbox),
+            }
+        });
+        let unknown = |instance: Option<&str>, reason: &str| {
+            tracing::info!(
+                repo = repo.name(),
+                role,
+                instance,
+                reason,
+                "announcement conditions: role unknown"
+            );
+            None
+        };
+        let found: Starts = match self.resolver.instances(roles, role) {
+            Ok(instances) => instances
+                .iter()
+                .map(
+                    |instance| match self.resolver.location(roles, role, instance) {
+                        Ok(path) => Some(path),
+                        Err(reason) => unknown(Some(instance), &reason),
+                    },
+                )
+                .collect(),
+            Err(reason) => Rc::from([unknown(None, &reason)]),
+        };
+        self.located[slot]
+            .borrow_mut()
+            .insert(role.to_string(), Rc::clone(&found));
+        found
+    }
 }
 
-/// `server_appdata_path` from `inventory`, read as the spec's "Inputs"
-/// have it: through ADR-022's pre-pass and loader (so a duplicate key, or
-/// what Ansible's loader refuses, is unknown), `/opt` when the file or
-/// the key is missing, and otherwise only a value that is an absolute
-/// path with no template: a quoted scalar, or a plain one starting with
-/// `/` (which YAML 1.1 reads as nothing but a string), untagged or
-/// `!unsafe`. Cleaned with `Path::components`, as cli-core's reader does.
-/// Why not cli-core's `appdata_path` or `inventory_appdata`: the first
-/// falls back to `/opt` for a value it can't use, and the second can't
-/// tell a value that isn't a string from a missing key, where a condition
-/// must answer unknown. The reason is
-/// logged, never the value (ops spec, "Announcement run-log record").
-fn read_appdata(inventory: &Path) -> Result<PathBuf, &'static str> {
-    const FILE: &str = "localhost.yml";
-    let text = match sb_cli_core::config::read_inventory(inventory) {
-        Ok(Some(text)) => text,
-        Ok(None) => return Ok(PathBuf::from("/opt")),
-        Err(_) => return Err("the inventory can't be read"),
-    };
-    let prepared =
-        parse::prepare(FILE, &text).map_err(|_| "the inventory isn't YAML Ansible accepts")?;
-    yaml::with_stack(prepared.depth(), || {
-        let root =
-            parse::load(FILE, &prepared).map_err(|_| "the inventory isn't YAML Ansible accepts")?;
-        appdata_value(&root)
-    })
-    .unwrap_or(Err("the inventory's reader couldn't start"))
+impl Context {
+    /// Keep `text`, the decision of `repo`'s entry `date`/`title`.
+    pub(crate) fn describe(&self, repo: Checkout, date: &str, title: &str, text: String) {
+        self.described[slot(repo)]
+            .borrow_mut()
+            .insert((date.to_string(), title.to_string()), text);
+    }
+
+    /// The decision kept for `repo`'s entry `date`/`title`, if it was
+    /// decided in this run.
+    pub(crate) fn described(&self, repo: Checkout, date: &str, title: &str) -> Option<String> {
+        self.described[slot(repo)]
+            .borrow()
+            .get(&(date.to_string(), title.to_string()))
+            .cloned()
+    }
 }
 
-/// The root's `server_appdata_path`, when it is one sb can use.
-fn appdata_value(root: &MarkedYamlOwned) -> Result<PathBuf, &'static str> {
-    let Some(node) = get(root, "server_appdata_path") else {
-        return Ok(PathBuf::from("/opt"));
-    };
-    let YamlDataOwned::Representation(text, _, tag) = &untagged(node).data else {
-        return Err("server_appdata_path isn't a string");
-    };
-    if tag.as_ref().is_some_and(|tag| tag.suffix != "unsafe") {
-        return Err("server_appdata_path has a tag");
+/// Where a path starts in a run: one start per instance, `None` for one
+/// sb can't tell.
+pub(crate) type Starts = Rc<[Option<PathBuf>]>;
+
+/// `repo`'s place in [`Context`]'s per-checkout arrays.
+const fn slot(repo: Checkout) -> usize {
+    match repo {
+        Checkout::Saltbox => 0,
+        Checkout::Sandbox => 1,
     }
-    if ["{{", "{%", "{#"].iter().any(|open| text.contains(open)) {
-        return Err("server_appdata_path is a template");
-    }
-    let path = Path::new(text);
-    if !path.is_absolute() {
-        return Err("server_appdata_path isn't an absolute path string");
-    }
-    Ok(path.components().collect())
 }
 
 /// Whether `path` is a directory (`directory`) or something else, inside

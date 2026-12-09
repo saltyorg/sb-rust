@@ -111,8 +111,8 @@ conditions, and **every one must hold**.
 Each list item is a mapping with exactly one of these keys. A value is a
 string: a quoted scalar, or plain text YAML doesn't read as a number, a
 bool, null or a timestamp; an empty string is invalid. A role name is
-lower-case ASCII letters, digits and `_`, as Saltbox's and Sandbox's role
-directories are named.
+a lower-case ASCII letter, then lower-case letters, digits and `_`, as
+schema 1 names roles.
 
 ### The file's version
 
@@ -261,8 +261,9 @@ Each condition answers **holds**, **fails** or **unknown**.
   (its kind, value and resolved path). Inventory values other than
   resolved paths are never logged.
 - **`sb announcements preview`:** after each listed entry's heading, one
-  line with the result and the deciding condition, so an author can see
-  why it applies on a test server.
+  line with the result and the deciding condition (its kind, value, own
+  answer and the path it checked), so an author can see why it applies on
+  a test server. An entry without `conditions` has no such line.
 
 ## The role resolver
 
@@ -367,7 +368,9 @@ These are what Saltbox does, as schema 1's semantics page and
     fails on it. A dotted key Jinja reads as an attribute of Ansible's
     mapping instead (`items`, `get` and the other dict methods, or any
     `_`-prefixed name) is unknown, and so are indexes (`list.0`,
-    `list[0]`) and a subscript with a backslash. A reference may reach any key,
+    `list[0]`) and a subscript with a backslash. So is a subscript key
+    with a control character or an invisible or direction mark, or longer
+    than 255 bytes: reasons quote keys. A reference may reach any key,
     `accounts.yml`'s included; the path it builds is a resolved path like
     any other.
   - A template that is exactly one block keeps the value's type.
@@ -490,12 +493,12 @@ example `conditions[0].any[1]`).
   limits. The reason is on one line, as
   sb-config words regex errors. A pattern with no metacharacters gets
   the hint "use `folder`" or "use `file`".
-- **Roles:** the named role exists in the entry's repository's `roles/`
-  or `roles_retired/` (Saltbox's for Saltbox, Sandbox's or Saltbox's for
-  Sandbox), and has a metadata file sb can read. If not, the message is "`role` 'example'
-  has no metadata sb can read; the entry is shown to everyone running
-  sb". This rule runs only when the file is a checkout's own, as the tag
-  rule does.
+- **Roles:** each role a `role` or a `{role:…}` path names exists in
+  the entry's repository's `roles/` or `roles_retired/` (Saltbox's for
+  Saltbox, Sandbox's or Saltbox's for Sandbox), and has a metadata file sb
+  can read. If not, the message is "`role` 'example' has no metadata sb
+  can read; the entry is shown to everyone running sb". This rule runs
+  only when the file is a checkout's own.
 - **Legacy keys:** each `required_folder` or `required_file` is an error:
   "read only by sb-go; use `conditions`" (D13).
 
@@ -628,9 +631,11 @@ pub enum Verdict {
   - any change to Saltbox, Sandbox, the docs repository or their CI;
   - folding this spec into the ops and config specs.
 - **Never:**
-  - log inventory or config-file values other than resolved paths, or
-    put a config-file value sb can't read into its reason (the files
-    hold secrets);
+  - log inventory or config-file values other than resolved paths and
+    instance names (container names, which the paths and the keys
+    `<instance>_paths_location` hold anyway), or quote any other value
+    in the resolver's reasons, which are logged (the files hold
+    secrets); a reason names keys only;
   - give `required_folder` or `required_file` a new meaning or type;
   - commit host data in fixtures.
 

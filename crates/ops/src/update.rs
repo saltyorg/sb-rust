@@ -495,7 +495,9 @@ async fn checkouts_onward(
             .into_iter()
             .zip(before)
             .collect();
-        announcements::compare(steps, update.root, before, None).await
+        // One run's context: the resolver's inputs are read once, if at all.
+        let context = announcements::conditions::Context::new(update.root);
+        announcements::compare(steps, update.root, &context, before, None).await
     }
     .await;
     let announcements::Found { shown, listed } = found?;

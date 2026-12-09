@@ -8,6 +8,7 @@
 //! them.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -447,7 +448,7 @@ pub fn applies(repo: Checkout, context: &Context, announcement: &Announcement) -
             false
         }
         Conditions::Valid(list) => {
-            let decision = conditions::decide(list, context);
+            let decision = conditions::decide(list, context, repo);
             let deciding = decision.deciding.as_ref();
             // An absent field (no deciding leaf, or no path) is left out
             // (tracing's `Option<T>: Value`,
@@ -467,12 +468,80 @@ pub fn applies(repo: Checkout, context: &Context, announcement: &Announcement) -
                     .map(|p| escaped(p.display().to_string())),
                 "announcement conditions"
             );
+            context.describe(
+                repo,
+                &announcement.date,
+                &announcement.title,
+                described(&decision),
+            );
             decision.verdict != conditions::Verdict::Fails
         }
         // An unsupported file version (D22), or no conditions: the
         // legacy keys are read only by sb-go (ADR-037).
         Conditions::Unknown(_) | Conditions::None => true,
     }
+}
+
+/// `preview`'s condition line for `announcement`, `repo`'s (the
+/// announcement-conditions spec, "`sb announcements preview`"): the
+/// result and the condition that gave it, with its own answer and the
+/// path it checked: the decision [`applies`] made in this run's
+/// `context`, else one made now and not logged; `None` without
+/// `conditions`. As Markdown on one line: controls
+/// escaped (cli-core's `escaped`, which leaves backslashes as they are),
+/// then every ASCII punctuation character backslash-escaped, so the
+/// values read as written: the backslash escapes of the Markdown standard
+/// (<https://spec.commonmark.org/0.31.2/#backslash-escapes>), as
+/// pulldown-cmark 0.13.6 reads them (`firstpass.rs`, a `\` before
+/// `is_ascii_punctuation`). Why custom: neither pulldown-cmark,
+/// pulldown-cmark-escape 0.11.0 (HTML escapes only) nor tui-markdown has
+/// a Markdown escaper.
+#[must_use]
+pub(crate) fn condition_line(
+    repo: Checkout,
+    context: &Context,
+    announcement: &Announcement,
+) -> Option<String> {
+    let text = match &announcement.conditions {
+        // The decision that showed it, when this run made one.
+        Conditions::Valid(list) => context
+            .described(repo, &announcement.date, &announcement.title)
+            .unwrap_or_else(|| described(&conditions::decide(list, context, repo))),
+        Conditions::Unknown(reason) => format!("Conditions: not read; {reason}"),
+        Conditions::Invalid(problem) => {
+            format!("Conditions: invalid; {}: {}", problem.path, problem.message)
+        }
+        Conditions::None => return None,
+    };
+    Some(
+        exit::escaped(&text)
+            .chars()
+            .fold(String::new(), |mut escaped, c| {
+                if c.is_ascii_punctuation() {
+                    escaped.push('\\');
+                }
+                escaped.push(c);
+                escaped
+            }),
+    )
+}
+
+/// `decision` as the condition line says it: the result, then the
+/// deciding leaf's kind, value, own answer and path.
+fn described(decision: &conditions::Decision<'_>) -> String {
+    let mut text = format!("Conditions: {}", decision.verdict);
+    if let Some(deciding) = &decision.deciding {
+        let value = deciding.condition.value();
+        let _ = write!(text, "; {}", deciding.condition.kind());
+        if !value.is_empty() {
+            let _ = write!(text, " {value}");
+        }
+        let _ = write!(text, " {}", deciding.verdict);
+        if let Some(path) = &deciding.path {
+            let _ = write!(text, " at {}", path.display());
+        }
+    }
+    text
 }
 
 /// A migration a new announcement asks for.
@@ -692,6 +761,7 @@ pub(crate) type Before = Result<Option<Vec<Announcement>>, LoadError>;
 pub(crate) async fn compare(
     runner: &mut Runner,
     root: &Path,
+    context: &Context,
     before: Vec<(Checkout, Before)>,
     since: Option<&str>,
 ) -> Result<Found, exit::Exit> {
@@ -701,8 +771,6 @@ pub(crate) async fn compare(
     );
     runner
         .step(labels, async |step| {
-            // One run's context: the inventory is read once, if at all.
-            let context = Context::new(root);
             let mut shown = Vec::new();
             let mut listed = Vec::new();
             for (checkout, before) in before {
@@ -728,7 +796,7 @@ pub(crate) async fn compare(
                         continue;
                     }
                 };
-                let classified = classify(checkout, &context, before.as_deref(), after.as_deref());
+                let classified = classify(checkout, context, before.as_deref(), after.as_deref());
                 let new = only_new(classified.clone());
                 tracing::info!(repo = checkout.name(), new = new.len(), "announcements compared");
                 if let Some(since) = since {

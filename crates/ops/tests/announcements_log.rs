@@ -192,3 +192,54 @@ fn a_not_shows_its_leafs_own_answer_and_absent_fields_are_left_out() {
         assert!(!text.contains(absent), "{absent} in {text}");
     }
 }
+
+/// A role's location built from Saltbox's config files: a secret there
+/// stays out of every record the announcement path writes, whether the
+/// location is unknown (a relative path, a missing key) or not (the
+/// spec's Never list: reasons name keys and instances, never values).
+#[test]
+fn config_file_values_stay_out_of_role_records() {
+    const SECRET: &str = "INVENTED-SECRET-VALUE";
+    let dir = tempfile::tempdir().expect("temp dir");
+    let put = |relative: &str, text: &str| {
+        let path = dir.path().join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, text).expect("write");
+    };
+    put(
+        "inventories/group_vars/all.yml",
+        sb_ops::testing::SALTBOX_ALL_YML,
+    );
+    put(
+        "accounts.yml",
+        &format!("user:\n  pass: \"{SECRET}\"\n  name: \"{SECRET}-name\"\n"),
+    );
+    put(
+        "inventories/host_vars/localhost.yml",
+        &format!(
+            "server_appdata_path: \"{}\"\nsonarr_instances: [sonarr, sonarr-4k]\n\
+             sonarr_paths_location: \"{{{{ user.pass }}}}\"\n\
+             sonarr-4k_paths_location: \"/srv/{{{{ user['missing'] }}}}\"\n",
+            dir.path().join("appdata").display()
+        ),
+    );
+    put(
+        "roles/sonarr/meta/saltbox_role.yml",
+        "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths: {}\n",
+    );
+    put(
+        "announcements.yml",
+        "announcements:\n  - date: \"2027-01-10\"\n    title: \"Invented title\"\n    \
+         conditions:\n      - any:\n          - role: sonarr\n          \
+         - file: \"{role:sonarr}/config.xml\"\n",
+    );
+    let entries = load(&dir.path().join("announcements.yml"))
+        .expect("load")
+        .expect("a file");
+    let context = Context::new(dir.path());
+    let text = logged(|| assert!(applies(Checkout::Saltbox, &context, &entries[0])));
+    assert!(text.contains("role unknown"), "{text}");
+    assert!(text.contains("result=unknown"), "{text}");
+    assert!(text.contains("instance=\"sonarr-4k\""), "{text}");
+    assert!(!text.contains(SECRET), "{text}");
+}

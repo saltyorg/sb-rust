@@ -16,6 +16,7 @@ use sb_ansible::{Hint, Known, Routed, TagCache};
 use sb_cli_core::cancel::Shutdown;
 use sb_cli_core::config::read_small;
 use sb_cli_core::exit;
+use sb_config::roles::Roles;
 
 use super::conditions::{self, Conditions};
 use super::{Announcement, own_file, parse_file};
@@ -81,9 +82,16 @@ fn unchecked(repo: Checkout) -> String {
 }
 
 /// The problems of `entries`, `repo`'s, in entry order: each rule of the
-/// spec, the tag rule only when `tags` has `repo`'s.
+/// spec, the tag rule only when `tags` has `repo`'s, and the role rule
+/// only with `roles`, the roles `repo`'s entries see (given for a
+/// checkout's own file).
 #[must_use]
-pub fn problems(entries: &[Announcement], repo: Checkout, tags: &Tags) -> Vec<Problem> {
+pub fn problems(
+    entries: &[Announcement],
+    repo: Checkout,
+    tags: &Tags,
+    roles: Option<&Roles>,
+) -> Vec<Problem> {
     let mut found = Vec::new();
     let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -125,6 +133,15 @@ pub fn problems(entries: &[Announcement], repo: Checkout, tags: &Tags) -> Vec<Pr
             Conditions::Valid(list) => {
                 for hint in conditions::hints(list) {
                     add(shown(&hint));
+                }
+                if let Some(roles) = roles {
+                    for (path, role) in conditions::named_roles(list) {
+                        if roles.metadata(role).is_err() {
+                            add(format!(
+                                "{path}: `role` '{role}' has no metadata sb can read; the entry is shown to everyone running sb"
+                            ));
+                        }
+                    }
                 }
             }
             // A file's version is the file's problem (`version_problem`).
@@ -255,23 +272,24 @@ fn label(number: usize, entry: Option<&Announcement>) -> String {
     format!("entry {number} ({date}, {title})")
 }
 
-/// The files to check, each with its repository: the given one (its
-/// repository `--repo`'s, else Sandbox's when it is Sandbox's own file,
-/// else Saltbox's), or both checkouts' own files that are there, a
-/// checkout without its own file named in a note.
-fn targets(check: &Check<'_>, notes: &mut Vec<String>) -> Vec<(PathBuf, Checkout)> {
+/// The files to check, each with its repository and whether it is that
+/// checkout's own file: the given one (its repository `--repo`'s, else
+/// Sandbox's when it is Sandbox's own file, else Saltbox's), or both
+/// checkouts' own files that are there, a checkout without its own file
+/// named in a note.
+fn targets(check: &Check<'_>, notes: &mut Vec<String>) -> Vec<(PathBuf, Checkout, bool)> {
     if let Some(file) = check.file {
-        let sandbox = own_file(Checkout::Sandbox, check.root);
         let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
-        let repo = check.repo.unwrap_or(if same(file, &sandbox) {
+        let own = |repo: Checkout| same(file, &own_file(repo, check.root));
+        let repo = check.repo.unwrap_or(if own(Checkout::Sandbox) {
             Checkout::Sandbox
         } else {
             Checkout::Saltbox
         });
-        return vec![(file.to_path_buf(), repo)];
+        return vec![(file.to_path_buf(), repo, own(repo))];
     }
     let repos = match check.repo {
         Some(repo) => vec![repo],
@@ -281,7 +299,7 @@ fn targets(check: &Check<'_>, notes: &mut Vec<String>) -> Vec<(PathBuf, Checkout
     for repo in repos {
         let path = own_file(repo, check.root);
         if path.is_file() {
-            found.push((path, repo));
+            found.push((path, repo, true));
         } else if path.parent().is_some_and(Path::is_dir) {
             notes.push(format!(
                 "{} has no announcements file: {}",
@@ -318,7 +336,17 @@ pub async fn check(
     }
     let tags = Tags::cached(check.root, shutdown).await;
     let mut total = 0;
-    for (path, repo) in files {
+    // Each checkout's roles, as its own file's entries see them (the
+    // role resolver's lookup order), read once per role.
+    let saltbox = Checkout::Saltbox.path(check.root);
+    let sandbox = Checkout::Sandbox.path(check.root);
+    let saltbox_roles = Roles::saltbox(&saltbox);
+    let sandbox_roles = Roles::sandbox(&sandbox, &saltbox);
+    for (path, repo, own) in files {
+        let roles = own.then_some(match repo {
+            Checkout::Saltbox => &saltbox_roles,
+            Checkout::Sandbox => &sandbox_roles,
+        });
         write(out, &format!("{}:", shown(&path.display().to_string())))?;
         let name = path
             .file_name()
@@ -349,7 +377,7 @@ pub async fn check(
                 if let Some(text) = version {
                     write(out, &format!("  {}", shown(text)))?;
                 }
-                let found = problems(&entries, repo, &tags);
+                let found = problems(&entries, repo, &tags, roles);
                 for problem in &found {
                     let entry = entries.get(problem.entry - 1);
                     write(

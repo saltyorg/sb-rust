@@ -6,12 +6,14 @@
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use saphyr::{MarkedYamlOwned, YamlDataOwned};
 use sb_config::scalar::{Value, resolve};
 
 use super::{get, kind, null, untagged};
+use crate::Checkout;
 
 mod walk;
 pub use walk::{Context, MAX_ENTRIES, MAX_RUN_ENTRIES};
@@ -68,28 +70,54 @@ pub struct PathSpec {
     components: Vec<String>,
 }
 
-/// A role's name: lower-case ASCII letters, digits and `_`, as Saltbox's
-/// and Sandbox's role directories are named. Only the decoder builds one.
+/// A role's name: a lower-case ASCII letter, then lower-case letters,
+/// digits and `_`, as schema 1 names roles (sb-config's `is_role_name`).
+/// Only the decoder builds one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleName(String);
 
 impl PathSpec {
-    /// Where the path starts in this run: `/`, `{appdata}`'s value, or
-    /// none when sb can't tell (`{appdata}` unread, `{role:…}` not
-    /// resolved yet).
-    fn start(&self, context: &Context) -> Option<PathBuf> {
+    /// Where the path starts in this run, for an entry of `env`'s
+    /// checkout: `/`, `{appdata}`'s value, or each configured instance's
+    /// location for `{role:…}`; `None` for a start sb can't tell.
+    fn starts(&self, env: &Env<'_>) -> walk::Starts {
         match &self.base {
-            Base::Root => Some(PathBuf::from("/")),
-            Base::Appdata => context.appdata().map(PathBuf::from),
-            Base::Role(_) => None,
+            Base::Root => Rc::from([Some(PathBuf::from("/"))]),
+            Base::Appdata => Rc::from([env.context.appdata().map(PathBuf::from)]),
+            Base::Role(name) => env.context.role(env.repo, &name.0),
         }
     }
+}
 
-    /// The whole path in this run, as [`PathSpec::start`] has it.
-    fn resolved(&self, context: &Context) -> Option<PathBuf> {
-        let mut path = self.start(context)?;
-        path.extend(&self.components);
-        Some(path)
+/// Kleene's `any` over `starts` (the spec's "`{role:…}`": one path per
+/// instance, holding if any of them does): `check` on each known start,
+/// the first that holds deciding; else unknown when a start is unknown
+/// or a check is; else fails. With the verdict, the path that gave it:
+/// the holding one, the first unknown one's, or the first failing one's.
+fn any_start(
+    starts: &[Option<PathBuf>],
+    mut check: impl FnMut(&Path) -> (Verdict, Option<PathBuf>),
+) -> (Verdict, Option<PathBuf>) {
+    let mut unknown = None;
+    let mut failed = None;
+    for start in starts {
+        let Some(start) = start else {
+            unknown.get_or_insert(None);
+            continue;
+        };
+        match check(start) {
+            (Verdict::Holds, path) => return (Verdict::Holds, path),
+            (Verdict::Unknown, path) => {
+                unknown.get_or_insert(path);
+            }
+            (Verdict::Fails, path) => {
+                failed.get_or_insert(path);
+            }
+        }
+    }
+    match (unknown, failed) {
+        (Some(path), _) => (Verdict::Unknown, path),
+        (None, path) => (Verdict::Fails, path.flatten()),
     }
 }
 
@@ -366,19 +394,34 @@ pub(crate) struct Deciding<'a> {
 /// An entry's `conditions`, every one of which must hold: Kleene's `all`
 /// (the spec's "Deciding an entry").
 #[must_use]
-pub(crate) fn decide<'a>(list: &'a [Condition], context: &Context) -> Decision<'a> {
-    decide_capped(list, context, MAX_ENTRIES)
+pub(crate) fn decide<'a>(list: &'a [Condition], context: &Context, repo: Checkout) -> Decision<'a> {
+    decide_capped(list, context, repo, MAX_ENTRIES)
 }
 
 /// [`decide`], each pattern reading at most `entries` directory entries.
-fn decide_capped<'a>(list: &'a [Condition], context: &Context, entries: usize) -> Decision<'a> {
-    combine(list, Verdict::Fails, &Env { context, entries })
+fn decide_capped<'a>(
+    list: &'a [Condition],
+    context: &Context,
+    repo: Checkout,
+    entries: usize,
+) -> Decision<'a> {
+    combine(
+        list,
+        Verdict::Fails,
+        &Env {
+            context,
+            repo,
+            entries,
+        },
+    )
 }
 
 /// What a condition is decided with: the run's context, and the entries
 /// each pattern may read.
 struct Env<'c> {
     context: &'c Context,
+    /// The checkout whose file the entry is in, whose roles it names.
+    repo: Checkout,
     entries: usize,
 }
 
@@ -453,6 +496,40 @@ pub(crate) fn hints(list: &[Condition]) -> Vec<String> {
     found
 }
 
+/// The roles `list` names, by a `role` or a `{role:…}` path, each with
+/// the condition's path within the entry and its key (for example
+/// `conditions[0].any[1].role`), in the file's order: what `check`'s role
+/// rule reads metadata for.
+pub(crate) fn named_roles(list: &[Condition]) -> Vec<(String, &str)> {
+    fn visit<'a>(condition: &'a Condition, path: &str, found: &mut Vec<(String, &'a str)>) {
+        let at = || format!("{path}.{}", condition.kind());
+        match condition {
+            Condition::Role(name) => found.push((at(), &name.0)),
+            Condition::Folder(spec) | Condition::File(spec) => {
+                if let Base::Role(name) = &spec.base {
+                    found.push((at(), &name.0));
+                }
+            }
+            Condition::FolderMatch(pattern) | Condition::FileMatch(pattern) => {
+                if let Base::Role(name) = &pattern.spec.base {
+                    found.push((at(), &name.0));
+                }
+            }
+            Condition::Any(list) | Condition::All(list) => {
+                for (index, member) in list.iter().enumerate() {
+                    visit(member, &format!("{}[{index}]", at()), found);
+                }
+            }
+            Condition::Not(inner) => visit(inner, &at(), found),
+        }
+    }
+    let mut found = Vec::new();
+    for (index, condition) in list.iter().enumerate() {
+        visit(condition, &format!("conditions[{index}]"), &mut found);
+    }
+    found
+}
+
 impl Condition {
     /// The kind's key, as written in the file.
     #[must_use]
@@ -483,10 +560,11 @@ impl Condition {
 
     /// This condition's verdict and the leaf that gave it.
     ///
-    /// A path that can't start (`{appdata}` sb can't read exactly), and
-    /// `{role:…}` and `role`, which aren't resolved yet, are unknown, so
-    /// an entry that uses them is shown (the spec's rule for what sb
-    /// can't tell).
+    /// A path from `{role:…}` and a `role` are decided for each configured
+    /// instance, holding if any does. A start sb can't tell (`{appdata}`
+    /// or an instance the resolver answers unknown) is unknown, so an
+    /// entry that uses it is shown unless another instance decides it
+    /// (the spec's rule for what sb can't tell).
     fn decide(&self, env: &Env<'_>) -> (Verdict, Deciding<'_>) {
         let leaf = |verdict, path| {
             (
@@ -499,26 +577,38 @@ impl Condition {
             )
         };
         match self {
-            Self::Folder(spec) | Self::File(spec) => match spec.resolved(env.context) {
-                Some(path) => leaf(kind_at(&path, matches!(self, Self::Folder(_))), Some(path)),
-                None => leaf(Verdict::Unknown, None),
-            },
-            Self::FolderMatch(pattern) | Self::FileMatch(pattern) => {
-                let Some(start) = pattern.spec.start(env.context) else {
-                    return leaf(Verdict::Unknown, None);
-                };
-                let budget = env.entries.min(env.context.remaining());
-                let mut walk = walk::Walk::new(
-                    &pattern.spec.components,
-                    &pattern.regex,
-                    matches!(self, Self::FolderMatch(_)),
-                    budget,
-                );
-                let (verdict, path) = walk.run(start);
-                env.context.spend(budget - walk.budget());
+            Self::Folder(spec) | Self::File(spec) => {
+                let directory = matches!(self, Self::Folder(_));
+                let (verdict, path) = any_start(&spec.starts(env), |start| {
+                    let mut path = start.to_path_buf();
+                    path.extend(&spec.components);
+                    (kind_at(&path, directory), Some(path))
+                });
                 leaf(verdict, path)
             }
-            Self::Role(_) => leaf(Verdict::Unknown, None),
+            Self::FolderMatch(pattern) | Self::FileMatch(pattern) => {
+                // One budget for the condition, across its instances.
+                let mut budget = env.entries.min(env.context.remaining());
+                let (verdict, path) = any_start(&pattern.spec.starts(env), |start| {
+                    let mut walk = walk::Walk::new(
+                        &pattern.spec.components,
+                        &pattern.regex,
+                        matches!(self, Self::FolderMatch(_)),
+                        budget,
+                    );
+                    let found = walk.run(start.to_path_buf());
+                    env.context.spend(budget - walk.budget());
+                    budget = walk.budget();
+                    found
+                });
+                leaf(verdict, path)
+            }
+            Self::Role(name) => {
+                let (verdict, path) = any_start(&env.context.role(env.repo, &name.0), |start| {
+                    (kind_at(start, true), Some(start.to_path_buf()))
+                });
+                leaf(verdict, path)
+            }
             Self::Any(list) | Self::All(list) => {
                 let decisive = if matches!(self, Self::Any(_)) {
                     Verdict::Holds
@@ -666,16 +756,14 @@ fn string(node: Option<&MarkedYamlOwned>, path: &str) -> Result<String, Problem>
 
 /// `name` as a [`RoleName`], when it is one.
 fn role_name(name: String, path: &str) -> Result<RoleName, Problem> {
-    let valid = !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if valid {
+    if sb_config::roles::metadata::is_role_name(&name) {
         Ok(RoleName(name))
     } else {
         Err(problem(
             path,
-            format!("`{name}` isn't a role name (lower-case letters, digits and _)"),
+            format!(
+                "`{name}` isn't a role name (a lower-case letter, then lower-case letters, digits and _)"
+            ),
         ))
     }
 }

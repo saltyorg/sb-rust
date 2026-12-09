@@ -48,7 +48,9 @@ pub struct Preview<'a> {
 /// 2. `update`'s step "Checking for new announcements", with a line per
 ///    checkout counting its new ones since the ref;
 /// 3. the new ones shown as `update` shows them (the viewer on a
-///    terminal, the new ones marked; inline piped);
+///    terminal, the new ones marked; inline piped), each entry with
+///    `conditions` preceded by its condition line
+///    ([`super::condition_line`]);
 /// 4. their migrations: `update`'s table, then its question when one can
 ///    be asked (`can_ask`, term-ui's; `confirm` asks it); without a
 ///    terminal no question, as yes. Yes: `Would run: sb install <tag>`
@@ -73,6 +75,8 @@ pub async fn preview(
         Some(repo) => vec![repo],
         None => vec![Checkout::Saltbox, Checkout::Sandbox],
     };
+    // One run's context: the resolver's inputs are read once, if at all.
+    let context = super::conditions::Context::new(preview.root);
     let mut steps = runner();
     let found = async {
         let mut before = Vec::with_capacity(checkouts.len());
@@ -87,11 +91,36 @@ pub async fn preview(
             let read = read_step(&mut steps, checkout, &path, preview.since).await?;
             before.push((checkout, read));
         }
-        super::compare(&mut steps, preview.root, before, Some(preview.since)).await
+        super::compare(&mut steps, preview.root, &context, before, Some(preview.since)).await
     }
     .await;
     steps.finish();
-    let super::Found { shown, listed } = found?;
+    let super::Found {
+        mut shown,
+        mut listed,
+    } = found?;
+    // The condition line under each heading the run shows (the spec's
+    // "`sb announcements preview`"), decided in the run's own context, so
+    // the resolver's records aren't written twice: the viewer's list on a
+    // terminal, else the inline form's.
+    let annotate = |repo: Checkout, announcement: &mut Announcement| {
+        if let Some(line) = super::condition_line(repo, &context, announcement) {
+            announcement.message = format!("{line}\n\n{}", announcement.message);
+        }
+    };
+    if preview.stdout_terminal {
+        for (repo, entries) in &mut listed {
+            for (announcement, _) in entries {
+                annotate(*repo, announcement);
+            }
+        }
+    } else {
+        for (repo, entries) in &mut shown {
+            for announcement in entries {
+                annotate(*repo, announcement);
+            }
+        }
+    }
     if !shown.is_empty() {
         if preview.stdout_terminal {
             let ending = super::view(super::viewer_entries(listed), shutdown).await?;

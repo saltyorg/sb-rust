@@ -47,7 +47,7 @@ fn each_rule_finds_its_problem() {
         migrating,
         entry("2026-01-01", "Good", "Again."),
     ];
-    let found = problems(&entries, Checkout::Saltbox, &Tags::default());
+    let found = problems(&entries, Checkout::Saltbox, &Tags::default(), None);
     assert_eq!(
         texts(&found),
         [
@@ -89,7 +89,7 @@ fn migrating(tag: &str) -> Announcement {
 fn the_tag_rule_takes_installs_hints() {
     let known = tags(&["plex", "settings_move"], &["autobrr", "sonarr4k"]);
     let check = |tag: &str, repo: Checkout| {
-        problems(&[migrating(tag)], repo, &known)
+        problems(&[migrating(tag)], repo, &known, None)
             .into_iter()
             .map(|p| p.text)
             .collect::<Vec<_>>()
@@ -122,7 +122,12 @@ fn the_tag_rule_takes_installs_hints() {
     );
     // Without the repository's tags, no tag is checked.
     assert_eq!(
-        problems(&[migrating("plx")], Checkout::Saltbox, &Tags::default()),
+        problems(
+            &[migrating("plx")],
+            Checkout::Saltbox,
+            &Tags::default(),
+            None
+        ),
         Vec::new()
     );
 }
@@ -166,7 +171,12 @@ fn with_conditions(body: &str) -> Vec<Announcement> {
 fn an_invalid_condition_is_a_problem_at_its_path() {
     let entries = with_conditions("      - any:\n          - role: a\n          - nope: b\n");
     assert_eq!(
-        texts(&problems(&entries, Checkout::Saltbox, &Tags::default())),
+        texts(&problems(
+            &entries,
+            Checkout::Saltbox,
+            &Tags::default(),
+            None
+        )),
         [(
             1,
             "conditions[0].any[1]: unknown kind `nope`; the kinds are folder, file, \
@@ -175,7 +185,12 @@ fn an_invalid_condition_is_a_problem_at_its_path() {
     );
     let entries = with_conditions("      - folder_match: \"/srv/(a\"\n");
     assert_eq!(
-        texts(&problems(&entries, Checkout::Saltbox, &Tags::default())),
+        texts(&problems(
+            &entries,
+            Checkout::Saltbox,
+            &Tags::default(),
+            None
+        )),
         [(
             1,
             "conditions[0].folder_match: `/srv/(a` component `(a` doesn't compile: unclosed group"
@@ -190,7 +205,12 @@ fn a_pattern_with_no_metacharacters_gets_a_hint() {
          - file_match: \"/srv/a/b\"\n            - file_match: \"/srv/a+\"\n",
     );
     assert_eq!(
-        texts(&problems(&entries, Checkout::Saltbox, &Tags::default())),
+        texts(&problems(
+            &entries,
+            Checkout::Saltbox,
+            &Tags::default(),
+            None
+        )),
         [
             (
                 1,
@@ -214,8 +234,87 @@ fn an_unsupported_version_is_a_file_problem() {
         Some("the file's `schema: 2` isn't a version sb supports")
     );
     assert!(
-        problems(&entries, Checkout::Saltbox, &Tags::default()).is_empty(),
+        problems(&entries, Checkout::Saltbox, &Tags::default(), None).is_empty(),
         "not one per entry"
     );
     assert_eq!(version_problem(&with_conditions("      - role: a\n")), None);
+}
+
+/// The entries of a file whose one entry has `conditions`.
+fn conditioned(conditions: &str) -> Vec<Announcement> {
+    let text = format!(
+        "schema: 1\nannouncements:\n  - date: \"2026-04-01\"\n    title: \"Gated\"\n    \
+         message: \"Text.\"\n    conditions:\n{conditions}"
+    );
+    crate::announcements::parse_file("announcements.yml", &text).expect("parses")
+}
+
+#[test]
+fn the_role_rule_names_each_role_without_metadata() {
+    let saltbox = tempfile::tempdir().expect("saltbox");
+    let sandbox = tempfile::tempdir().expect("sandbox");
+    let put = |path: std::path::PathBuf, extra: &str| {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(
+            path,
+            format!("schema: 1\ninstances:\n  single: \"x\"\n{extra}"),
+        )
+        .expect("write");
+    };
+    put(
+        saltbox.path().join("roles/sonarr/meta/saltbox_role.yml"),
+        "",
+    );
+    put(
+        saltbox.path().join("roles_retired/delugevpn.yml"),
+        "retired: \"2027-01-10\"\n",
+    );
+    put(
+        sandbox.path().join("roles/example/meta/saltbox_role.yml"),
+        "",
+    );
+    let entries = conditioned(
+        "      - any:\n          - role: sonarr\n          - role: delugevpn\n          \
+         - role: example\n          - not:\n              folder: \"{role:plex}/x\"\n",
+    );
+    let saltbox_roles = Roles::saltbox(saltbox.path());
+    assert_eq!(
+        texts(&problems(
+            &entries,
+            Checkout::Saltbox,
+            &Tags::default(),
+            Some(&saltbox_roles)
+        )),
+        [
+            (
+                1,
+                "conditions[0].any[2].role: `role` 'example' has no metadata sb can read; \
+                 the entry is shown to everyone running sb"
+            ),
+            (
+                1,
+                "conditions[0].any[3].not.folder: `role` 'plex' has no metadata sb can read; \
+                 the entry is shown to everyone running sb"
+            ),
+        ]
+    );
+    let sandbox_roles = Roles::sandbox(sandbox.path(), saltbox.path());
+    assert_eq!(
+        texts(&problems(
+            &entries,
+            Checkout::Sandbox,
+            &Tags::default(),
+            Some(&sandbox_roles)
+        )),
+        [(
+            1,
+            "conditions[0].any[3].not.folder: `role` 'plex' has no metadata sb can read; \
+             the entry is shown to everyone running sb"
+        )],
+        "Sandbox's entries see Sandbox's roles, then Saltbox's"
+    );
+    assert!(
+        problems(&entries, Checkout::Saltbox, &Tags::default(), None).is_empty(),
+        "no rule for a file that isn't a checkout's own"
+    );
 }

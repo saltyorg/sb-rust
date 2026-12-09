@@ -204,6 +204,10 @@ fn update_shows_the_entries_whose_conditions_allow_it() {
         &world.sb.saltbox_remote.work(),
         &["checkout", "--quiet", "master"],
     );
+    for (path, text) in conditions::METADATA {
+        world.sb.saltbox_remote.commit(path, text);
+    }
+    conditions::add_inventory(&world.saltbox());
     world
         .sb
         .saltbox_remote
@@ -214,7 +218,16 @@ fn update_shows_the_entries_whose_conditions_allow_it() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    conditions::assert_decided(&String::from_utf8_lossy(&out.stdout));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    conditions::assert_decided(&stdout);
+    // The entry sonarr gates offers its migration once; radarr's, hidden,
+    // none.
+    assert_eq!(stdout.matches(conditions::SHOWN_TAG).count(), 1, "{stdout}");
+    assert_eq!(
+        stdout.matches(conditions::HIDDEN_TAG).count(),
+        0,
+        "{stdout}"
+    );
 }
 
 /// Piped with every flag: self-update off (a raw build), no apt refresh

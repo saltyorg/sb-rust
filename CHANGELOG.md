@@ -102,8 +102,11 @@ you could trip over.
   warning, so such a host can still update sb.
 - **Announcement conditions:** an entry's `conditions` say who sees it:
   a folder or file that exists, a folder or file that matches a pattern,
-  and `any`, `all` and `not` of those. sb shows an entry when they hold,
-  and when it can't tell. `sb announcements check` checks them.
+  a role that is deployed under any instance name and appdata path
+  (`role`, and `{role:<name>}` in a path), and `any`, `all` and `not` of
+  those. sb shows an entry when they hold, and when it can't tell.
+  `sb announcements check` checks them, and `sb announcements preview`
+  says why each entry applies.
 
 ### Changed
 

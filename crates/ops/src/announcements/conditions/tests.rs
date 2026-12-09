@@ -3,14 +3,15 @@ use std::path::Path;
 
 use crate::announcements::{Announcement, parse_file};
 
-/// A context whose Saltbox root has no inventory: `{appdata}` is `/opt`.
+/// A context whose Saltbox root isn't there: `{appdata}` and roles are
+/// unknown.
 fn context() -> Context {
     Context::new(Path::new("/nonexistent-invented-root"))
 }
 
 /// The entry list decided with [`context`].
 fn decide(list: &[Condition]) -> Decision<'_> {
-    super::decide(list, &context())
+    super::decide(list, &context(), crate::Checkout::Saltbox)
 }
 
 fn applies(repo: crate::Checkout, entry: &Announcement) -> bool {
@@ -226,18 +227,30 @@ fn a_regex_repetition_is_not_a_placeholder() {
 }
 
 #[test]
-fn a_role_name_is_lower_case_letters_digits_and_underscores() {
+fn a_role_name_starts_with_a_letter_then_lower_case_letters_digits_and_underscores() {
     assert_eq!(
         invalid("      - role: \"Sonarr\"\n"),
-        "conditions[0].role: `Sonarr` isn't a role name (lower-case letters, digits and _)"
+        "conditions[0].role: `Sonarr` isn't a role name (a lower-case letter, then lower-case letters, digits and _)"
     );
     assert_eq!(
         invalid("      - folder: \"{role:sonarr-4k}/x\"\n"),
-        "conditions[0].folder: `sonarr-4k` isn't a role name (lower-case letters, digits and _)"
+        "conditions[0].folder: `sonarr-4k` isn't a role name (a lower-case letter, then lower-case letters, digits and _)"
     );
     assert_eq!(
         invalid("      - folder: \"{role:}/x\"\n"),
-        "conditions[0].folder: `` isn't a role name (lower-case letters, digits and _)"
+        "conditions[0].folder: `` isn't a role name (a lower-case letter, then lower-case letters, digits and _)"
+    );
+    for name in ["1sonarr", "_sonarr"] {
+        assert_eq!(
+            invalid(&format!("      - role: \"{name}\"\n")),
+            format!(
+                "conditions[0].role: `{name}` isn't a role name (a lower-case letter, then lower-case letters, digits and _)"
+            )
+        );
+    }
+    assert_eq!(
+        valid("      - role: \"s0n_arr\"\n"),
+        [Condition::Role(role("s0n_arr"))]
     );
 }
 
@@ -1093,7 +1106,12 @@ fn the_walk_stops_at_its_cap_and_answers_unknown() {
     }
     let wanted = Condition::FolderMatch(under(dir.path(), &["f\\d"]));
     let cap = |entries| {
-        let decision = super::decide_capped(std::slice::from_ref(&wanted), &context(), entries);
+        let decision = super::decide_capped(
+            std::slice::from_ref(&wanted),
+            &context(),
+            crate::Checkout::Saltbox,
+            entries,
+        );
         decision.verdict
     };
     assert_eq!(cap(6), Fails, "all six read, no folder");
@@ -1112,8 +1130,15 @@ fn the_cap_counts_every_directory_a_pattern_reads() {
         }
     }
     let wanted = Condition::FolderMatch(under(dir.path(), &[".", "f\\d"]));
-    let cap =
-        |entries| super::decide_capped(std::slice::from_ref(&wanted), &context(), entries).verdict;
+    let cap = |entries| {
+        super::decide_capped(
+            std::slice::from_ref(&wanted),
+            &context(),
+            crate::Checkout::Saltbox,
+            entries,
+        )
+        .verdict
+    };
     assert_eq!(cap(8), Fails, "two in the root, three in each folder");
     assert_eq!(cap(7), Unknown);
 }
@@ -1129,13 +1154,16 @@ fn a_run_shares_one_budget_across_its_patterns() {
     let none = Condition::FileMatch(under(dir.path(), &[".*\\.none"]));
     // `any`, so the second is decided after the first fails.
     let list = [Condition::Any(vec![none.clone(), none])];
-    let decision = super::decide(&list, &context);
+    let decision = super::decide(&list, &context, crate::Checkout::Saltbox);
     assert_eq!(decision.verdict, Unknown, "the second reads only two");
     assert_eq!(context.remaining(), 0);
     let context = super::Context::new(Path::new("/nonexistent-invented-root"));
     context.entries.set(20);
     let one = [Condition::FileMatch(under(dir.path(), &[".*\\.none"]))];
-    assert_eq!(super::decide(&one, &context).verdict, Fails);
+    assert_eq!(
+        super::decide(&one, &context, crate::Checkout::Saltbox).verdict,
+        Fails
+    );
     assert_eq!(context.remaining(), 14, "one walk spends what it read");
     assert_eq!(super::MAX_RUN_ENTRIES, 100_000);
 }
@@ -1147,9 +1175,18 @@ fn a_match_that_cannot_be_checked_is_unknown() {
     assert_eq!(decide(std::slice::from_ref(&wanted)).verdict, Unknown);
 }
 
-/// A context whose inventory holds `text` (none when `None`).
+/// `all.yml`'s two lines as Saltbox has them (sb-config's guard; the
+/// same text as `crate::testing::SALTBOX_ALL_YML`, without its `---`).
+const ALL_YML: &str = "server_root_path: \"/\"\n\
+     server_appdata_path: \"{{ server_root_path | regex_replace('\\\\/$', '') + '/opt' }}\"\n";
+
+/// A context whose Saltbox root has Saltbox's `all.yml` and an inventory
+/// holding `text` (none when `None`).
 fn inventory(text: Option<&str>) -> (tempfile::TempDir, Context) {
     let dir = tempfile::tempdir().expect("temp dir");
+    let all = dir.path().join("inventories/group_vars/all.yml");
+    std::fs::create_dir_all(all.parent().expect("parent")).expect("dirs");
+    std::fs::write(all, ALL_YML).expect("all.yml");
     if let Some(text) = text {
         let file = dir.path().join("inventories/host_vars/localhost.yml");
         std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
@@ -1184,6 +1221,13 @@ fn appdata_is_read_strictly() {
     assert_eq!(appdata(None), opt, "no inventory");
     assert_eq!(appdata(Some("other: 1\n")), opt, "not set");
     assert_eq!(
+        appdata(Some(
+            "server_appdata_path: \"{{ base }}/data\"\nbase: /srv\n"
+        )),
+        Some("/srv/data".into()),
+        "a user's value, as the resolver evaluates it"
+    );
+    assert_eq!(
         appdata(Some("server_appdata_path: /srv/data\n")),
         Some("/srv/data".into())
     );
@@ -1206,6 +1250,8 @@ fn appdata_is_read_strictly() {
         "server_appdata_path: yes\n",
         "server_appdata_path: srv/data\n",
         "server_appdata_path: \"{{ server_root_path }}/opt\"\n",
+        "server_appdata_path: \"{{ base }}\"\nbase: rel\n",
+        "<<: {server_appdata_path: /x}\n",
         "server_appdata_path: [/srv]\n",
         "server_appdata_path: !custom /srv\n",
         "server_appdata_path: /a\nserver_appdata_path: /b\n",
@@ -1237,7 +1283,11 @@ fn appdata_paths_and_patterns_start_at_the_inventorys_value() {
         data.path().display()
     )));
     let decided = |condition: Condition| {
-        let decision = super::decide(std::slice::from_ref(&condition), &context);
+        let decision = super::decide(
+            std::slice::from_ref(&condition),
+            &context,
+            crate::Checkout::Saltbox,
+        );
         (decision.verdict, decision.deciding.and_then(|d| d.path))
     };
     assert_eq!(
@@ -1258,9 +1308,248 @@ fn appdata_paths_and_patterns_start_at_the_inventorys_value() {
     );
     let (_dir, unknown) = inventory(Some("server_appdata_path: yes\n"));
     let sonarr = [Condition::Folder(path(Base::Appdata, &["sonarr"]))];
-    let decision = super::decide(&sonarr, &unknown);
+    let decision = super::decide(&sonarr, &unknown, crate::Checkout::Saltbox);
     assert_eq!(
         decision.verdict, Unknown,
         "an inventory sb can't read exactly"
     );
+}
+
+#[test]
+fn appdata_is_unknown_without_saltboxs_all_yml() {
+    let (dir, context) = inventory(Some("server_appdata_path: /srv/data\n"));
+    std::fs::remove_file(dir.path().join("inventories/group_vars/all.yml")).expect("remove");
+    assert_eq!(context.appdata(), None, "the resolver's guard");
+}
+
+/// An invented server: a Saltbox root with Saltbox's `all.yml`, a
+/// `localhost.yml` setting `server_appdata_path` to `appdata` before
+/// `inventory`, and roles' metadata at the paths given (relative to the
+/// root, or to the Sandbox checkout under `appdata` when they start with
+/// `sandbox/`).
+struct Server {
+    root: tempfile::TempDir,
+    appdata: tempfile::TempDir,
+}
+
+impl Server {
+    fn new(inventory: &str, metadata: &[(&str, &str)]) -> Self {
+        let root = tempfile::tempdir().expect("root");
+        let appdata = tempfile::tempdir().expect("appdata");
+        let put = |path: std::path::PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::fs::write(path, text).expect("write");
+        };
+        put(root.path().join("inventories/group_vars/all.yml"), ALL_YML);
+        put(
+            root.path().join("inventories/host_vars/localhost.yml"),
+            &format!(
+                "server_appdata_path: \"{}\"\n{inventory}",
+                appdata.path().display()
+            ),
+        );
+        for (relative, text) in metadata {
+            let path = match relative.strip_prefix("sandbox/") {
+                Some(rest) => appdata.path().join("sandbox").join(rest),
+                None => root.path().join(relative),
+            };
+            put(path, text);
+        }
+        Self { root, appdata }
+    }
+
+    /// A folder under its appdata path, made.
+    fn folder(&self, name: &str) -> std::path::PathBuf {
+        folder(self.appdata.path(), name)
+    }
+
+    /// `condition`'s verdict for an entry of `repo`'s file, and the path
+    /// that gave it, in a run of its own.
+    fn decided(&self, repo: crate::Checkout, condition: &Condition) -> (Verdict, Option<PathBuf>) {
+        let context = Context::new(self.root.path());
+        let decision = super::decide(std::slice::from_ref(condition), &context, repo);
+        (decision.verdict, decision.deciding.and_then(|d| d.path))
+    }
+}
+
+/// Schema 1 metadata of a multi role whose instances default to `role`,
+/// its folder its name under `{appdata}`.
+fn multi_role(role: &str) -> String {
+    format!("schema: 1\ninstances:\n  multi: [\"{role}\"]\npaths: {{}}\n")
+}
+
+const SALTBOX: crate::Checkout = crate::Checkout::Saltbox;
+const SANDBOX: crate::Checkout = crate::Checkout::Sandbox;
+
+#[test]
+fn a_role_holds_when_any_instance_folder_exists() {
+    let server = Server::new(
+        "sonarr_instances: [sonarr, sonarr-4k]\n",
+        &[("roles/sonarr/meta/saltbox_role.yml", &multi_role("sonarr"))],
+    );
+    let sonarr = Condition::Role(role("sonarr"));
+    assert_eq!(
+        server.decided(SALTBOX, &sonarr).0,
+        Fails,
+        "no instance's folder"
+    );
+    let four_k = server.folder("sonarr-4k");
+    assert_eq!(server.decided(SALTBOX, &sonarr), (Holds, Some(four_k)));
+    let empty = Server::new(
+        "sonarr_instances: []\n",
+        &[("roles/sonarr/meta/saltbox_role.yml", &multi_role("sonarr"))],
+    );
+    assert_eq!(
+        empty.decided(SALTBOX, &sonarr),
+        (Fails, None),
+        "no instances"
+    );
+}
+
+#[test]
+fn a_role_sb_cant_resolve_is_unknown_unless_an_instance_holds() {
+    let sonarr = Condition::Role(role("sonarr"));
+    let unmigrated = Server::new("", &[]);
+    assert_eq!(
+        unmigrated.decided(SALTBOX, &sonarr),
+        (Unknown, None),
+        "no metadata"
+    );
+    let server = Server::new(
+        "sonarr_instances: [sonarr, sonarr-4k]\nsonarr-4k_paths_location: \"{{ x | y }}\"\n",
+        &[("roles/sonarr/meta/saltbox_role.yml", &multi_role("sonarr"))],
+    );
+    assert_eq!(
+        server.decided(SALTBOX, &sonarr),
+        (Unknown, None),
+        "one instance unknown, the other missing"
+    );
+    let plain = server.folder("sonarr");
+    assert_eq!(server.decided(SALTBOX, &sonarr), (Holds, Some(plain)));
+}
+
+#[test]
+fn role_placeholders_expand_to_each_instance() {
+    let server = Server::new(
+        "sonarr_instances: [sonarr, sonarr-4k]\nsonarr-4k_paths_location: \"{{ elsewhere }}\"\n\
+         elsewhere: /nonexistent-invented-root/4k\n",
+        &[("roles/sonarr/meta/saltbox_role.yml", &multi_role("sonarr"))],
+    );
+    let config = Condition::File(path(Base::Role(role("sonarr")), &["config.xml"]));
+    let matched = Condition::FileMatch(pattern(Base::Role(role("sonarr")), &["con.*\\.xml"]));
+    assert_eq!(
+        server.decided(SALTBOX, &config),
+        (Fails, Some(server.appdata.path().join("sonarr/config.xml"))),
+        "the first instance's path when all fail"
+    );
+    assert_eq!(server.decided(SALTBOX, &matched).0, Fails);
+    let sonarr = server.folder("sonarr");
+    let xml = file(&sonarr, "config.xml");
+    assert_eq!(server.decided(SALTBOX, &config), (Holds, Some(xml.clone())));
+    assert_eq!(server.decided(SALTBOX, &matched), (Holds, Some(xml)));
+}
+
+#[test]
+fn each_file_sees_its_own_checkouts_roles() {
+    let server = Server::new(
+        "",
+        &[(
+            "sandbox/roles/example/meta/saltbox_role.yml",
+            &multi_role("example"),
+        )],
+    );
+    let example = Condition::Role(role("example"));
+    let folder = server.folder("example");
+    assert_eq!(server.decided(SANDBOX, &example), (Holds, Some(folder)));
+    assert_eq!(
+        server.decided(SALTBOX, &example),
+        (Unknown, None),
+        "Saltbox's entries don't see Sandbox's roles"
+    );
+}
+
+#[test]
+fn a_removed_role_resolves_through_its_retired_metadata() {
+    let retired =
+        "schema: 1\ninstances:\n  single: \"delugevpn\"\npaths: {}\nretired: \"2027-01-10\"\n";
+    let server = Server::new("", &[("roles_retired/delugevpn.yml", retired)]);
+    let removed = Condition::Any(vec![
+        Condition::Role(role("delugevpn")),
+        Condition::Role(role("qbittorrentvpn")),
+    ]);
+    assert_eq!(
+        server.decided(SALTBOX, &removed).0,
+        Unknown,
+        "qbittorrentvpn has no metadata"
+    );
+    let folder = server.folder("delugevpn");
+    assert_eq!(server.decided(SALTBOX, &removed), (Holds, Some(folder)));
+}
+
+/// Kleene's `any` over instances: the first that holds decides, wherever
+/// it is; else an unknown start or check is unknown, with the first
+/// unknown one's path; else fails, with the first failing one's; and no
+/// instance fails.
+#[test]
+fn any_start_is_kleenes_any_over_instances() {
+    let p = |name: &str| Some(PathBuf::from(name));
+    // Each start's answer is named by its path.
+    let check = |start: &Path| {
+        let verdict = match start.to_str() {
+            Some(name) if name.starts_with("/holds") => Holds,
+            Some(name) if name.starts_with("/unknown") => Unknown,
+            _ => Fails,
+        };
+        (verdict, Some(start.to_path_buf()))
+    };
+    let any = |starts: &[Option<PathBuf>]| any_start(starts, check);
+    assert_eq!(any(&[None, p("/holds")]), (Holds, p("/holds")));
+    assert_eq!(any(&[p("/unknown"), p("/holds")]), (Holds, p("/holds")));
+    assert_eq!(
+        any(&[p("/fails1"), p("/unknown1"), p("/unknown2")]),
+        (Unknown, p("/unknown1"))
+    );
+    assert_eq!(any(&[p("/fails1"), None, p("/unknown")]), (Unknown, None));
+    assert_eq!(any(&[p("/fails1"), p("/fails2")]), (Fails, p("/fails1")));
+    assert_eq!(any(&[]), (Fails, None));
+}
+
+/// A role's instances unknown before the one that holds: it holds.
+#[test]
+fn an_unknown_instance_before_a_holding_one_holds() {
+    let server = Server::new(
+        "sonarr_instances: [sonarr-4k, sonarr]\nsonarr-4k_paths_location: \"{{ x | y }}\"\n",
+        &[("roles/sonarr/meta/saltbox_role.yml", &multi_role("sonarr"))],
+    );
+    let plain = server.folder("sonarr");
+    assert_eq!(
+        server.decided(SALTBOX, &Condition::Role(role("sonarr"))),
+        (Holds, Some(plain))
+    );
+}
+
+/// One pattern condition reads at most its entries across all of a
+/// role's instances, and spends what it read from the run's.
+#[test]
+fn a_role_patterns_budget_is_shared_by_its_instances() {
+    let server = Server::new(
+        "sonarr_instances: [sonarr, sonarr-4k]\n",
+        &[("roles/sonarr/meta/saltbox_role.yml", &multi_role("sonarr"))],
+    );
+    for instance in ["sonarr", "sonarr-4k"] {
+        let folder = server.folder(instance);
+        for n in 0..3 {
+            file(&folder, &format!("f{n}"));
+        }
+    }
+    let none = Condition::FileMatch(pattern(Base::Role(role("sonarr")), &[".*\\.none"]));
+    let decided = |entries: usize| {
+        let context = Context::new(server.root.path());
+        let before = context.remaining();
+        let verdict =
+            super::decide_capped(std::slice::from_ref(&none), &context, SALTBOX, entries).verdict;
+        (verdict, before - context.remaining())
+    };
+    assert_eq!(decided(4), (Unknown, 4), "the second instance reads one");
+    assert_eq!(decided(6), (Fails, 6), "both read in full");
 }
