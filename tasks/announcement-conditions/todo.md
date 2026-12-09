@@ -27,7 +27,7 @@ before each commit, Conventional Commits with `Library-check:` and
 ## Phase B: the role tie-in
 
 - [x] 6: the metadata reader (parallel with Phase A).
-- [ ] 7: resolver, instances and inputs; the `all.yml` guard.
+- [x] 7: resolver, instances and inputs; the `all.yml` guard.
 - [ ] 8: resolver, locations and users' values.
 - [ ] 9: `role` and `{role:…}`; `check`'s role rule; `preview`; cost
       (security-auditor).

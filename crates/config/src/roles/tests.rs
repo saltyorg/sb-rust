@@ -151,3 +151,191 @@ fn each_role_is_read_once() {
     put(&saltbox, "roles/a/meta/saltbox_role.yml", &file("second"));
     assert_eq!(single(&roles.metadata("a")), "first");
 }
+
+/// `all.yml`'s two lines as Saltbox has them.
+const ALL_YML: &str = "---\nserver_root_path: \"/\"\n\
+     server_appdata_path: \"{{ server_root_path | regex_replace('\\\\/$', '') + '/opt' }}\"\n";
+
+/// A Saltbox checkout with `all.yml`, the inventory `inventory` (none when
+/// `None`), and roles `sonarr` (multi: sonarr) and `plex` (single: plex).
+fn saltbox(inventory: Option<&str>) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    put(dir.path(), "inventories/group_vars/all.yml", ALL_YML);
+    if let Some(text) = inventory {
+        put(dir.path(), "inventories/host_vars/localhost.yml", text);
+    }
+    put(
+        dir.path(),
+        "roles/sonarr/meta/saltbox_role.yml",
+        "schema: 1\ninstances:\n  multi: [\"sonarr\"]\n",
+    );
+    put(
+        dir.path(),
+        "roles/plex/meta/saltbox_role.yml",
+        "schema: 1\ninstances:\n  single: \"plex\"\n",
+    );
+    dir
+}
+
+/// Role `role`'s instances with the inventory `inventory`.
+fn instances(inventory: Option<&str>, role: &str) -> Result<Vec<String>, String> {
+    let root = saltbox(inventory);
+    let resolver = Resolver::new(root.path());
+    resolver
+        .instances(&Roles::saltbox(root.path()), role)
+        .map_err(|reason| reason.to_string())
+}
+
+fn listed(names: &[&str]) -> Vec<String> {
+    names.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_multi_roles_instances_are_the_users_list_else_the_metadatas() {
+    assert_eq!(instances(None, "sonarr"), Ok(listed(&["sonarr"])));
+    assert_eq!(
+        instances(Some("other: 1\n"), "sonarr"),
+        Ok(listed(&["sonarr"]))
+    );
+    assert_eq!(
+        instances(Some("sonarr_instances: [sonarr, sonarr-4k]\n"), "sonarr"),
+        Ok(listed(&["sonarr", "sonarr-4k"]))
+    );
+    assert_eq!(
+        instances(Some("sonarr_instances: []\n"), "sonarr"),
+        Ok(listed(&[]))
+    );
+    assert_eq!(
+        instances(Some("sonarr_name: other\n"), "sonarr"),
+        Ok(listed(&["sonarr"])),
+        "Ansible's loop sets sonarr_name; the user's is ignored"
+    );
+}
+
+#[test]
+fn a_multi_roles_instances_sb_cant_use_are_unknown() {
+    for (inventory, reason) in [
+        (
+            "sonarr_instances: sonarr\n",
+            "`sonarr_instances` is a string, not a list",
+        ),
+        (
+            "sonarr_instances:\n",
+            "`sonarr_instances`: YAML 1.1 reads `` as something other than a string",
+        ),
+        (
+            "sonarr_instances: [a, yes]\n",
+            "`sonarr_instances[1]`: YAML 1.1 reads `yes` as something other than a string",
+        ),
+        (
+            "sonarr_instances: [a, \"\"]\n",
+            "`sonarr_instances[1]` is empty",
+        ),
+        (
+            "sonarr_instances: [\"{{ x }}\"]\n",
+            "`sonarr_instances[0]` is a template",
+        ),
+        (
+            "sonarr_instances: [\"{% if x %}a{% endif %}\"]\n",
+            "`sonarr_instances[0]` is a template",
+        ),
+        (
+            "sonarr_instances: [\"a{# c #}\"]\n",
+            "`sonarr_instances[0]` is a template",
+        ),
+        (
+            "sonarr_instances: {a: b}\n",
+            "`sonarr_instances`: it's a mapping",
+        ),
+    ] {
+        assert_eq!(
+            instances(Some(inventory), "sonarr"),
+            Err(reason.to_string()),
+            "{inventory}"
+        );
+    }
+}
+
+#[test]
+fn a_single_roles_instance_is_the_users_name_else_the_metadatas() {
+    assert_eq!(instances(None, "plex"), Ok(listed(&["plex"])));
+    assert_eq!(
+        instances(Some("plex_name: plex2\n"), "plex"),
+        Ok(listed(&["plex2"]))
+    );
+    for (inventory, reason) in [
+        ("plex_name: \"\"\n", "`plex_name` is empty"),
+        ("plex_name: [a]\n", "`plex_name` is a list, not a string"),
+        (
+            "plex_name: 1\n",
+            "`plex_name`: YAML 1.1 reads `1` as something other than a string",
+        ),
+        ("plex_name: \"{{ a }}\"\n", "`plex_name` is a template"),
+    ] {
+        assert_eq!(
+            instances(Some(inventory), "plex"),
+            Err(reason.to_string()),
+            "{inventory}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_inventory_or_role_makes_the_answer_unknown() {
+    let reason = instances(Some("a: 1\na: 2\n"), "plex").expect_err("duplicate");
+    assert!(
+        reason.starts_with("the inventory isn't YAML Ansible accepts: "),
+        "{reason}"
+    );
+    assert_eq!(
+        instances(None, "radarr"),
+        Err("no roles directory has role radarr".to_string())
+    );
+}
+
+#[test]
+fn all_yml_guards_every_answer() {
+    for all_yml in [
+        None,
+        Some(ALL_YML.replace("\"/\"", "\"/srv\"")),
+        Some(ALL_YML.replace("+ '/opt'", "+ '/data'")),
+        Some(format!("{ALL_YML}server_appdata_path: /x\n")),
+        Some(ALL_YML.replace("server_root_path: \"/\"\n", "")),
+    ] {
+        let root = saltbox(None);
+        let file = root.path().join("inventories/group_vars/all.yml");
+        match &all_yml {
+            None => std::fs::remove_file(&file).expect("remove"),
+            Some(text) => std::fs::write(&file, text).expect("write"),
+        }
+        let reason = Resolver::new(root.path())
+            .instances(&Roles::saltbox(root.path()), "plex")
+            .expect_err("guard");
+        assert!(reason.starts_with("all.yml"), "{all_yml:?}: {reason}");
+    }
+}
+
+#[test]
+fn the_inputs_are_read_once() {
+    let root = saltbox(Some("plex_name: first\n"));
+    let resolver = Resolver::new(root.path());
+    let roles = Roles::saltbox(root.path());
+    assert_eq!(
+        resolver
+            .instances(&roles, "plex")
+            .map_err(|r| r.to_string()),
+        Ok(listed(&["first"]))
+    );
+    put(
+        root.path(),
+        "inventories/host_vars/localhost.yml",
+        "plex_name: second\n",
+    );
+    std::fs::remove_file(root.path().join("inventories/group_vars/all.yml")).expect("remove");
+    assert_eq!(
+        resolver
+            .instances(&roles, "plex")
+            .map_err(|r| r.to_string()),
+        Ok(listed(&["first"]))
+    );
+}
