@@ -74,7 +74,11 @@ fn a_value_is_text_a_list_absent_or_unknown() {
         found.get("c"),
         Setting::Unknown("YAML 1.1 reads `yes` as something other than a string".into())
     );
-    assert_eq!(found.get("d"), Setting::Text("{{ x }}".into()));
+    assert_eq!(
+        found.get("d"),
+        Setting::Unsafe("{{ x }}".into()),
+        "Ansible never templates `!unsafe` text"
+    );
     assert_eq!(found.get("e"), Setting::Unknown("it has a tag".into()));
     assert_eq!(
         found.get("f"),
@@ -85,10 +89,17 @@ fn a_value_is_text_a_list_absent_or_unknown() {
             Err("it's a list".into()),
         ])
     );
-    assert_eq!(found.get("g"), Setting::Unknown("it's a mapping".into()));
+    let Setting::Mapping(g) = found.get("g") else {
+        panic!("g is a mapping");
+    };
     assert_eq!(
-        found.get("i"),
-        Setting::Unknown("YAML 1.1 reads `` as something other than a string".into())
+        g.get("h"),
+        Setting::Unknown("YAML 1.1 reads `1` as something other than a string".into())
+    );
+    assert_eq!(found.get("i"), Setting::Null, "role_var passes over a null");
+    assert_eq!(
+        inventory("l: [{m: n}]\n").get("l"),
+        Setting::List(vec![Err("it's a mapping".into())])
     );
     assert_eq!(found.get("z"), Setting::Absent);
 }
@@ -156,4 +167,105 @@ fn a_tagged_collection_is_unknown_for_its_tag() {
     assert_eq!(found.get("b"), Setting::Unknown("it has a tag".into()));
     let vault = inventory("a: !vault x\n");
     assert_eq!(vault.get("a"), Setting::Unknown("it has a tag".into()));
+}
+
+#[test]
+fn nulls_are_their_own_setting() {
+    let found = inventory("a: ~\nb: null\nc: NULL\nd: \"\"\ne: [~]\nf: !unsafe ''\n");
+    for key in ["a", "b", "c"] {
+        assert_eq!(found.get(key), Setting::Null, "{key}");
+    }
+    assert_eq!(found.get("d"), Setting::Text(String::new()));
+    assert_eq!(found.get("e"), Setting::List(vec![Err("it's null".into())]));
+    assert_eq!(
+        found.get("f"),
+        Setting::Null,
+        "Ansible types `!unsafe` text as a plain scalar"
+    );
+}
+
+#[test]
+fn unsafe_text_is_typed_as_a_plain_scalar() {
+    let found = inventory(
+        "a: !unsafe 'yes'\nb: !unsafe \"0755\"\nc: !unsafe '~'\nd: !unsafe '{{ x }}'\ne: [!unsafe yes]\n",
+    );
+    assert_eq!(
+        found.get("a"),
+        Setting::Unknown("YAML 1.1 reads `yes` as something other than a string".into())
+    );
+    assert_eq!(
+        found.get("b"),
+        Setting::Unknown("YAML 1.1 reads `0755` as something other than a string".into())
+    );
+    assert_eq!(found.get("c"), Setting::Null);
+    assert_eq!(found.get("d"), Setting::Unsafe("{{ x }}".into()));
+    assert_eq!(
+        found.get("e"),
+        Setting::List(vec![Err(
+            "YAML 1.1 reads `yes` as something other than a string".into()
+        )])
+    );
+}
+
+#[test]
+fn mappings_keep_their_keys_as_the_root_does() {
+    let found = inventory(
+        "user:\n  name: alice\n  yes: v\n  \"on\": w\n  !!str t: x\n  sub: {<<: {a: b}, c: d}\n",
+    );
+    let Setting::Mapping(user) = found.get("user") else {
+        panic!("user is a mapping");
+    };
+    assert_eq!(user.get("name"), Setting::Text("alice".into()));
+    assert_eq!(user.get("on"), Setting::Text("w".into()));
+    assert_eq!(
+        user.get("yes"),
+        Setting::Unknown("a key sb can't read may set it".into()),
+        "the bool key names nothing, and the tagged one may name anything"
+    );
+    let Setting::Mapping(sub) = user.get("sub") else {
+        panic!("sub is a mapping");
+    };
+    assert_eq!(sub.get("c"), Setting::Text("d".into()));
+    assert_eq!(
+        sub.get("a"),
+        Setting::Unknown("a merge key (`<<`) may set it".into())
+    );
+}
+
+#[test]
+fn a_value_longer_than_a_path_is_unknown() {
+    let long = "a".repeat(crate::roles::MAX_VALUE);
+    let found = inventory(&format!(
+        "a: /{long}\nb: !unsafe /{long}\nc: [/{long}]\nd: {long}\n"
+    ));
+    let reason = format!("it's longer than {} bytes", crate::roles::MAX_VALUE);
+    assert_eq!(found.get("a"), Setting::Unknown(reason.clone()));
+    assert_eq!(found.get("b"), Setting::Unknown(reason.clone()));
+    assert_eq!(found.get("c"), Setting::List(vec![Err(reason)]));
+    assert_eq!(found.get("d"), Setting::Text(long.clone()));
+    let quoted = inventory(&format!("e: \"{long}\"\nf: '{long}a'\n"));
+    assert_eq!(quoted.get("e"), Setting::Text(long));
+    assert_eq!(
+        quoted.get("f"),
+        Setting::Unknown(format!(
+            "it's longer than {} bytes",
+            crate::roles::MAX_VALUE
+        ))
+    );
+}
+
+#[test]
+fn a_long_value_isnt_quoted_in_its_reason() {
+    let found = inventory(&format!("a: {}\nb: {}\n", "1".repeat(64), "1".repeat(65)));
+    assert_eq!(
+        found.get("a"),
+        Setting::Unknown(format!(
+            "YAML 1.1 reads `{}` as something other than a string",
+            "1".repeat(64)
+        ))
+    );
+    assert_eq!(
+        found.get("b"),
+        Setting::Unknown("YAML 1.1 reads it as something other than a string".into())
+    );
 }

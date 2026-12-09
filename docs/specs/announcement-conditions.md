@@ -38,22 +38,24 @@ own limits.
 - **Users** see an entry when its conditions hold on their server, and
   when sb can't tell. They don't see it when the conditions provably fail.
 - **The core** is the role tie-in: sb works out a role's instances and
-  folders from `inventories/host_vars/localhost.yml` and the roles'
-  metadata files, as Ansible would, **without running Ansible**. The static
+  folders from `inventories/host_vars/localhost.yml`, Saltbox's config
+  files and the roles' metadata files, as Ansible would, **without running Ansible**. The static
   conditions (several paths, patterns, negation) share the same format
   and evaluator.
 
 ## Assumptions
 
-1. **Overrides are supported only in `inventories/host_vars/localhost.yml`**
-   (the maintainer, 2026-12-07). The following are unsupported, and sb
-   doesn't try to resolve them:
-   - values set in Saltbox's config files (`settings.yml`,
-     `adv_settings.yml` and the rest);
+1. **Overrides are supported in `inventories/host_vars/localhost.yml`**
+   (the maintainer, 2026-12-07) **and in Saltbox's config files**
+   (`settings.yml`, `adv_settings.yml` and the rest), which outrank it
+   and can hold values paths are built from (the maintainer,
+   2026-12-09). The following are unsupported, and sb doesn't try to
+   resolve them:
    - a `host_vars/localhost/` folder, or a `localhost.yaml` or
      `localhost.json` file;
    - `-e` extra vars;
-   - `server_root_path`.
+   - a `server_root_path` the user sets, which makes
+     `server_appdata_path`'s default unknown.
 2. **Roles describe themselves in a metadata file** (D11):
    `roles/<role>/meta/saltbox_role.yml` declares the role's instances
    (`single` or `multi`), its folder and location as templates over fixed
@@ -139,8 +141,8 @@ follows version 1, and sb supports version 1.
     an escape such as `\.` does not) is joined to the path as it is,
     and any other component reads its parent directory with `read_dir`.
 - **Placeholders** must be a whole component, and only the first one:
-  - `{appdata}` is `server_appdata_path` from `localhost.yml`, or `/opt`
-    when it isn't set. A value sb can't read exactly is unknown, not
+  - `{appdata}` is `server_appdata_path` from the config files or
+    `localhost.yml`, or `/opt` when it isn't set. A value sb can't read exactly is unknown, not
     `/opt`: a template outside the subset, a duplicate key, or a
     non-string. This differs from cli-core's appdata reader, which falls
     back to `/opt`;
@@ -275,9 +277,11 @@ it can't evaluate exactly is unknown.
 
 ### Inputs
 
-- **`localhost.yml`, read once per run** through ADR-022's pre-pass, so
-  sb accepts what Ansible accepts.
-  - Duplicate keys make the whole inventory unknown. validate-config
+- **`localhost.yml` and Saltbox's config files, read once per run**
+  through ADR-022's pre-pass, so sb accepts what Ansible accepts; the
+  config files as cli-core reads them elsewhere, at most 1 MiB each.
+  - Duplicate keys make the whole inventory, or every config file,
+    unknown. validate-config
     already reports them as an error.
   - Values are read as Ansible's YAML 1.1 reads them. A plain scalar that
     YAML 1.1 reads as anything but a string (`yes`, `no`, `on`, `off`,
@@ -309,40 +313,80 @@ These are what Saltbox does, as schema 1's semantics page and
 
 - **Precedence**, highest first:
   1. the instance loop's task vars: `<role>_name` set to the instance;
-  2. `localhost.yml`;
-  3. `server_appdata_path`'s default (`/opt`);
-  4. the metadata.
+  2. Saltbox's config files, merged as the `saltbox_config` vars plugin
+     merges them: `accounts`, `settings`, `adv_settings`,
+     `backup_config`, `providers`, `hetzner_vlan`, each the user's
+     `<name>.yml` if it is a file, else the shipped
+     `defaults/<name>.yml.default`, a later file's top-level key
+     replacing an earlier one's;
+  3. `localhost.yml`;
+  4. `server_appdata_path`'s default (`/opt`);
+  5. the metadata.
 
-  Any other name from `group_vars/all.yml` or the config files is
-  unknown.
+  Any other name from `group_vars/all.yml` is unknown, and so is a name
+  Jinja or Ansible defines (`true`, `none`, `omit`, `hostvars`,
+  `ansible_*` and the rest). A `server_root_path` the user sets moves
+  `server_appdata_path`'s default, so that default is then unknown. A
+  config file sb can't read (not YAML Ansible accepts, a list of
+  mappings, a merge key) makes every answer unknown.
 - **Instances:**
-  - `multi`: `<role>_instances` from `localhost.yml`, a list of non-empty
-    strings, else the metadata's list. A plain string or anything else is
+  - `multi`: `<role>_instances` from the config files or
+    `localhost.yml` (as every name below), a list of non-empty
+    strings, else the metadata's list. Each name must be one Docker
+    accepts for a container (`[a-zA-Z0-9][a-zA-Z0-9_.-]+`), as Saltbox
+    names each instance's container after it; any other is unknown, so
+    no `/` or `..` reaches a path. A plain string or anything else is
     unknown. A `<role>_name` set by the user is ignored, as Ansible
     ignores it.
-  - `single`: `<role>_name` from `localhost.yml`, else the metadata's
-    name.
+  - `single`: `<role>_name` (a name Docker accepts), else the
+    metadata's name.
 - **Location of an instance `I`:** the first non-null of
-  `I_paths_location`, its dash-to-underscore form, and
-  `<role>_role_paths_location`, all from `localhost.yml` (`role_var`'s
-  key order). Otherwise the metadata's `location` template, where:
+  `I_paths_location` and its dash-to-underscore form, then
+  `<role>_role_paths_location` (`role_var`'s key order). That last key
+  is the user's when set, a null making `role_var` fail (unknown), and
+  otherwise the metadata's `location` template, where:
   - `{appdata}` is `server_appdata_path`;
-  - `{folder}` is `<role>_role_paths_folder` from `localhost.yml`, else
-    the metadata's `folder` template;
+  - `{folder}` is the user's `<role>_role_paths_folder`, else the
+    metadata's `folder` template;
   - `{name}` is `I`.
 
   A per-instance `I_paths_folder` is ignored, as `role_var` ignores it
-  (validate-config warns about it, below).
+  (validate-config warns about it, below). A location that isn't an
+  absolute path, or has a `..`, a control character or an invisible or
+  direction mark, is unknown, and its reason doesn't quote it.
 - **`shared_with: O`:** the role's location is role `O`'s location for
   `O`'s single name.
-- **Values users write** (D9, D12): literal text, or text with `{{ … }}`
-  blocks that each hold a bare variable name: `server_appdata_path`,
+- **Values users write** (D9, D12, D26): literal text, or text with
+  `{{ … }}` blocks that each hold a variable name: `server_appdata_path`,
   `<role>_name` (bound to the instance), `<role>_role_paths_folder`, or
-  another `localhost.yml` key.
+  another key of the config files or `localhost.yml`. The config files'
+  values are templates too, as the plugin loads them.
+  - A name may be followed by keys into its mappings, as Jinja finds a
+    dict's keys: `user.name`, `user['name']` or `user["name"]`, with
+    whitespace between tokens. A missing key is unknown, as Ansible
+    fails on it. A dotted key Jinja reads as an attribute of Ansible's
+    mapping instead (`items`, `get` and the other dict methods, or any
+    `_`-prefixed name) is unknown, and so are indexes (`list.0`,
+    `list[0]`) and a subscript with a backslash. A reference may reach any key,
+    `accounts.yml`'s included; the path it builds is a resolved path like
+    any other.
   - A template that is exactly one block keeps the value's type.
     Otherwise the parts must be strings, and they are joined.
-  - Lookups, filters, tests, operators, `{%`, `{#`, whitespace control,
-    YAML tags and cycles are unknown.
+  - Lookups, filters, tests, operators, calls, `{%`, `{#`, whitespace
+    control, YAML tags and cycles are unknown.
+  - **Limits:** references nest at most 32 deep, one answer follows at
+    most 1,000 of them, a value it reads or builds is at most 4,096 bytes
+    long (a path's limit), and mappings are kept 16 deep, the file's root
+    the first; past any of them the answer is unknown.
+  - Keys are read as Ansible's YAML 1.1 reads them: a plain key that
+    types as anything but a string (`yes: v`, `1: v`) names nothing, as
+    Ansible's key is then a bool or a number; a tagged key, or one sb
+    can't read, makes every key its mapping doesn't name unknown.
+  - A YAML 1.1 null is passed over where `role_var` passes it over (a
+    per-instance location key); anywhere else it is unknown. A value
+    tagged `!unsafe` is typed as a plain scalar, quoted or not, as
+    Ansible's constructor types it; a string is then used as written,
+    as Ansible never templates it.
 - **Sidecars don't count** (F3): `role: postgres` means the standalone
   postgres role. An author who means a sidecar writes its folder, for
   example `folder: "{role:arcane}/postgres"`.
@@ -415,7 +459,8 @@ sb's own CI (D18).
 - **Arguments:** one or more role names; `--repo <saltbox|sandbox>`
   (default `saltbox`) says whose roles they are, as an entry of that
   repository would see them; `--json`.
-- **Inputs:** the checkouts and `localhost.yml` exactly as the
+- **Inputs:** the checkouts, `localhost.yml` and the config files
+  exactly as the
   announcement gate reads them, so `SB_SALTBOX_DIR` points it at a test
   tree.
 - **Output:** with `--json`, one object per ADR-034:
@@ -469,8 +514,8 @@ New entries for the ops spec's list:
 - `regex` and `regex-syntax`: both already in the dependency tree,
   through sb-config. sb-ops adds them to its manifest.
 - `std::fs` for paths and the pattern walk.
-- saphyr and ADR-022's pre-pass for YAML, for `localhost.yml` and the
-  metadata files.
+- saphyr and ADR-022's pre-pass for YAML, for `localhost.yml`, the
+  config files and the metadata files.
 - No template library: the subset users write is small enough to evaluate
   by hand (D12).
 - No new process runs.
@@ -583,8 +628,9 @@ pub enum Verdict {
   - any change to Saltbox, Sandbox, the docs repository or their CI;
   - folding this spec into the ops and config specs.
 - **Never:**
-  - read Saltbox's config files or secrets for this;
-  - log inventory values other than resolved paths;
+  - log inventory or config-file values other than resolved paths, or
+    put a config-file value sb can't read into its reason (the files
+    hold secrets);
   - give `required_folder` or `required_file` a new meaning or type;
   - commit host data in fixtures.
 
@@ -649,6 +695,14 @@ metadata design:
 | D22 | A file with an unsupported version, at run time | Its entries' conditions are unknown, so the entries are shown |
 | D23 | A removed role's metadata | Kept unchanged in `roles_retired/<role>.yml` with a `retired:` date; the resolver falls back to it |
 
+Amendment 2, the maintainer's decisions of 2026-12-09 on the resolver:
+
+| # | Question | Decision |
+|---|---|---|
+| D24 | Saltbox's config files | Read at Ansible's precedence, above `localhost.yml`, as their values feed paths; a value sb can't read is never quoted in a reason |
+| D25 | The evaluation limits | References nest at most 32 deep, an answer follows at most 1,000, a value is at most 4,096 bytes |
+| D26 | References into mappings (`{{ user.name }}`, which Saltbox's home and rclone paths use) | Resolved as Jinja resolves a dict's keys; what Jinja would read as an attribute, a method or an index is unknown |
+
 D7 (whisparr) is superseded too: whisparr gets metadata like any role,
 and its old keys are renamed. D8 holds: everything here lands before
 1.0.0 final.
@@ -659,7 +713,7 @@ and its old keys are renamed. D8 holds: everything here lands before
   exists, so a role that was never installed, or was removed by hand,
   answers correctly. Folders left behind by a removed role still count.
 - **Unsupported overrides aren't detected:** values outside
-  `localhost.yml`, and `-e`.
+  `localhost.yml` and the config files, and `-e`.
 - **Roles without metadata sb can read** (none before Saltbox's
   migration, or a newer schema version) are unknown, so their entries are
   shown, until Saltbox migrates or an sb release supports the version.
