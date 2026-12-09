@@ -9,6 +9,7 @@ pub mod http;
 pub mod issue;
 pub mod migrate;
 pub mod parse;
+pub mod roles;
 pub mod rules;
 pub mod run;
 pub mod scalar;

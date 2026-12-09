@@ -21,12 +21,12 @@ before each commit, Conventional Commits with `Library-check:` and
       (security-auditor).
 - [x] 5: retire the legacy keys (`check` errors); ADR-037 (floor guard
       approval).
-- [ ] Checkpoint A: `full`; static conditions end to end; maintainer
+- [x] Checkpoint A: `full`; static conditions end to end; maintainer
       review.
 
 ## Phase B: the role tie-in
 
-- [ ] 6: the metadata reader (parallel with Phase A).
+- [x] 6: the metadata reader (parallel with Phase A).
 - [ ] 7: resolver, instances and inputs; the `all.yml` guard.
 - [ ] 8: resolver, locations and users' values.
 - [ ] 9: `role` and `{role:…}`; `check`'s role rule; `preview`; cost
