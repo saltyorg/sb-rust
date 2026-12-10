@@ -442,26 +442,45 @@ when the checkout exists (not `roles_retired/`), and reports each top-level key 
   (ops spec, `sb update` step 11), so a user meets the error on the
   update that brings the rename.
 - **is `<instance>_paths_folder` for a configured instance of a `multi`
-  role: a warning** that Ansible ignores it, naming
-  `<instance>_paths_location` as the key that works:
+  role, as written or with `-` read as `_`: a warning** that Ansible
+  ignores it, naming the `_paths_location` key in the same form as the
+  key that works:
 
   ```
   inventories/host_vars/localhost.yml:14:1: sonarr-4k_paths_folder: Ansible ignores this key; use sonarr-4k_paths_location to move the instance 'sonarr-4k' (role sonarr)
   ```
-- **is `<parent>_<id>_paths_folder` for a declared sidecar: a warning**
-  that the key now moves the sidecar's folder; it had no effect before
-  the metadata (D16). The warning ships through 1.0.x and is removed in a
-  later release, after which the key just works (D20):
+- **is `<parent>_<id>_paths_folder` where it now moves a sidecar's
+  data: a warning** that the data path changes, the data at the old path
+  isn't moved, and which location key keeps it (D16). Before the
+  metadata a sidecar's location read only its role-level folder key, so
+  a per-instance folder key moved nothing; now `{folder}` is
+  `role_var`'s `_<id>_paths_folder`, so it does. A location key pins the
+  path before and after: Saltbox's `role_var` gives the instance's
+  `<parent>_<id>_paths_location` first, then the role's
+  `<role>_role_<id>_paths_location`, on Saltbox's master and with the
+  metadata alike, and skips a key set to null
+  (docs/platform-notes/saltbox-role-paths.md). The change is kept (the
+  maintainer, 2026-12-09). The warning ships
+  through 1.0.x and is removed in a later release, after which the key
+  just works (D20):
 
   ```
-  inventories/host_vars/localhost.yml:15:1: authelia_redis_paths_folder: now moves the folder of the sidecar 'redis'; before sb 1.0 it had no effect (role authelia)
+  inventories/host_vars/localhost.yml:15:1: immich_postgres_paths_folder: now moves the data path of the sidecar 'postgres'; data at the old path isn't moved: set immich_postgres_paths_location to the old path to keep it (role immich)
   ```
 
   `<parent>` is each configured instance of the role that declares the
-  sidecar, and only a sidecar with a folder counts.
+  sidecar, as written or with `-` read as `_` (`role_var`'s two forms);
+  the advice names the location key in the form the file used. Only a
+  sidecar whose location template uses `{folder}` counts (a standard
+  sidecar's is its parent's location, which the key doesn't change), and
+  an instance whose file sets any of those location keys gets none. A
+  key set to null (YAML 1.1's empty, `~` or `null`, or a `!!null` tag,
+  as Ansible loads it) is one `role_var` skips: a null location key pins
+  nothing, and a null folder key gets no warning.
 - One finding per key: an old name is an issue even when it also has
-  one of the other two forms, and a sidecar's key wins over an instance
-  whose name it also reads as. Roles whose instances sb can't tell add
+  one of the other two forms, and a sidecar's key that counts wins over
+  an instance whose name it also reads as (one that doesn't count, its
+  path pinned or not built from its folder, is left to that instance). Roles whose instances sb can't tell add
   no warnings, with a run-log record; their instances are resolved only
   when the file sets a `_paths_folder` key no old name covers.
 
@@ -713,7 +732,7 @@ metadata design:
 | D13 | The legacy keys in `check`; renamed variables | Both are errors |
 | D14 | Verification (supersedes D6 and slice 11) | A conformance corpus in Saltbox's and Sandbox's CI on every change; no daily drift job |
 | D15 | How sb gets the schema | sb implements schema 1 in code; published versions are frozen files in Saltbox, never copied |
-| D16 | Sidecar folders now set through `role_var` | Accepted; validate-config warns when a user has one set |
+| D16 | Sidecar folders now set through `role_var` | Accepted; validate-config warns when a user has one set that now moves the sidecar's data, naming the location key that keeps it |
 | D17 | Where the `conditions` contract for linters lives | In Saltbox's `schema/`, as frozen versioned files with their corpus, beside the role schema; read from the tree, never copied |
 | D18 | How the conformance corpus asks sb | `sb announcements resolve --json` (hidden) |
 | D19 | sb's own CI | Runs Saltbox's role conformance corpus and the `conditions` corpus from a Saltbox checkout on every sb change |

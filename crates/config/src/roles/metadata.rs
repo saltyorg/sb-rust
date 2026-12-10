@@ -201,7 +201,7 @@ impl Template {
     }
 
     /// Whether it uses `placeholder`.
-    fn uses(&self, placeholder: &Part) -> bool {
+    pub(crate) fn uses(&self, placeholder: &Part) -> bool {
         self.0.contains(placeholder)
     }
 }

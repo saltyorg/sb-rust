@@ -3,25 +3,37 @@
 //! the config spec, decision 13): each top-level key that a role's
 //! metadata names as an old name is an issue naming the new key; a
 //! configured instance's `<instance>_paths_folder` of a `multi` role,
-//! which Ansible ignores, and a declared sidecar's
-//! `<parent>_<id>_paths_folder`, which now takes effect, are warnings
-//! (the sidecar's through 1.0.x, D20). Matching is by exact name.
+//! which Ansible ignores, and a sidecar's `<parent>_<id>_paths_folder`
+//! where it now moves the sidecar's data, are warnings (the sidecar's
+//! through 1.0.x, D20). Matching is by exact name.
 //!
 //! The roles are those in Saltbox's `roles/` and, when the checkout is
 //! there, Sandbox's (not `roles_retired/`). A role without a metadata
 //! file adds nothing; one whose file sb can't read adds nothing, and
 //! [`Roles::metadata`] records why in the run log.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
 use saphyr_parser::{Event, Parser};
 use sb_cli_core::config::yaml::Prepared;
 
-use super::metadata::{Instances, Metadata, is_role_name};
+use super::metadata::{Instances, Metadata, Part, is_role_name};
 use super::{Resolver, Roles};
 use crate::issue::Issue;
+use crate::scalar::{Value, resolve, short_tag};
+
+/// A top-level key of the file: its name, its 1-based position as
+/// written, and whether its value is null (YAML 1.1's empty, `~` or
+/// `null`, as Ansible loads it; `role_var` skips such a key).
+#[derive(Debug, PartialEq, Eq)]
+struct Key {
+    name: String,
+    line: usize,
+    column: usize,
+    null: bool,
+}
 
 /// What a key of `localhost.yml` is to a role.
 #[derive(Debug)]
@@ -32,10 +44,21 @@ enum Finding {
         role: String,
         instance: Option<String>,
     },
-    /// A configured instance's `<instance>_paths_folder`.
-    Ignored { instance: String, role: String },
-    /// A sidecar's `<parent>_<id>_paths_folder`.
-    Sidecar { id: String, role: String },
+    /// A configured instance's `<instance>_paths_folder`, as written or
+    /// with `-` read as `_`; `location` is the key that moves it, in the
+    /// same form.
+    Ignored {
+        instance: String,
+        role: String,
+        location: String,
+    },
+    /// A sidecar's `<parent>_<id>_paths_folder` that now moves its data;
+    /// `keep` is the location key that keeps it where it was.
+    Sidecar {
+        id: String,
+        role: String,
+        keep: String,
+    },
 }
 
 /// The issues and warnings, in the file's key order.
@@ -84,9 +107,15 @@ pub(crate) fn check(root: &Path, file: &str, prepared: &Prepared) -> Found {
     let mut findings = renamed(&read);
     if keys
         .iter()
-        .any(|(key, ..)| key.ends_with("_paths_folder") && !findings.contains_key(key))
+        .any(|key| key.name.ends_with("_paths_folder") && !findings.contains_key(&key.name))
     {
-        folders(&read, &Resolver::new(root), &mut findings);
+        // A key set to null doesn't pin a path: `role_var` skips it.
+        let set: HashSet<&str> = keys
+            .iter()
+            .filter(|key| !key.null)
+            .map(|key| key.name.as_str())
+            .collect();
+        folders(&read, &Resolver::new(root), &set, &mut findings);
     }
     reported(&findings, file, &keys)
 }
@@ -114,16 +143,31 @@ fn renamed(read: &[Read<'_>]) -> HashMap<String, Finding> {
 /// `findings` where no old name has them: sidecars' first, as a sidecar
 /// key is the more specific (`<parent>_<id>_paths_folder` can also read
 /// as an instance named `<parent>_<id>`), then `multi` roles' ignored
-/// `<instance>_paths_folder`. A role whose instances sb can't tell adds
-/// none, with a run-log record (the resolver's reasons quote no value).
-fn folders(read: &[Read<'_>], resolver: &Resolver, findings: &mut HashMap<String, Finding>) {
+/// `<instance>_paths_folder`. A sidecar's key counts only where it now
+/// moves the sidecar's data: its location is built from `{folder}`, and
+/// `set` (the file's top-level keys) has no location key that wins over
+/// it (`role_var`'s order: the instance's, as written or with `-` read
+/// as `_`, then the role's). The key matches in both of those forms.
+/// A role whose instances sb can't tell adds none, with a run-log record
+/// (the resolver's reasons quote no value).
+fn folders(
+    read: &[Read<'_>],
+    resolver: &Resolver,
+    set: &HashSet<&str>,
+    findings: &mut HashMap<String, Finding>,
+) {
     let mut configured = Vec::new();
     for (roles, role, metadata) in read {
         let multi = matches!(metadata.instances, Instances::Multi(_));
         let sidecars: Vec<&str> = metadata
             .sidecars
             .iter()
-            .filter(|sidecar| sidecar.folder.is_some())
+            .filter(|sidecar| {
+                sidecar
+                    .location
+                    .as_ref()
+                    .is_some_and(|location| location.uses(&Part::Folder))
+            })
             .map(|sidecar| sidecar.id.as_str())
             .collect();
         if !multi && sidecars.is_empty() {
@@ -140,45 +184,64 @@ fn folders(read: &[Read<'_>], resolver: &Resolver, findings: &mut HashMap<String
     }
     for (role, _, sidecars, instances) in &configured {
         for instance in instances {
+            let forms = forms(instance);
             for id in sidecars {
-                findings
-                    .entry(format!("{instance}_{id}_paths_folder"))
-                    .or_insert_with(|| Finding::Sidecar {
-                        id: (*id).to_string(),
-                        role: (*role).clone(),
-                    });
+                let pinned = forms
+                    .iter()
+                    .map(|form| format!("{form}_{id}_paths_location"))
+                    .chain([format!("{role}_role_{id}_paths_location")])
+                    .any(|key| set.contains(key.as_str()));
+                if pinned {
+                    continue;
+                }
+                for form in &forms {
+                    findings
+                        .entry(format!("{form}_{id}_paths_folder"))
+                        .or_insert_with(|| Finding::Sidecar {
+                            id: (*id).to_string(),
+                            role: (*role).clone(),
+                            keep: format!("{form}_{id}_paths_location"),
+                        });
+                }
             }
         }
     }
     for (role, multi, _, instances) in &configured {
         for instance in instances.iter().filter(|_| *multi) {
-            findings
-                .entry(format!("{instance}_paths_folder"))
-                .or_insert_with(|| Finding::Ignored {
-                    instance: instance.clone(),
-                    role: (*role).clone(),
-                });
+            for form in forms(instance) {
+                findings
+                    .entry(format!("{form}_paths_folder"))
+                    .or_insert_with(|| Finding::Ignored {
+                        instance: instance.clone(),
+                        role: (*role).clone(),
+                        location: format!("{form}_paths_location"),
+                    });
+            }
         }
     }
 }
 
+/// `instance` as written, then with `-` read as `_` when it has one:
+/// the two forms `role_var` looks an instance's keys up by, in its order.
+fn forms(instance: &str) -> Vec<String> {
+    let mut forms = vec![instance.to_string(), instance.replace('-', "_")];
+    forms.dedup();
+    forms
+}
+
 /// `keys` (the file's top-level keys) that `findings` has, as issues and
 /// warnings, in the file's order.
-fn reported(
-    findings: &HashMap<String, Finding>,
-    file: &str,
-    keys: &[(String, usize, usize)],
-) -> Found {
+fn reported(findings: &HashMap<String, Finding>, file: &str, keys: &[Key]) -> Found {
     let mut found = Found::default();
-    for (key, line, column) in keys {
-        let Some(finding) = findings.get(key) else {
+    for key in keys {
+        let Some(finding) = findings.get(&key.name) else {
             continue;
         };
         let issue = |message: String| Issue {
             file: file.to_string(),
-            line: *line,
-            column: *column,
-            path: key.clone(),
+            line: key.line,
+            column: key.column,
+            path: key.name.clone(),
             message,
         };
         match finding {
@@ -196,15 +259,21 @@ fn reported(
             } => found.issues.push(issue(format!(
                 "now sets only the instance '{instance}'; use {new} to set every instance (role {role})"
             ))),
-            Finding::Ignored { instance, role } => found.warnings.push(
+            Finding::Ignored {
+                instance,
+                role,
+                location,
+            } => found.warnings.push(
                 issue(format!(
-                    "Ansible ignores this key; use {instance}_paths_location to move the instance '{instance}' (role {role})"
+                    "Ansible ignores this key; use {location} to move the instance '{instance}' (role {role})"
                 ))
                 .to_string(),
             ),
-            Finding::Sidecar { id, role } => found.warnings.push(
+            // A null folder key moves nothing: `role_var` skips it.
+            Finding::Sidecar { .. } if key.null => {}
+            Finding::Sidecar { id, role, keep } => found.warnings.push(
                 issue(format!(
-                    "now moves the folder of the sidecar '{id}'; before sb 1.0 it had no effect (role {role})"
+                    "now moves the data path of the sidecar '{id}'; data at the old path isn't moved: set {keep} to the old path to keep it (role {role})"
                 ))
                 .to_string(),
             ),
@@ -244,7 +313,7 @@ fn role_names(repository: &Path) -> Vec<String> {
 /// role has metadata. A key behind an alias or a merge key (`<<`) isn't
 /// read; Saltbox's inventory uses neither (cli-core's `appdata_path`).
 /// The pre-pass refuses a second document, so the stream holds one.
-fn top_level_keys(prepared: &Prepared) -> Vec<(String, usize, usize)> {
+fn top_level_keys(prepared: &Prepared) -> Vec<Key> {
     let mut keys = Vec::new();
     let mut depth = 0usize;
     let mut mapping = false;
@@ -267,10 +336,19 @@ fn top_level_keys(prepared: &Prepared) -> Vec<(String, usize, usize)> {
             Event::MappingEnd | Event::SequenceEnd => depth = depth.saturating_sub(1),
             // Each node directly in the root mapping is a key, then a
             // value, in turn: a collection there toggles at its start.
-            Event::Scalar(text, ..) if depth == 1 => {
+            Event::Scalar(text, style, _, tag) if depth == 1 => {
                 if mapping && expect_key {
                     let start = prepared.original(&span.start);
-                    keys.push((text.to_string(), start.line(), start.col() + 1));
+                    keys.push(Key {
+                        name: text.to_string(),
+                        line: start.line(),
+                        column: start.col() + 1,
+                        null: false,
+                    });
+                } else if let Some(key) = keys.last_mut().filter(|_| mapping) {
+                    // PyYAML's `!!null` constructor ignores the text.
+                    key.null = tag.as_deref().map(short_tag).as_deref() == Some("!!null")
+                        || resolve(&text, style, tag.as_deref()) == Ok(Value::Null);
                 }
                 expect_key = !expect_key;
             }

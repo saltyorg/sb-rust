@@ -40,8 +40,10 @@ you could trip over.
 - **validate-config reports outdated variables in localhost.yml** that
   Saltbox's and Sandbox's role metadata names: a renamed variable is an error naming
   its new name, so the update that brings a rename stops until it is
-  fixed; a per-instance `_paths_folder`, which Ansible ignores, and a
-  sidecar's `_paths_folder`, which now takes effect, are warnings.
+  fixed. Two kinds of `_paths_folder` key are warnings: an instance's,
+  which Ansible ignores, and a sidecar's that now moves the sidecar's
+  data, whose warning names the location key that keeps the data where
+  it is.
 - **validate-config checks providers.yml** (the DNS providers' credentials)
   after hetzner_vlan.yml, against `schema/providers.schema.yml` where
   the Saltbox checkout has it, and for duplicate keys otherwise. A

@@ -79,3 +79,30 @@ on invented inventories:
 
 Not checked: a run that includes Saltbox's real `saltbox_config` plugin,
 and sidecars declared with `shared_with` or `data: false`.
+
+## A sidecar's location, before and with the metadata
+
+Verified 2026-12-09: `lookup('role_var', '_postgres_paths_location',
+role='immich')` with invented `localhost.yml` values, on Saltbox commit
+26656a7d with Sandbox commit 484575fe, and on Saltbox's
+feat/role-metadata branch.
+
+| `localhost.yml` | Before the metadata | With the metadata |
+|---|---|---|
+| `immich_postgres_paths_folder: x` | `/opt/immich/postgres` | `/opt/x/postgres` |
+| the same, and `immich_postgres_paths_location: /srv/kept` | `/srv/kept` | `/srv/kept` |
+| the same, and `immich_role_postgres_paths_location: /srv/rolekept` | `/srv/rolekept` | `/srv/rolekept` |
+
+- Before the metadata, a sidecar's default location reads only the
+  role-level folder key, so a per-instance folder key moved nothing.
+  With it, `{folder}` in a sidecar's location is `role_var`'s
+  `_<id>_paths_folder`, so the per-instance key moves the sidecar's data.
+- A location key, the instance's or the role's, gives the same path on
+  both; `role_var` looks them up in its usual order and skips a null
+  one.
+- On the commit before the metadata, the includes of the postgres (15
+  roles), mariadb (2), redis (2) and timescaledb (2) sidecars pass the
+  location through `role_var`. A few inline sidecars hard-coded it and
+  had no paths keys (immich's and paperless_ngx's redis,
+  tubearchivist's redis and elasticsearch, koel's mariadb,
+  unifi_network_application's and your_spotify's mongodb).
