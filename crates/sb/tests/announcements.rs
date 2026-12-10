@@ -1220,6 +1220,71 @@ fn check_a_good_file_and_both_checkouts() {
     );
 }
 
+/// The spec's binhex example, as written (the announcement-conditions
+/// spec, Examples; success criterion 4): shown on a server running
+/// qbittorrentvpn as an instance named `qbit-private`, whatever the role's
+/// default name, and hidden while no instance's folder is there. Both
+/// roles are retired; `{appdata}` is the test's own directory, the
+/// harness's stand-in for an invented `/srv/appdata`.
+#[test]
+fn the_binhex_example_follows_an_instance_of_any_name() {
+    if !root_gate::requested() {
+        return;
+    }
+    let files = Files::new();
+    for (role, kind) in [
+        ("delugevpn", "single: \"delugevpn\""),
+        ("qbittorrentvpn", "multi: [\"qbittorrentvpn\"]"),
+    ] {
+        let path = files.path(&format!("roles_retired/{role}.yml"));
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(
+            path,
+            format!("schema: 1\ninstances:\n  {kind}\npaths: {{}}\nretired: \"2027-01-10\"\n"),
+        )
+        .expect("metadata");
+    }
+    files.saltbox_file(
+        "announcements:\n  - date: \"2027-01-10\"\n    title: \"Removed roles: binhex torrent clients\"\n    \
+         conditions:\n      - any:\n          - role: delugevpn\n          - role: qbittorrentvpn\n    \
+         message: binhex-removed\n",
+    );
+    let shown = || {
+        let out = files.run(&[]);
+        assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+        stdout(&out).contains("binhex-removed")
+    };
+    assert!(!shown(), "neither role runs");
+    let inventory = files.path("inventories/host_vars/localhost.yml");
+    let text = std::fs::read_to_string(&inventory).expect("inventory");
+    std::fs::write(
+        &inventory,
+        text + "qbittorrentvpn_instances:\n  - qbit-private\n",
+    )
+    .expect("inventory");
+    std::fs::create_dir_all(files.path("appdata/qbittorrentvpn")).expect("default folder");
+    assert!(
+        !shown(),
+        "the configured instances replace the default name; qbit-private's folder isn't there"
+    );
+    std::fs::create_dir_all(files.path("appdata/qbit-private")).expect("instance folder");
+    assert!(shown(), "the instance qbit-private runs");
+    // Shown because the condition holds, not because it's unknown: both
+    // roles' answers are known.
+    let out = files.run(&["resolve", "qbittorrentvpn", "delugevpn", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{{\"schema\":1,\"appdata\":\"{0}\",\"roles\":[{{\"role\":\"qbittorrentvpn\",\
+             \"instances\":[{{\"name\":\"qbit-private\",\"location\":\"{0}/qbit-private\"}}]}},\
+             {{\"role\":\"delugevpn\",\"instances\":[{{\"name\":\"delugevpn\",\
+             \"location\":\"{0}/delugevpn\"}}]}}]}}\n",
+            files.path("appdata").display()
+        )
+    );
+}
+
 /// `sb announcements` and `preview` show and hide the same entries by
 /// their conditions (the announcement-conditions spec, "Deciding an
 /// entry" and "Where it applies").

@@ -33,7 +33,8 @@ before each commit, Conventional Commits with `Library-check:` and
       (security-auditor).
 - [x] 10: validate-config's renamed and ignored variables.
 - [x] 11: the hidden `resolve` command.
-- [ ] Checkpoint B: `full`; success criteria 1 to 8; maintainer review.
+- [x] Checkpoint B: `full`; success criteria 1 to 8; maintainer review
+      (2026-12-10).
 
 ## Phase C: the contract and conformance
 
