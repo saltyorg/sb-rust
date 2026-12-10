@@ -116,6 +116,16 @@ you could trip over.
   says why each entry applies, and the hidden `sb announcements resolve`
   prints the roles' instances and locations sb finds, for Saltbox's and
   Sandbox's conformance tests.
+- **`sb announcements check` ends each problem with its code,** such as
+  `[ANN-C040]`, the stable code the announcements contract
+  (`schema/announcements.v1.md`, drafted for Saltbox) gives the rule, so
+  CI and other checkers can match problems by code. It also reports an
+  entry key it doesn't know, such as the typo `condition:` (sb itself
+  still ignores such a key), a merge key (`<<`), which announcements
+  files don't support, and a `schema:` it doesn't support even in a file
+  with no entries yet. A condition's plain value is typed as Ansible's
+  YAML 1.1 loader types it: `role: yes` or `role: off` is a bool, not a
+  role name, so quote such a value.
 
 ### Changed
 
@@ -139,10 +149,14 @@ you could trip over.
 - **Prompts read the terminal, not stdin.** With no terminal and no
   answering flag, sb stops and names the flag.
 - **validate-config is stricter.** It checks every schema rule
-  (`pattern`, `additionalProperties`), refuses YAML that libyaml refuses,
-  and reports each issue with its position. A failed run ends with the
-  `sb edit` command for each file with issues (`Fix with: sb edit
-  accounts`).
+  (`pattern`, `additionalProperties`), refuses YAML that libyaml or
+  Ansible's loader refuses (a plain `=` or `<<` value, a tagged value
+  that doesn't fit its tag, such as `!!int abc`, an impossible plain
+  date such as `2027-02-30`, `!vault` on a value that isn't a string, a
+  merge key whose value isn't a mapping; a few rare forms differ, listed
+  in the YAML platform note), and reports each issue with its position.
+  A failed run ends with the `sb edit` command for each file with issues
+  (`Fix with: sb edit accounts`).
 - **Parse errors exit 2** (sb-go exited 1).
 - **A failed playbook exits with Ansible's own code** (sb-go exited 1), and
   Ctrl-C during one exits 99, Ansible's (sb-go exited 130): `sb install`

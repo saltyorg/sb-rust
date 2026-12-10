@@ -17,6 +17,12 @@ serde.workspace = true
 serde_json.workspace = true
 saphyr.workspace = true
 saphyr-parser.workspace = true
+# `PyYAML`'s timestamp pattern, as its constructor matches a `!!timestamp`
+# value (config/yaml/construct.rs); already in sb through sb-config.
+regex.workspace = true
+# A `!!timestamp`'s date and time checked as Python's `date` and `time`
+# check them (config/yaml/construct.rs); already in sb.
+jiff.workspace = true
 toml.workspace = true
 thiserror.workspace = true
 signal-hook.workspace = true

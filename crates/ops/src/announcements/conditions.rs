@@ -9,9 +9,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use saphyr::{MarkedYamlOwned, YamlDataOwned};
+use saphyr::{MarkedYamlOwned, ScalarStyle, YamlDataOwned};
 use sb_config::scalar::{Value, resolve};
 
+use super::codes;
 use super::{get, kind, null, untagged};
 use crate::Checkout;
 
@@ -173,9 +174,13 @@ const MAX_NAME: usize = 255;
 const MAX_PATH: usize = 4096;
 
 /// `component` parsed alone, with Unicode off, so a name is matched as
-/// its bytes (else the reason, on one line), `.` matching any byte but `\n`
-/// (<https://docs.rs/regex/1.13.1/regex/bytes/index.html>).
-fn parse(component: &str) -> Result<regex_syntax::hir::Hir, String> {
+/// its bytes (else the problem's code and the reason, on one line), `.`
+/// matching any byte but `\n`
+/// (<https://docs.rs/regex/1.13.1/regex/bytes/index.html>). Past
+/// [`NEST_LIMIT`] is its own problem: regex-syntax's
+/// `ErrorKind::NestLimitExceeded`
+/// (<https://docs.rs/regex-syntax/0.8.11/regex_syntax/ast/enum.ErrorKind.html#variant.NestLimitExceeded>).
+fn parse(component: &str) -> Result<regex_syntax::hir::Hir, (&'static str, String)> {
     regex_syntax::ParserBuilder::new()
         .unicode(false)
         .utf8(false)
@@ -183,9 +188,19 @@ fn parse(component: &str) -> Result<regex_syntax::hir::Hir, String> {
         .build()
         .parse(component)
         .map_err(|err| match err {
-            regex_syntax::Error::Parse(err) => err.kind().to_string(),
-            regex_syntax::Error::Translate(err) => err.kind().to_string(),
-            other => other.to_string(),
+            regex_syntax::Error::Parse(err) => {
+                let code = if matches!(
+                    err.kind(),
+                    regex_syntax::ast::ErrorKind::NestLimitExceeded(_)
+                ) {
+                    codes::REGEX_TOO_DEEP
+                } else {
+                    codes::REGEX_INVALID
+                };
+                (code, err.kind().to_string())
+            }
+            regex_syntax::Error::Translate(err) => (codes::REGEX_INVALID, err.kind().to_string()),
+            other => (codes::REGEX_INVALID, other.to_string()),
         })
 }
 
@@ -220,9 +235,10 @@ pub(super) fn compile(spec: PathSpec, path: &str) -> Result<Pattern, Problem> {
         .components
         .iter()
         .map(|component| {
-            let fault = |reason: String| {
+            let fault = |(code, reason): (&'static str, String)| {
                 problem(
                     path,
+                    code,
                     format!("`{spec}` component `{component}` doesn't compile: {reason}"),
                 )
             };
@@ -234,10 +250,11 @@ pub(super) fn compile(spec: PathSpec, path: &str) -> Result<Pattern, Problem> {
             }
             build(hir).map(|_| true).map_err(|err| {
                 fault(match err {
-                    regex::Error::CompiledTooBig(limit) => {
-                        format!("it compiles to more than the {limit}-byte limit")
-                    }
-                    other => other.to_string(),
+                    regex::Error::CompiledTooBig(limit) => (
+                        codes::REGEX_TOO_BIG,
+                        format!("it compiles to more than the {limit}-byte limit"),
+                    ),
+                    other => (codes::REGEX_INVALID, other.to_string()),
                 })
             })
         })
@@ -290,34 +307,52 @@ pub enum Base {
     Role(RoleName),
 }
 
-/// Why a `conditions` is invalid: where (`conditions[0].any[1]`) and what.
+/// Why a `conditions` is invalid: where (`conditions[0].any[1]`), the
+/// rule's code (`check` prints it; [`codes`]) and what.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
     pub path: String,
+    pub code: &'static str,
     pub message: String,
+}
+
+/// Why a file's `schema:` isn't a version sb supports: the file's own
+/// problem, whatever its entries (the maintainer, 2026-12-10), with its
+/// code ([`codes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsupported {
+    pub code: &'static str,
+    pub reason: String,
 }
 
 /// The file's top-level `schema:` (D21): `None` when sb supports it,
 /// which a missing or null key is (version 1), else why the file's
 /// conditions are unknown.
-pub(super) fn unsupported_schema(root: &MarkedYamlOwned) -> Option<String> {
+pub(super) fn unsupported_schema(root: &MarkedYamlOwned) -> Option<Unsupported> {
     let node = get(root, "schema").filter(|n| !null(n))?;
-    let reason = match &untagged(node).data {
+    let (code, reason) = match &untagged(node).data {
         YamlDataOwned::Representation(text, style, tag) => {
             match resolve(text, *style, tag.as_ref()) {
                 Ok(Value::Int(version)) if SUPPORTED_SCHEMAS.contains(&version) => return None,
-                Ok(Value::Int(_)) => {
-                    format!("the file's `schema: {text}` isn't a version sb supports")
-                }
-                _ => format!("the file's `schema:` '{text}' isn't a version number"),
+                Ok(Value::Int(_)) => (
+                    codes::SCHEMA_UNSUPPORTED,
+                    format!("the file's `schema: {text}` isn't a version sb supports"),
+                ),
+                _ => (
+                    codes::SCHEMA_NOT_A_NUMBER,
+                    format!("the file's `schema:` '{text}' isn't a version number"),
+                ),
             }
         }
-        _ => format!(
-            "the file's `schema:` is {}, not a version number",
-            kind(node)
+        _ => (
+            codes::SCHEMA_NOT_A_NUMBER,
+            format!(
+                "the file's `schema:` is {}, not a version number",
+                kind(node)
+            ),
         ),
     };
-    Some(reason)
+    Some(Unsupported { code, reason })
 }
 
 /// An entry's `conditions` node, decoded.
@@ -332,10 +367,11 @@ pub(super) fn decode(node: Option<&MarkedYamlOwned>) -> Conditions {
     };
     let count: usize = list.iter().map(Condition::count).sum();
     if count > MAX_CONDITIONS {
-        return Conditions::Invalid(Problem {
-            path: path.to_string(),
-            message: format!("has {count} conditions; at most {MAX_CONDITIONS}"),
-        });
+        return Conditions::Invalid(problem(
+            path,
+            codes::TOO_MANY,
+            format!("has {count} conditions; at most {MAX_CONDITIONS}"),
+        ));
     }
     Conditions::Valid(list)
 }
@@ -638,9 +674,10 @@ impl Condition {
     }
 }
 
-fn problem(path: &str, message: impl Into<String>) -> Problem {
+fn problem(path: &str, code: &'static str, message: impl Into<String>) -> Problem {
     Problem {
         path: path.to_string(),
+        code,
         message: message.into(),
     }
 }
@@ -648,7 +685,11 @@ fn problem(path: &str, message: impl Into<String>) -> Problem {
 /// A list of conditions at `path`, whose members are at `depth + 1`.
 fn list(node: &MarkedYamlOwned, path: &str, depth: usize) -> Result<Vec<Condition>, Problem> {
     let YamlDataOwned::Sequence(items) = &untagged(node).data else {
-        return Err(problem(path, format!("must be a list, not {}", kind(node))));
+        return Err(problem(
+            path,
+            codes::NOT_A_LIST,
+            format!("must be a list, not {}", kind(node)),
+        ));
     };
     items
         .iter()
@@ -660,11 +701,16 @@ fn list(node: &MarkedYamlOwned, path: &str, depth: usize) -> Result<Vec<Conditio
 /// One condition at `path` and `depth`: a mapping with exactly one kind.
 fn condition(node: &MarkedYamlOwned, path: &str, depth: usize) -> Result<Condition, Problem> {
     if depth > MAX_DEPTH {
-        return Err(problem(path, format!("nested deeper than {MAX_DEPTH}")));
+        return Err(problem(
+            path,
+            codes::TOO_DEEP,
+            format!("nested deeper than {MAX_DEPTH}"),
+        ));
     }
     let YamlDataOwned::Mapping(map) = &untagged(node).data else {
         return Err(problem(
             path,
+            codes::NOT_A_MAPPING,
             format!("must be a mapping with one kind, not {}", kind(node)),
         ));
     };
@@ -679,7 +725,7 @@ fn condition(node: &MarkedYamlOwned, path: &str, depth: usize) -> Result<Conditi
                 keys.join(", ")
             )
         };
-        return Err(problem(path, message));
+        return Err(problem(path, codes::KIND_COUNT, message));
     };
     let value = map.values().next();
     let here = format!("{path}.{key}");
@@ -701,7 +747,7 @@ fn condition(node: &MarkedYamlOwned, path: &str, depth: usize) -> Result<Conditi
                 None => Vec::new(),
             };
             if members.is_empty() {
-                return Err(problem(&here, "is empty"));
+                return Err(problem(&here, codes::EMPTY, "is empty"));
             }
             Ok(if key == "any" {
                 Condition::Any(members)
@@ -712,7 +758,7 @@ fn condition(node: &MarkedYamlOwned, path: &str, depth: usize) -> Result<Conditi
         "not" => {
             let inner = value
                 .filter(|n| !null(n))
-                .ok_or_else(|| problem(&here, "is empty"))?;
+                .ok_or_else(|| problem(&here, codes::EMPTY, "is empty"))?;
             Ok(Condition::Not(Box::new(condition(
                 inner,
                 &here,
@@ -721,6 +767,7 @@ fn condition(node: &MarkedYamlOwned, path: &str, depth: usize) -> Result<Conditi
         }
         other => Err(problem(
             path,
+            codes::UNKNOWN_KIND,
             format!("unknown kind `{other}`; the kinds are {KINDS}"),
         )),
     }
@@ -734,23 +781,43 @@ fn key_text(node: &MarkedYamlOwned) -> String {
     }
 }
 
-/// A string value: a scalar that resolves to a string (quoted, or plain
-/// text that isn't a number, a bool, null or a timestamp).
+/// A string value: a quoted or tagged scalar that resolves to a string,
+/// or a plain one Ansible's YAML 1.1 loader reads as a string (sb-config's
+/// port of `PyYAML`'s implicit resolvers): not a bool (`yes`, `off`), a
+/// number (`0755`, `1_000`, `1:30`, `1.5`), null or a timestamp (the
+/// maintainer, 2026-12-10). Why not yaml.v3's typing alone, as sb-go
+/// reads the file: Saltbox's own checkers read it with Ansible's loader.
 fn string(node: Option<&MarkedYamlOwned>, path: &str) -> Result<String, Problem> {
     let Some(node) = node.filter(|n| !null(n)) else {
-        return Err(problem(path, "is empty"));
+        return Err(problem(path, codes::EMPTY, "is empty"));
     };
     let YamlDataOwned::Representation(text, style, tag) = &untagged(node).data else {
         return Err(problem(
             path,
+            codes::NOT_A_STRING,
             format!("must be a string, not {}", kind(node)),
         ));
     };
+    let not_a_string = || {
+        problem(
+            path,
+            codes::NOT_A_STRING,
+            format!("`{text}` must be a string"),
+        )
+    };
+    if *style == ScalarStyle::Plain && tag.is_none() {
+        // Not null (above), so not empty.
+        return if sb_config::scalar::is_yaml11_string(text) {
+            Ok(text.clone())
+        } else {
+            Err(not_a_string())
+        };
+    }
     match resolve(text, *style, tag.as_ref()) {
-        Ok(Value::Str(value)) if value.is_empty() => Err(problem(path, "is empty")),
+        Ok(Value::Str(value)) if value.is_empty() => Err(problem(path, codes::EMPTY, "is empty")),
         Ok(Value::Str(value)) => Ok(value),
-        Ok(_) => Err(problem(path, format!("`{text}` must be a string"))),
-        Err(message) => Err(problem(path, message)),
+        Ok(_) => Err(not_a_string()),
+        Err(message) => Err(problem(path, codes::NOT_A_STRING, message)),
     }
 }
 
@@ -761,6 +828,7 @@ fn role_name(name: String, path: &str) -> Result<RoleName, Problem> {
     } else {
         Err(problem(
             path,
+            codes::ROLE_NAME,
             format!(
                 "`{name}` isn't a role name (a lower-case letter, then lower-case letters, digits and _)"
             ),
@@ -798,6 +866,7 @@ fn path_spec(node: Option<&MarkedYamlOwned>, path: &str) -> Result<PathSpec, Pro
     if text.len() > MAX_PATH {
         return Err(problem(
             path,
+            codes::VALUE_TOO_LONG,
             format!("the value is longer than {MAX_PATH} bytes"),
         ));
     }
@@ -810,6 +879,7 @@ fn path_spec(node: Option<&MarkedYamlOwned>, path: &str) -> Result<PathSpec, Pro
         let Some(inner) = placeholder(first) else {
             return Err(problem(
                 path,
+                codes::NOT_ABSOLUTE,
                 format!("`{text}` isn't an absolute path or a placeholder"),
             ));
         };
@@ -819,6 +889,7 @@ fn path_spec(node: Option<&MarkedYamlOwned>, path: &str) -> Result<PathSpec, Pro
             _ => {
                 return Err(problem(
                     path,
+                    codes::UNKNOWN_PLACEHOLDER,
                     format!(
                         "`{first}` isn't a placeholder; they are {{appdata}} and {{role:<name>}}"
                     ),
@@ -830,18 +901,23 @@ fn path_spec(node: Option<&MarkedYamlOwned>, path: &str) -> Result<PathSpec, Pro
     let mut components = Vec::new();
     for component in rest.map(|rest| rest.split('/')).into_iter().flatten() {
         let fault = match component {
-            "" => Some("has an empty component".to_string()),
-            "." | ".." => Some(format!("has a `{component}` component")),
-            _ if component.len() > MAX_NAME => {
-                Some(format!("has a component longer than {MAX_NAME} bytes"))
-            }
-            _ if holds_placeholder(component) => {
-                Some("has a placeholder that isn't its whole first component".to_string())
-            }
+            "" => Some((codes::EMPTY_COMPONENT, "has an empty component".to_string())),
+            "." | ".." => Some((
+                codes::DOT_COMPONENT,
+                format!("has a `{component}` component"),
+            )),
+            _ if component.len() > MAX_NAME => Some((
+                codes::COMPONENT_TOO_LONG,
+                format!("has a component longer than {MAX_NAME} bytes"),
+            )),
+            _ if holds_placeholder(component) => Some((
+                codes::MISPLACED_PLACEHOLDER,
+                "has a placeholder that isn't its whole first component".to_string(),
+            )),
             _ => None,
         };
-        if let Some(fault) = fault {
-            return Err(problem(path, format!("`{text}` {fault}")));
+        if let Some((code, fault)) = fault {
+            return Err(problem(path, code, format!("`{text}` {fault}")));
         }
         components.push(component.to_string());
     }

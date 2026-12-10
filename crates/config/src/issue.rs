@@ -6,7 +6,7 @@
 use std::fmt;
 
 /// An issue: where (1-based line and column), under which key (dotted,
-/// `[n]` for items; empty for the file itself) and what.
+/// `[n]` for items; empty for the file itself), what, and its kind.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Issue {
     /// The file, relative to the Saltbox root.
@@ -15,6 +15,37 @@ pub struct Issue {
     pub column: usize,
     pub path: String,
     pub message: String,
+    /// What kind of problem it is, for a reader that tells them apart
+    /// (`sb announcements check`'s codes); last, so issues sort by
+    /// position.
+    pub kind: Kind,
+}
+
+/// The kinds of issue: what the YAML entry (`parse`) refuses, as
+/// Ansible's loader refuses it, or a rule of the file's reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// Not YAML Ansible's loader reads: a syntax error, what libyaml
+    /// refuses, or a tag (written, or YAML 1.1's for a `=` or `<<` value)
+    /// its constructor doesn't know (cli-core's pre-pass).
+    Syntax,
+    /// A mapping's key repeated.
+    DuplicateKey,
+    /// The file's root isn't a mapping.
+    NotAMapping,
+    /// A node Ansible's constructor refuses, as cli-core's pre-pass finds
+    /// it: a value its tag, written or YAML 1.1's implicit one, can't
+    /// build (`!!int abc`, an impossible date, `!vault 5`), a tag on the
+    /// wrong kind of node (a sequence tagged `!!str`), a merge key's value
+    /// that isn't a mapping or a list of them, or an `!!omap` item that
+    /// isn't a mapping of one key. Announcements report it as `ANN-F004`.
+    TagMismatch,
+    /// A rule of the file's reader or schema, including yaml.v3's decode
+    /// of a value Ansible's loader takes (sb-config's `tree` and the
+    /// announcements decoder: "cannot decode !!str `1:30` as a !!int", a
+    /// field of the wrong type), which announcements also report as
+    /// `ANN-F004`.
+    Rule,
 }
 
 impl fmt::Display for Issue {
@@ -58,6 +89,7 @@ mod tests {
             column,
             path: path.into(),
             message: "must be a valid email address".into(),
+            kind: Kind::Rule,
         }
     }
 
@@ -83,6 +115,7 @@ mod tests {
             column: 1,
             path: "\u{1b}[31mred".into(),
             message: "bad \u{7}value `x` 'y' \"z\" \u{202e}rtl \u{200b}gap é".into(),
+            kind: Kind::Rule,
         };
         assert_eq!(
             issue.to_string(),

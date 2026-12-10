@@ -109,10 +109,43 @@ conditions, and **every one must hold**.
 | `not` | one condition | it fails |
 
 Each list item is a mapping with exactly one of these keys. A value is a
-string: a quoted scalar, or plain text YAML doesn't read as a number, a
-bool, null or a timestamp; an empty string is invalid. A role name is
-a lower-case ASCII letter, then lower-case letters, digits and `_`, as
-schema 1 names roles.
+string, and an empty string is invalid. A value is typed as YAML 1.1
+types it, as Ansible's loader does (D27):
+
+- a plain, untagged scalar is a string unless one of YAML 1.1's implicit
+  types matches it (PyYAML's resolvers, sb-config's port of them): a bool
+  (`yes`, `no`, `on`, `off`, `true`, `false` and their capitalised
+  forms), an integer (`0755`, `0x1f`, `1_000`, `1:30`), a float (`1.5`,
+  `.inf`), null or a timestamp (`2027-01-10`). `role: yes` is therefore
+  not a string, though yaml.v3 reads it as one; `1e3` and `0o17` are
+  strings to YAML 1.1, though yaml.v3 reads them as numbers;
+- a quoted or tagged scalar is typed as before: a quoted one is a
+  string, a tagged one is what its tag says. This differs from
+  ansible-core 2.22.0 for `!unsafe`, `!vault` and `!`, which it resolves
+  again as YAML 1.1 does: `role: !unsafe yes` is a string to sb and
+  `True` to Ansible (kept: the tag says the text is meant as text).
+
+A value that isn't a string makes its condition invalid, at run time as
+in `check` (D3). A role name is a lower-case ASCII letter, then
+lower-case letters, digits and `_`, as schema 1 names roles.
+
+What Ansible's loader refuses fails the whole file, as it fails
+Saltbox's own load of the file (D31, D33), wherever it is: a plain `<<`
+or `=` value, or one under `!`, `!unsafe` or `!vault` in any style
+(YAML 1.1's merge and value tags, which its constructor doesn't
+construct), is `ANN-F001`; a node its constructor refuses is `ANN-F004`:
+a tagged value that doesn't fit its tag (`role: !!int abc`), a plain
+value whose YAML 1.1 type can't be built (`role: 2027-02-30`, an
+impossible date; `role: 0b_`), `!vault` on a value that isn't a string,
+a merge key's value that isn't a mapping or a list of them, an `!!omap`
+item that isn't a mapping of one key. cli-core's YAML pre-pass refuses
+them all, for every config file sb reads, but for the few kept
+differences docs/platform-notes/yaml-acceptance.md lists (`!!int "٣"`,
+`!!str {=: 1}`, a misfit tag on an anchored merge value an alias
+reuses). At run time a file that
+doesn't load is warned about and none of its entries is shown, so such
+a condition no longer just hides its entry. A quoted, untagged `"<<"`
+or `"="` is a string.
 
 ### The file's version
 
@@ -120,7 +153,9 @@ A file names the version of the `conditions` contract it follows with a
 top-level `schema:` beside `announcements:` (D21). A file without it
 follows version 1, and sb supports version 1.
 
-- `check`: an unsupported number is an error.
+- `check`: an unsupported number is an error, and so is a `schema:`
+  that isn't a number. It is one problem for the file, whether or not
+  the file has entries (D28); the entries' own rules still apply.
 - At run time: in a file with an unsupported number, every entry's
   conditions are unknown, so each entry is shown, with one run-log record
   (D22).
@@ -245,9 +280,12 @@ Each condition answers **holds**, **fails** or **unknown**.
     (Linux's `PATH_MAX` and `NAME_MAX`: nothing longer can exist); a
     longer one is invalid;
   - each regex component compiles to at most 64 KiB (regex's
-    `size_limit`), and its groups nest at most 200 deep; a larger one is
-    invalid. sb checks this when it reads the file and compiles a
-    component again only when a walk reaches it;
+    `size_limit`), and its syntax nests at most 200 deep, as
+    regex-syntax's `nest_limit` counts it: each group, bracketed class
+    and repetition operator adds a level, so within a 255-byte component
+    a run of repetitions reaches it (`a` and 200 `*` is at the limit); a
+    larger or deeper one is invalid. sb checks this when it reads the
+    file and compiles a component again only when a walk reaches it;
   - nesting depth 4: a condition in `conditions` is at depth 1, and each
     `any`, `all` or `not` puts its members one deeper;
   - 32 conditions per entry, each `any`, `all` and `not` counted as well
@@ -520,7 +558,17 @@ sb's own CI (D18).
 ## `sb announcements check`, added rules
 
 Every rule names the entry and the condition's path within it (for
-example `conditions[0].any[1]`).
+example `conditions[0].any[1]`). Each problem line ends with its code,
+as Saltbox's contract `schema/announcements.v1.md` lists them, in
+brackets (D29):
+
+```text
+  entry 2 (2027-01-11, "Old layout"): conditions[0].folder_match: `{appdata}/sonarr-uhd` has no metacharacters; use `folder` [ANN-C040]
+```
+
+A note and the closing count aren't problems and carry no code. The
+codes are stable: a code keeps its meaning in every version of the
+contract.
 
 - **Version:** `schema:`, when present, is a supported number.
 - **Structure:** a list; each item a mapping with exactly one known kind;
@@ -531,7 +579,8 @@ example `conditions[0].any[1]`).
 - **Patterns:** each component compiles, within the size and nesting
   limits. The reason is on one line, as
   sb-config words regex errors. A pattern with no metacharacters gets
-  the hint "use `folder`" or "use `file`".
+  the hint "use `folder`" or "use `file`". The hint is a problem: it is
+  counted, and `check` exits 1.
 - **Roles:** each role a `role` or a `{role:…}` path names exists in
   the entry's repository's `roles/` or `roles_retired/` (Saltbox's for
   Saltbox, Sandbox's or Saltbox's for Sandbox), and has a metadata file sb
@@ -540,6 +589,38 @@ example `conditions[0].any[1]`).
   only when the file is a checkout's own.
 - **Legacy keys:** each `required_folder` or `required_file` is an error:
   "read only by sb-go; use `conditions`" (D13).
+- **Entry keys:** an entry's keys are `date`, `title`, `message`,
+  `migration` and `conditions`, and the legacy keys above. Any other key
+  is an error naming it, once, in the file's order (D30): "`condition`
+  isn't an entry key; the keys are date, title, message, migration and
+  conditions". At run time sb ignores it, as sb-go does. A merge key
+  (`<<`, plain or tagged `!`) is unsupported in announcements files
+  (D32): sb doesn't merge it, and the error says so ("merge keys (`<<`)
+  aren't supported in announcements files"); a quoted `"<<"` is an
+  ordinary key, with the message above. The keys of `migration` and the file's
+  top-level keys aren't checked.
+
+Each rule's code:
+
+| Rule | Code |
+|---|---|
+| The file doesn't load: YAML Ansible's loader refuses, or a tag it has no constructor for (a `<<` or `=` value included) | `ANN-F001` |
+| The file doesn't load: a duplicate key | `ANN-F002` |
+| The file doesn't load: its root isn't a mapping | `ANN-F003` |
+| The file doesn't load: a field of the wrong type, or a node Ansible's constructor refuses (a tagged or plain value its type can't build, `!vault` on a non-string, a bad merge value or `!!omap` item) | `ANN-F004` |
+| The file can't be read | `ANN-F005` |
+| Version: an unsupported number; not a number | `ANN-F010`; `ANN-F011` |
+| A missing field (ops spec); a date that isn't one; the same date and title as an earlier entry | `ANN-E001`; `ANN-E002`; `ANN-E003` |
+| Entry keys | `ANN-E004` |
+| Legacy keys | `ANN-E010` |
+| The message's HTML; its undefined reference link (ops spec) | `ANN-E020`; `ANN-E021` |
+| A required migration without a tag; a tag the repository lacks (ops spec) | `ANN-E030`; `ANN-E031` |
+| Structure: not a list; a condition not a mapping; no kind or several; an unknown kind; empty; too deep; too many | `ANN-C001` to `ANN-C007`, in that order |
+| A value that isn't a string | `ANN-C010` |
+| Paths: not absolute; an empty component; a `.` or `..` component; an unknown placeholder; a misplaced placeholder; a role name (a `role` value, or in `{role:…}`) that isn't one; too long; a component too long | `ANN-C020` to `ANN-C027`, in that order |
+| Patterns: doesn't compile; past the size limit; past the nesting limit | `ANN-C030`; `ANN-C031`; `ANN-C032` |
+| The "use `folder`" or "use `file`" hint | `ANN-C040` |
+| Roles | `ANN-C050` |
 
 ## Differences from sb-go
 
@@ -642,8 +723,8 @@ pub enum Verdict {
 - **validate-config:** each rename, each warning, and a metadata file sb
   can't read.
 - **Guards:** each one tripped on invented files.
-- **`check`:** one test per rule, asserting the exact text and the
-  condition path.
+- **`check`:** one test per rule, asserting the exact text, the
+  condition path and the code.
 - **End to end:**
   - `sb update` shows an entry gated by `role` for an invented instance
     name and appdata path, and offers its migration once;
@@ -748,6 +829,18 @@ Amendment 2, the maintainer's decisions of 2026-12-09 on the resolver:
 | D24 | Saltbox's config files | Read at Ansible's precedence, above `localhost.yml`, as their values feed paths; a value sb can't read is never quoted in a reason |
 | D25 | The evaluation limits | References nest at most 32 deep, an answer follows at most 1,000, a value is at most 4,096 bytes |
 | D26 | References into mappings (`{{ user.name }}`, which Saltbox's home and rclone paths use) | Resolved as Jinja resolves a dict's keys; what Jinja would read as an attribute, a method or an index is unknown |
+
+Amendment 3, the maintainer's decisions of 2026-12-10 on `check`:
+
+| # | Question | Decision |
+|---|---|---|
+| D27 | How a condition's value is typed | As YAML 1.1 (Ansible's loader): a plain scalar YAML 1.1 reads as anything but a string is not a string; quoted and tagged values as before, so `role: !unsafe yes` stays a string though ansible-core 2.22.0 resolves it to `True` |
+| D28 | An unsupported `schema:` in a file with no entries | Reported: the version is the file's problem, whatever its entries |
+| D29 | Problem codes | Each problem line `check` prints ends with its code from Saltbox's contract |
+| D30 | An entry key the contract doesn't define | A `check` problem (`ANN-E004`); ignored at run time |
+| D31 | A plain `<<` or `=` value, and a tagged value that doesn't fit its tag | As Ansible's loader: the file fails (`ANN-F001`, `ANN-F004`), in sb-config's loader for every config file |
+| D32 | A merge key in an announcements file | Unsupported, and `check` says so (`ANN-E004`); a quoted `"<<"` key is an ordinary unknown key |
+| D33 | What else Ansible's loader refuses: an impossible plain date or timestamp, `!vault` on a non-string, a merge of a non-mapping, a bad `!!omap` or `!!pairs` item, plain `0b_` and `0x_`, a `=` or `<<` under `!`, `!unsafe` or `!vault` in any style | Refused too, as Ansible's loader refuses them (`ANN-F001` for `=` and `<<`, `ANN-F004` for the rest), but for the kept differences the YAML platform note lists |
 
 D7 (whisparr) is superseded too: whisparr gets metadata like any role,
 and its old keys are renamed. D8 holds: everything here lands before

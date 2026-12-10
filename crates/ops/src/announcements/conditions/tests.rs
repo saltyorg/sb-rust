@@ -45,6 +45,14 @@ fn invalid(body: &str) -> String {
     }
 }
 
+/// The problem's code.
+fn code(body: &str) -> &'static str {
+    match conditions(body) {
+        Conditions::Invalid(problem) => problem.code,
+        other => panic!("{body}: {other:?}"),
+    }
+}
+
 /// A pattern of `components`, compiled as the decoder compiles them.
 fn pattern(base: Base, components: &[&str]) -> Pattern {
     compile(path(base, components), "test").unwrap_or_else(|p| panic!("{p:?}"))
@@ -171,6 +179,188 @@ fn a_value_must_be_a_string() {
         invalid("      - role: true\n"),
         "conditions[0].role: `true` must be a string"
     );
+}
+
+/// A plain, untagged value is typed as Ansible's YAML 1.1 loader types
+/// it (`PyYAML`'s implicit resolvers): one it reads as a bool, a number
+/// or a timestamp isn't a string. Quoted and tagged values are read as
+/// before (the maintainer, 2026-12-10). A plain `<<` or `=` fails the
+/// file (`what_ansibles_constructor_refuses_fails_the_file`).
+#[test]
+fn a_plain_value_yaml_1_1_reads_as_another_type_is_not_a_string() {
+    for word in [
+        "yes",
+        "No",
+        "on",
+        "OFF",
+        "0755",
+        "0x1f",
+        "1_000",
+        "1:30",
+        "1.5",
+        ".inf",
+        "2027-01-10",
+    ] {
+        let body = format!("      - role: {word}\n");
+        assert_eq!(
+            invalid(&body),
+            format!("conditions[0].role: `{word}` must be a string"),
+            "{word}"
+        );
+        assert_eq!(code(&body), "ANN-C010", "{word}");
+    }
+    // Strings to YAML 1.1, though yaml.v3 reads them as numbers.
+    for word in ["1e3", "0o17"] {
+        assert_eq!(
+            invalid(&format!("      - role: {word}\n")),
+            format!(
+                "conditions[0].role: `{word}` isn't a role name (a lower-case letter, then \
+                 lower-case letters, digits and _)"
+            )
+        );
+    }
+    assert_eq!(
+        valid("      - role: \"yes\"\n      - role: !!str off\n      - role: y\n"),
+        [
+            Condition::Role(role("yes")),
+            Condition::Role(role("off")),
+            Condition::Role(role("y")),
+        ],
+        "quoted, tagged, and a word YAML 1.1 reads as a string"
+    );
+}
+
+/// What Ansible's constructor refuses in a condition fails the file, as
+/// it fails Saltbox's load (the maintainer, 2026-12-10): a plain `<<` or
+/// `=` value (F001), a tagged value that doesn't fit its tag (F004). At
+/// run time the file warns and shows nothing, as any file that doesn't
+/// load.
+#[test]
+fn what_ansibles_constructor_refuses_fails_the_file() {
+    for (value, expected) in [
+        ("<<", "ANN-F001"),
+        ("=", "ANN-F001"),
+        ("!!int abc", "ANN-F004"),
+        ("!!bool maybe", "ANN-F004"),
+        ("[a]", "ANN-C010"),
+    ] {
+        let text = format!(
+            "announcements:\n  - date: \"2027-01-10\"\n    title: \"T\"\n    \
+             message: \"M\"\n    conditions:\n      - role: {value}\n"
+        );
+        let found = match crate::announcements::parse_checked("announcements.yml", &text) {
+            Err(issues) => issues.iter().map(|coded| coded.code).collect::<Vec<_>>(),
+            Ok(parsed) => match &parsed.entries[0].conditions {
+                Conditions::Invalid(problem) => vec![problem.code],
+                other => panic!("{value}: {other:?}"),
+            },
+        };
+        assert_eq!(found, [expected], "{value}");
+    }
+}
+
+/// At run time, such a value is an invalid condition like any other: the
+/// entry is hidden, as decision D3 hides it.
+#[test]
+fn a_yaml_1_1_bool_as_a_role_hides_its_entry() {
+    let text = "announcements:\n  - date: \"2027-01-10\"\n    title: \"T\"\n    \
+                message: \"M\"\n    conditions:\n      - role: yes\n";
+    let entries = parse_file("announcements.yml", text).unwrap_or_else(|i| panic!("{i:?}"));
+    assert!(
+        matches!(&entries[0].conditions, Conditions::Invalid(problem) if problem.code == "ANN-C010"),
+        "{:?}",
+        entries[0].conditions
+    );
+    assert!(!applies(crate::Checkout::Saltbox, &entries[0]));
+}
+
+/// Each problem carries the code Saltbox's contract gives its rule
+/// (`schema/announcements.v1.md`), set where the problem is found.
+#[test]
+fn each_problem_carries_its_code() {
+    let long_name = "a".repeat(256);
+    let long_value = "/a".repeat(2049);
+    let deep = format!("a{}", "*".repeat(201));
+    for (body, expected) in [
+        ("      folder: \"/x\"\n".to_string(), "ANN-C001"),
+        ("      - any: \"/x\"\n".to_string(), "ANN-C001"),
+        ("      - \"/x\"\n".to_string(), "ANN-C002"),
+        ("      - {}\n".to_string(), "ANN-C003"),
+        (
+            "      - {folder: \"/x\", file: \"/y\"}\n".to_string(),
+            "ANN-C003",
+        ),
+        ("      - nope: x\n".to_string(), "ANN-C004"),
+        ("      - any: []\n".to_string(), "ANN-C005"),
+        ("      - not:\n".to_string(), "ANN-C005"),
+        ("      - folder: \"\"\n".to_string(), "ANN-C005"),
+        (
+            "      - not: {not: {not: {not: {folder: \"/x\"}}}}\n".to_string(),
+            "ANN-C006",
+        ),
+        ("      - role: a\n".repeat(33), "ANN-C007"),
+        ("      - folder: 123\n".to_string(), "ANN-C010"),
+        ("      - folder: [\"/x\"]\n".to_string(), "ANN-C010"),
+        ("      - folder: !!bool yes\n".to_string(), "ANN-C010"),
+        ("      - folder: !!int 5\n".to_string(), "ANN-C010"),
+        ("      - folder: \"opt/x\"\n".to_string(), "ANN-C020"),
+        ("      - folder: \"/srv//x\"\n".to_string(), "ANN-C021"),
+        ("      - folder: \"/srv/../x\"\n".to_string(), "ANN-C022"),
+        ("      - folder: \"{home}/x\"\n".to_string(), "ANN-C023"),
+        (
+            "      - folder: \"/srv/{appdata}\"\n".to_string(),
+            "ANN-C024",
+        ),
+        ("      - role: \"Sonarr\"\n".to_string(), "ANN-C025"),
+        (
+            "      - folder: \"{role:Sonarr}/x\"\n".to_string(),
+            "ANN-C025",
+        ),
+        (format!("      - folder: \"{long_value}\"\n"), "ANN-C026"),
+        (
+            format!("      - folder: \"/srv/{long_name}\"\n"),
+            "ANN-C027",
+        ),
+        (
+            "      - folder_match: \"/srv/(a\"\n".to_string(),
+            "ANN-C030",
+        ),
+        (
+            "      - folder_match: \"/srv/.{0,50000}\"\n".to_string(),
+            "ANN-C031",
+        ),
+        (
+            format!("      - folder_match: \"/srv/{deep}\"\n"),
+            "ANN-C032",
+        ),
+    ] {
+        assert_eq!(code(&body), expected, "{body}");
+    }
+}
+
+/// regex-syntax's nesting limit counts repetition operators and
+/// bracketed classes as well as groups, together: 201 levels is past it.
+/// Within a 255-byte component only repetitions reach it alone. (200 is
+/// at it: Saltbox's conformance corpus has that case, which compiles
+/// deeper than a debug test thread's stack holds.)
+#[test]
+fn the_regex_nesting_limit_counts_repetitions_and_classes() {
+    let nested = |open: &str, close: &str, levels: usize, stars: usize| {
+        format!(
+            "      - folder_match: \"/srv/{}a{}{}\"\n",
+            open.repeat(levels),
+            close.repeat(levels),
+            "*".repeat(stars)
+        )
+    };
+    for (open, close) in [("", ""), ("(", ")"), ("[", "]")] {
+        let levels = if open.is_empty() { 0 } else { 50 };
+        assert_eq!(
+            code(&nested(open, close, levels, 201 - levels)),
+            "ANN-C032",
+            "{open}"
+        );
+    }
 }
 
 #[test]
@@ -355,6 +545,7 @@ fn legacy_missing(dir: &tempfile::TempDir, conditions: Conditions) -> Announceme
 fn an_invalid_condition_hides_its_entry() {
     let problem = Problem {
         path: "conditions[0]".to_string(),
+        code: "ANN-C003",
         message: "has no kind; a condition has exactly one".to_string(),
     };
     let entry = Announcement {

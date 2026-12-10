@@ -151,10 +151,10 @@ fn a_broken_set_fails_with_its_issues() {
     let text = std::fs::read_to_string(&accounts).expect("read");
     let broken = text
         .replace("email: seed@example.com", "email: not-an-email")
-        .replace("pass: correct-horse-battery", "pass: !!int s3cret-pass");
+        .replace("pass: correct-horse-battery", "pass: !!null s3cret-pass");
     // Each edit applied (the fixture could drift).
     assert!(broken.contains("email: not-an-email"), "{broken}");
-    assert!(broken.contains("pass: !!int s3cret-pass"), "{broken}");
+    assert!(broken.contains("pass: !!null s3cret-pass"), "{broken}");
     std::fs::write(&accounts, broken).expect("write");
     std::fs::remove_file(root.path().join("settings.yml")).expect("remove");
     let out = validate(root.path(), &healthy());
@@ -162,7 +162,7 @@ fn a_broken_set_fails_with_its_issues() {
     assert_eq!(out.status.code(), Some(1), "{text}");
     for line in [
         "✗ Validation of accounts.yml",
-        "accounts.yml:6:9: user.pass: cannot decode !!str `[REDACTED]` as a !!int",
+        "accounts.yml:6:9: user.pass: cannot decode !!str `[REDACTED]` as a !!null",
         "✗ Validation of settings.yml",
         "required config file not found:",
         "✓ Validated adv_settings.yml",
@@ -569,8 +569,8 @@ fn json_reports_issues_with_their_positions() {
     let root = saltbox_root("valid").expect("root");
     let accounts = root.path().join("accounts.yml");
     let text = std::fs::read_to_string(&accounts).expect("read");
-    let broken = text.replace("pass: correct-horse-battery", "pass: !!int s3cret-pass");
-    assert!(broken.contains("pass: !!int s3cret-pass"), "{broken}");
+    let broken = text.replace("pass: correct-horse-battery", "pass: !!null s3cret-pass");
+    assert!(broken.contains("pass: !!null s3cret-pass"), "{broken}");
     std::fs::write(&accounts, broken).expect("write");
     std::fs::remove_file(root.path().join("settings.yml")).expect("remove");
     let fake = healthy();
@@ -592,7 +592,7 @@ fn json_reports_issues_with_their_positions() {
     );
     let stdout = String::from_utf8(out.stdout).expect("UTF-8");
     assert!(
-        stdout.contains(r#"{"file":"accounts.yml","line":6,"column":9,"path":"user.pass","severity":"error","message":"cannot decode !!str `[REDACTED]` as a !!int"}"#),
+        stdout.contains(r#"{"file":"accounts.yml","line":6,"column":9,"path":"user.pass","severity":"error","message":"cannot decode !!str `[REDACTED]` as a !!null"}"#),
         "{stdout}"
     );
     assert!(
@@ -632,7 +632,7 @@ fn json_notes_a_copied_default_and_hides_its_credentials() {
     std::fs::create_dir(root.path().join("defaults")).expect("defaults");
     std::fs::write(
         root.path().join("defaults/providers.yml.default"),
-        format!("duckdns:\n  token: !!int {DNS_TOKEN}\n"),
+        format!("duckdns:\n  token: !!null {DNS_TOKEN}\n"),
     )
     .expect("default");
     let fake = healthy();
@@ -655,7 +655,7 @@ fn json_notes_a_copied_default_and_hides_its_credentials() {
     let stdout = String::from_utf8(out.stdout).expect("UTF-8");
     assert!(
         stdout.contains(&format!(
-            r#"{{"file":"providers.yml","line":2,"column":10,"path":"duckdns.token","severity":"error","message":"cannot decode !!str `[REDACTED]` as a !!int"}}],"notices":["{notice}"]}}"#
+            r#"{{"file":"providers.yml","line":2,"column":10,"path":"duckdns.token","severity":"error","message":"cannot decode !!str `[REDACTED]` as a !!null"}}],"notices":["{notice}"]}}"#
         )),
         "{stdout}"
     );

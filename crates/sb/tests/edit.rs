@@ -513,7 +513,7 @@ fn the_run_log_counts_the_issues_without_a_secret() {
     let accounts = world.text("accounts.yml");
     let secret = accounts.replace(
         "pass: correct-horse-battery",
-        "pass: !!int hunter2-not-real",
+        "pass: !!null hunter2-not-real",
     );
     assert_ne!(secret, accounts, "the fixture changed");
     let output = world

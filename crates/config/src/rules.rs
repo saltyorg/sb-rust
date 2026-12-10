@@ -284,6 +284,7 @@ impl Walk<'_> {
             column,
             path: path.to_string(),
             message,
+            kind: crate::issue::Kind::Rule,
         });
     }
 

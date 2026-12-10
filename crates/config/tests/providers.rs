@@ -514,7 +514,7 @@ async fn providers_credentials_never_show() {
     let root = saltbox_root();
     // A tag error stops the file's rules (config spec, Duplicate keys),
     // so it has a run of its own.
-    let tagged = format!("duckdns:\n  token: !!int {TOKEN}\n");
+    let tagged = format!("duckdns:\n  token: !!null {TOKEN}\n");
     std::fs::write(root.path().join("providers.yml"), &tagged).expect("write");
     let (passed, screen, results) = run_on(root.path()).await;
     assert!(!passed, "{screen}");
@@ -524,7 +524,7 @@ async fn providers_credentials_never_show() {
             has_issue(
                 shown,
                 "duckdns.token",
-                "cannot decode !!str `[REDACTED]` as a !!int"
+                "cannot decode !!str `[REDACTED]` as a !!null"
             ),
             "{shown}"
         );

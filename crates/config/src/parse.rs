@@ -13,7 +13,7 @@ use saphyr::{MarkedYamlOwned, YamlDataOwned, YamlLoader};
 use saphyr_parser::{Event, Marker, Parser, ScanError, Span, SpannedEventReceiver};
 use sb_cli_core::config::yaml::{self, Prepared};
 
-use crate::issue::Issue;
+use crate::issue::{Issue, Kind};
 use crate::scalar::{Value, resolve};
 
 /// A 1-based (line, column) in the original text from saphyr's marker
@@ -47,12 +47,17 @@ pub fn parse(file: &str, text: &str) -> Result<MarkedYamlOwned, Vec<Issue>> {
 /// What Ansible's loader refuses, as the one issue.
 pub fn prepare(file: &str, text: &str) -> Result<Prepared, Vec<Issue>> {
     yaml::prepare(text).map_err(|refusal| {
+        let (message, kind) = match refusal.kind {
+            yaml::Refused::Syntax => (format!("syntax error: {}", refusal.message), Kind::Syntax),
+            yaml::Refused::TagMismatch => (refusal.message, Kind::TagMismatch),
+        };
         vec![Issue {
             file: file.to_string(),
             line: refusal.line,
             column: refusal.column,
             path: String::new(),
-            message: format!("syntax error: {}", refusal.message),
+            message,
+            kind,
         }]
     })
 }
@@ -115,6 +120,7 @@ fn loaded(
             file,
             (err.marker().line(), err.marker().col() + 1),
             format!("syntax error: {}", err.info()),
+            Kind::Syntax,
         )]);
     }
     let Some(root) = loader.into_documents().into_iter().next() else {
@@ -131,14 +137,16 @@ fn loaded(
     }
 }
 
-/// An issue in `file` at a 1-based (line, column), for no key path.
-fn issue(file: &str, (line, column): (usize, usize), message: String) -> Issue {
+/// An issue of `kind` in `file` at a 1-based (line, column), for no key
+/// path.
+fn issue(file: &str, (line, column): (usize, usize), message: String, kind: Kind) -> Issue {
     Issue {
         file: file.to_string(),
         line,
         column,
         path: String::new(),
         message,
+        kind,
     }
 }
 
@@ -148,6 +156,7 @@ fn syntax(file: &str, prepared: &Prepared, err: &ScanError) -> Vec<Issue> {
         file,
         position(prepared, err.marker()),
         format!("syntax error: {}", err.info()),
+        Kind::Syntax,
     )]
 }
 
@@ -157,6 +166,7 @@ fn not_a_mapping(file: &str, at: (usize, usize), found: &str) -> Issue {
         file,
         at,
         format!("the file must be a mapping of keys, not {found}"),
+        Kind::NotAMapping,
     )
 }
 
@@ -490,6 +500,7 @@ fn ended(issues: &mut Vec<Issue>, file: &str, frames: &mut [Frame], node: Node) 
                         column: node.here.1,
                         path,
                         message: format!("duplicate key (also at line {line}, column {column})"),
+                        kind: Kind::DuplicateKey,
                     });
                 }
                 Entry::Vacant(slot) => {
@@ -994,13 +1005,13 @@ mod tests {
             "a: 1\n# a trailing comment",
             "!unsafe\na: 1\n",
             "! [a]\n",
-            "!vault {a: 1}\n",
+            "!unsafe {a: 1}\n",
             "--- ! \na: 1\n",
             "--- ! \n- a\n",
             "&a !unsafe [a]\n",
             "!!map\na: 1\n",
             "!!seq [a]\n",
-            "a: !unsafe [x]\nb: !vault {c: 1}\n",
+            "a: !unsafe [x]\nb: !unsafe {c: 1}\n",
             "!unsafe foo\n",
             budget.as_str(),
         ];
@@ -1012,6 +1023,74 @@ mod tests {
                 load("test.yml", &prepared).map(|_| ()),
                 "{text:?}"
             );
+        }
+    }
+
+    /// Each issue's kind, in order.
+    fn kinds(text: &str) -> Vec<Kind> {
+        parse("test.yml", text)
+            .expect_err("parses")
+            .iter()
+            .map(|issue| issue.kind)
+            .collect()
+    }
+
+    /// Each kind of issue the YAML entry gives is its own.
+    #[test]
+    fn each_issue_has_its_kind() {
+        assert_eq!(kinds("a: [\n"), [Kind::Syntax]);
+        assert_eq!(kinds("a: !example x\n"), [Kind::Syntax]);
+        assert_eq!(kinds("a: 1\na: 2\n"), [Kind::DuplicateKey]);
+        assert_eq!(kinds("- a\n"), [Kind::NotAMapping]);
+        assert_eq!(kinds("a: !!int x\n"), [Kind::TagMismatch]);
+        assert_eq!(
+            check(
+                "test.yml",
+                &prepare("test.yml", "b: 1\nb: 2\n").expect("prepares")
+            )
+            .expect_err("refused")
+            .iter()
+            .map(|issue| issue.kind)
+            .collect::<Vec<_>>(),
+            [Kind::DuplicateKey],
+            "the inventory's check too"
+        );
+        assert_eq!(
+            check("test.yml", &prepare("test.yml", "[1]\n").expect("prepares"))
+                .expect_err("refused")[0]
+                .kind,
+            Kind::NotAMapping
+        );
+    }
+
+    /// A plain `=` or `<<` value is YAML 1.1's value or merge tag, which
+    /// Ansible's loader has no constructor for, so the file is refused as
+    /// a syntax error; a tagged value its tag doesn't fit is refused as
+    /// such, the value never quoted (cli-core's pre-pass, ansible-core
+    /// 2.22.0's `AnsibleLoader`).
+    #[test]
+    fn what_ansibles_constructor_refuses_is_refused() {
+        assert_eq!(
+            issues("a:\n  b: =\n"),
+            [
+                "test.yml:2:6: syntax error: a `=` value is YAML 1.1's value tag, which \
+                 Ansible's YAML loader has no constructor for (quote it, untagged or tagged \
+                 `!!str`)"
+            ]
+        );
+        assert_eq!(
+            issues("user:\n  pass: !!int s3cret-value\n"),
+            [
+                "test.yml:2:9: a value that doesn't fit its tag `!!int` (Ansible's YAML loader \
+              refuses it)"
+            ]
+        );
+        for text in [
+            "=: 1\n",
+            "<<: {b: 1}\na: '='\n",
+            "a: !!str <<\nb: !!int 1:30\n",
+        ] {
+            parse("test.yml", text).unwrap_or_else(|issues| panic!("{text}: {issues:?}"));
         }
     }
 }

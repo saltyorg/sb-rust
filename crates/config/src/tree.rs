@@ -201,6 +201,7 @@ fn convert(
                                 column: key.span.start.col() + 1,
                                 path: path.clone(),
                                 message: format!("a key must be a scalar, not {kind}"),
+                                kind: crate::issue::Kind::Rule,
                             });
                             "<key>".to_string()
                         }
@@ -259,6 +260,7 @@ fn convert(
                         column,
                         path: path.clone(),
                         message,
+                        kind: crate::issue::Kind::Rule,
                     });
                     Data::Scalar(Value::Null)
                 }
@@ -461,10 +463,12 @@ mod tests {
         assert!(!node.get("d").expect("d").is_empty());
     }
 
-    /// yaml.v3 fails the decode at every scalar whose tag doesn't fit.
+    /// yaml.v3 fails the decode at every scalar whose tag doesn't fit,
+    /// here ones Ansible's loader takes (`1:30` is 90 to it, `yes` true);
+    /// one it refuses too fails the file sooner, in `parse`.
     #[test]
     fn a_tag_that_does_not_fit_is_an_issue() {
-        let root = parse("t.yml", "a: !!int x\nb:\n  c: !!bool maybe\n").expect("parses");
+        let root = parse("t.yml", "a: !!int 1:30\nb:\n  c: !!bool yes\n").expect("parses");
         let issues: Vec<String> = build("t.yml", &root, &|_| false)
             .expect_err("fails")
             .iter()
@@ -473,8 +477,8 @@ mod tests {
         assert_eq!(
             issues,
             [
-                "t.yml:1:4: a: cannot decode !!str `x` as a !!int",
-                "t.yml:3:6: b.c: cannot decode !!str `maybe` as a !!bool",
+                "t.yml:1:4: a: cannot decode !!str `1:30` as a !!int",
+                "t.yml:3:6: b.c: cannot decode !!str `yes` as a !!bool",
             ]
         );
     }
@@ -505,10 +509,12 @@ mod tests {
         assert_eq!(issues, ["t.yml:1:3: a key must be a scalar, not a mapping"]);
     }
 
-    /// A secret's value isn't echoed in a tag error (term-ui decision 8).
+    /// A secret's value isn't echoed in a tag error (term-ui decision 8):
+    /// `!!null` takes any text in Ansible's loader, and none but a null's
+    /// in yaml.v3's decode.
     #[test]
     fn a_secret_tag_error_hides_the_value() {
-        let root = parse("t.yml", "dockerhub:\n  token: !!int s3cret\n").expect("parses");
+        let root = parse("t.yml", "dockerhub:\n  token: !!null s3cret\n").expect("parses");
         let issues: Vec<String> = build("t.yml", &root, &|path| path == "dockerhub.token")
             .expect_err("fails")
             .iter()
@@ -516,7 +522,7 @@ mod tests {
             .collect();
         assert_eq!(
             issues,
-            ["t.yml:2:10: dockerhub.token: cannot decode !!str `[REDACTED]` as a !!int"]
+            ["t.yml:2:10: dockerhub.token: cannot decode !!str `[REDACTED]` as a !!null"]
         );
     }
 
@@ -530,7 +536,7 @@ mod tests {
             "newapp:\n  type: object\n  properties:\n    apikey: {type: string}\n",
         )
         .expect("schema");
-        let root = parse("t.yml", "newapp:\n  apikey: !!int abc123\n").expect("parses");
+        let root = parse("t.yml", "newapp:\n  apikey: !!null abc123\n").expect("parses");
         let issues: Vec<String> = build("t.yml", &root, &crate::rules::secret_paths(&rules))
             .expect_err("fails")
             .iter()
@@ -538,7 +544,7 @@ mod tests {
             .collect();
         assert_eq!(
             issues,
-            ["t.yml:2:11: newapp.apikey: cannot decode !!str `[REDACTED]` as a !!int"]
+            ["t.yml:2:11: newapp.apikey: cannot decode !!str `[REDACTED]` as a !!null"]
         );
     }
 
@@ -549,7 +555,7 @@ mod tests {
         let secret = |path: &str| path == "dockerhub.token" || path == "cloudflare.api";
         let root = parse(
             "t.yml",
-            "dockerhub:\n  token: [!!int s3cret]\ncloudflare:\n  api: {x: !!int s3cret}\n",
+            "dockerhub:\n  token: [!!null s3cret]\ncloudflare:\n  api: {x: !!null s3cret}\n",
         )
         .expect("parses");
         let issues: Vec<String> = build("t.yml", &root, &secret)
@@ -560,8 +566,8 @@ mod tests {
         assert_eq!(
             issues,
             [
-                "t.yml:2:11: dockerhub.token[0]: cannot decode !!str `[REDACTED]` as a !!int",
-                "t.yml:4:12: cloudflare.api.x: cannot decode !!str `[REDACTED]` as a !!int",
+                "t.yml:2:11: dockerhub.token[0]: cannot decode !!str `[REDACTED]` as a !!null",
+                "t.yml:4:12: cloudflare.api.x: cannot decode !!str `[REDACTED]` as a !!null",
             ]
         );
     }

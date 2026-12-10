@@ -1299,6 +1299,7 @@ mod tests {
             column: 3,
             path: path.into(),
             message: message.into(),
+            kind: crate::issue::Kind::Rule,
         }
     }
 
@@ -1891,23 +1892,34 @@ mod tests {
     }
 
     /// A tag error on a secret doesn't show its value (`secret_paths`), and
-    /// stops the file before its rules and checks.
+    /// stops the file before its rules and checks: yaml.v3's decode error
+    /// (`!!null` takes any text in Ansible's loader) redacted, and the
+    /// loader's refusal of a value Ansible's loader can't read (`!!int`)
+    /// without the value.
     #[tokio::test]
     async fn a_secret_tag_error_is_redacted() {
         let root = saltbox_root("valid").expect("root");
         let accounts = std::fs::read_to_string(root.path().join("accounts.yml")).expect("read");
-        write(
-            root.path(),
-            "accounts.yml",
-            &accounts.replace("pass: correct-horse-battery", "pass: !!int s3cret-pass"),
-        );
-        let fake = healthy();
-        let (result, screen) = run_on(root.path(), &fake).await;
-        assert!(matches!(result, Err(Exit(1))), "{screen}");
-        assert!(!screen.contains("s3cret-pass"), "{screen}");
-        assert!(screen.contains("`[REDACTED]`"), "{screen}");
-        // A decode error stops the file: its checks don't run.
-        assert!(fake.seen().is_empty(), "{screen}");
+        for (tag, shown) in [
+            ("!!null", "`[REDACTED]`"),
+            ("!!int", "a value that doesn't fit its tag `!!int`"),
+        ] {
+            write(
+                root.path(),
+                "accounts.yml",
+                &accounts.replace(
+                    "pass: correct-horse-battery",
+                    &format!("pass: {tag} s3cret-pass"),
+                ),
+            );
+            let fake = healthy();
+            let (result, screen) = run_on(root.path(), &fake).await;
+            assert!(matches!(result, Err(Exit(1))), "{screen}");
+            assert!(!screen.contains("s3cret-pass"), "{screen}");
+            assert!(screen.contains(shown), "{screen}");
+            // A decode error stops the file: its checks don't run.
+            assert!(fake.seen().is_empty(), "{screen}");
+        }
     }
 
     fn settings_on(root: &std::path::Path, fake: &Fake) -> Settings {

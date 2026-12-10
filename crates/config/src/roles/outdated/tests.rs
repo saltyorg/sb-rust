@@ -53,6 +53,7 @@ fn issue(line: usize, path: &str, message: &str) -> Issue {
         column: 1,
         path: path.to_string(),
         message: message.to_string(),
+        kind: crate::issue::Kind::Rule,
     }
 }
 

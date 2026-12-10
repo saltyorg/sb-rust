@@ -169,7 +169,7 @@ async fn files_issues_and_checks_are_logged_without_secrets() {
     let accounts = std::fs::read_to_string(root.path().join("accounts.yml")).expect("read");
     let tagged = accounts.replace(
         &format!("pass: {PASSWORD}"),
-        &format!("pass: !!int {PASSWORD}"),
+        &format!("pass: !!null {PASSWORD}"),
     );
     std::fs::write(root.path().join("accounts.yml"), tagged).expect("accounts");
     assert!(validate(&settings).await.is_err());
@@ -193,7 +193,7 @@ async fn files_issues_and_checks_are_logged_without_secrets() {
         "step=\"Validating Cloudflare API credentials\" outcome=\"failed\" elapsed_ms=",
         "step=\"Validating Docker Hub credentials\" outcome=\"failed\" elapsed_ms=",
         // The second run's issue on the password, its value withheld.
-        "user.pass: cannot decode !!str `[REDACTED]` as a !!int",
+        "user.pass: cannot decode !!str `[REDACTED]` as a !!null",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }

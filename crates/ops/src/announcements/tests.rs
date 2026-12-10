@@ -108,6 +108,7 @@ fn every_field_is_read_and_unknown_keys_are_ignored() {
             required_folder: "/a".into(),
             required_file: "/b".into(),
             conditions: Conditions::None,
+            unknown_keys: vec![UnknownKey::Named("colour".into())],
         }]
     );
 }
@@ -205,15 +206,25 @@ fn a_value_of_the_wrong_kind_fails_the_file_at_its_place() {
     );
 }
 
+/// A tagged value Ansible's loader refuses fails the file there; one it
+/// reads that yaml.v3's decode can't (`!!int 1:30` is 90 to it) fails at
+/// the field, as sb-go's decode fails.
 #[test]
 fn a_tag_the_text_doesnt_fit_fails_the_file() {
-    let found = issues("announcements:\n  - title: !!int abc\n");
+    assert_eq!(
+        issues("announcements:\n  - title: !!int abc\n"),
+        [
+            "announcements.yml:2:12: a value that doesn't fit its tag `!!int` (Ansible's YAML \
+          loader refuses it)"
+        ]
+    );
+    let found = issues("announcements:\n  - title: !!int 1:30\n");
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
         found[0].starts_with("announcements.yml:2:12: announcements[0].title: cannot decode"),
         "{found:?}"
     );
-    let found = issues("announcements:\n  - migration:\n      required: !!int x\n");
+    let found = issues("announcements:\n  - migration:\n      required: !!null x\n");
     assert!(
         found[0].contains("announcements[0].migration.required: cannot decode"),
         "{found:?}"
@@ -229,6 +240,57 @@ fn what_ansibles_loader_refuses_fails_the_file() {
     assert!(found[0].contains("syntax error"), "{found:?}");
     let found = issues("- a\n");
     assert!(found[0].contains("must be a mapping of keys"), "{found:?}");
+}
+
+/// The codes of the issues of a file that doesn't load, in order.
+fn issue_codes(text: &str) -> Vec<&'static str> {
+    parse_checked("announcements.yml", text)
+        .expect_err(text)
+        .iter()
+        .map(|coded| coded.code)
+        .collect()
+}
+
+/// Each issue of a file that doesn't load carries the code Saltbox's
+/// contract gives it (`schema/announcements.v1.md`); without codes, the
+/// issues are [`parse_file`]'s.
+#[test]
+fn each_loader_issue_carries_its_code() {
+    assert_eq!(issue_codes("announcements: [\n"), ["ANN-F001"]);
+    assert_eq!(
+        issue_codes("announcements:\n  - title: !example x\n"),
+        ["ANN-F001"]
+    );
+    assert_eq!(
+        issue_codes("announcements:\n  - title: a\n    title: b\n    message: a\n    message: b\n"),
+        ["ANN-F002", "ANN-F002"]
+    );
+    assert_eq!(issue_codes("- a\n"), ["ANN-F003"]);
+    assert_eq!(
+        issue_codes(
+            "announcements:\n  - title: [a]\n  - text\n  - migration:\n      required: 3\n  \
+             - title: !!int 1:30\n"
+        ),
+        ["ANN-F004"; 4]
+    );
+    // What Ansible's constructor refuses: one issue, the first.
+    assert_eq!(
+        issue_codes("announcements:\n  - title: =\n    message: !!int x\n"),
+        ["ANN-F001"]
+    );
+    assert_eq!(
+        issue_codes("announcements:\n  - title: !!str [a]\n    message: =\n"),
+        ["ANN-F004"]
+    );
+    let text = "announcements:\n  - title: [a]\n  - text\n";
+    assert_eq!(
+        parse_checked("announcements.yml", text)
+            .expect_err(text)
+            .into_iter()
+            .map(|coded| coded.issue.to_string())
+            .collect::<Vec<_>>(),
+        issues(text)
+    );
 }
 
 #[test]
@@ -770,6 +832,7 @@ fn the_condition_line_escapes_controls() {
     .remove(0);
     entry.conditions = Conditions::Invalid(conditions::Problem {
         path: "conditions[0]".to_string(),
+        code: "ANN-C004",
         message: "a\u{1b}[31m b\\c".to_string(),
     });
     assert_eq!(

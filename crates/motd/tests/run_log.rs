@@ -121,7 +121,8 @@ fn a_timeout_a_panic_and_an_empty_value_are_logged_as_such() {
 /// motd.yml is opened once per run and read without its schema
 /// (decision 17, amended 2026-11-21), what keeps it from parsing logged
 /// with its position in sb-config's wording, and no credential's value
-/// with it (criteria 5 and 12).
+/// with it (criteria 5 and 12). `!!null` takes any text in Ansible's
+/// loader, so these are yaml.v3's decode issues, each at its key path.
 #[test]
 fn motd_yml_is_read_once_and_its_issues_logged() {
     let root = tempfile::tempdir().expect("root");
@@ -134,7 +135,7 @@ fn motd_yml_is_read_once_and_its_issues_logged() {
     .expect("schema");
     std::fs::write(
         root.path().join("motd.yml"),
-        "colors:\n  text:\n    label: pink\nsonarr:\n  instances:\n    - name: Sonarr\n      timeout: !!int soon\n      apikey: !!int canary-apikey-zz\n",
+        "colors:\n  text:\n    label: pink\nsonarr:\n  instances:\n    - name: Sonarr\n      timeout: !!null soon\n      apikey: !!null canary-apikey-zz\n",
     )
     .expect("motd.yml");
     let settings = sb_config::run::Settings {

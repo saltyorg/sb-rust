@@ -14,6 +14,10 @@ fn texts(found: &[Problem]) -> Vec<(usize, &str)> {
     found.iter().map(|p| (p.entry, p.text.as_str())).collect()
 }
 
+fn codes(found: &[Problem]) -> Vec<(usize, &'static str)> {
+    found.iter().map(|p| (p.entry, p.code)).collect()
+}
+
 fn tags(saltbox: &[&str], sandbox: &[&str]) -> Tags {
     let owned = |list: &[&str]| Some(list.iter().map(|t| (*t).to_owned()).collect());
     Tags {
@@ -71,6 +75,167 @@ fn each_rule_finds_its_problem() {
             (8, "same date and title as entry 1"),
         ]
     );
+}
+
+/// Each problem carries the code Saltbox's contract gives its rule
+/// (`schema/announcements.v1.md`).
+#[test]
+fn each_rule_carries_its_code() {
+    let mut gated = entry("2026-03-01", "Gated", "Text.");
+    gated.required_folder = "/a".to_owned();
+    let mut migrating = entry("2026-03-02", "Migrating", "Text.");
+    migrating.migration = Migration {
+        required: true,
+        tag: String::new(),
+    };
+    let mut unknown = entry("2026-03-03", "Unknown key", "Text.");
+    unknown.unknown_keys = vec![UnknownKey::Named("condition".to_owned())];
+    let entries = [
+        entry("", "Missing", "Text."),
+        entry("2026-02-30", "Not a date", "Text."),
+        gated,
+        entry("2026-03-04", "Html", "<b>bold</b> [x][y]"),
+        migrating,
+        entry("", "Missing", "Text."),
+        unknown,
+    ];
+    let found = problems(&entries, Checkout::Saltbox, &Tags::default(), None);
+    assert_eq!(
+        codes(&found),
+        [
+            (1, "ANN-E001"),
+            (2, "ANN-E002"),
+            (3, "ANN-E010"),
+            (4, "ANN-E020"),
+            (4, "ANN-E020"),
+            (4, "ANN-E021"),
+            (5, "ANN-E030"),
+            (6, "ANN-E001"),
+            (6, "ANN-E003"),
+            (7, "ANN-E004"),
+        ]
+    );
+    let known = tags(&["plex"], &[]);
+    let mut tagged = entry("2026-04-01", "Tagged", "Text.");
+    tagged.migration.tag = "plx".to_owned();
+    assert_eq!(
+        codes(&problems(&[tagged], Checkout::Saltbox, &known, None)),
+        [(1, "ANN-E031")]
+    );
+    let entries = with_conditions("      - folder_match: \"{appdata}/sonarr\"\n      - nope: x\n");
+    assert_eq!(
+        codes(&problems(
+            &entries,
+            Checkout::Saltbox,
+            &Tags::default(),
+            None
+        )),
+        [(1, "ANN-C004")]
+    );
+    let entries = with_conditions("      - folder_match: \"{appdata}/sonarr\"\n");
+    assert_eq!(
+        codes(&problems(
+            &entries,
+            Checkout::Saltbox,
+            &Tags::default(),
+            None
+        )),
+        [(1, "ANN-C040")]
+    );
+    let saltbox = tempfile::tempdir().expect("saltbox");
+    let roles = Roles::saltbox(saltbox.path());
+    let entries = with_conditions("      - role: example\n");
+    assert_eq!(
+        codes(&problems(
+            &entries,
+            Checkout::Saltbox,
+            &Tags::default(),
+            Some(&roles)
+        )),
+        [(1, "ANN-C050")]
+    );
+}
+
+/// An entry key that isn't one of the contract's is a problem, named
+/// once each in the file's order; at run time it is ignored.
+#[test]
+fn an_unknown_entry_key_is_a_problem() {
+    let text = "announcements:\n  - date: \"2027-01-10\"\n    title: \"T\"\n    \
+                message: \"M\"\n    condition:\n      - role: a\n    level: info\n    \
+                required_file: \"/a\"\n    \"\\e[31m\": x\n    migration:\n      other: 1\n";
+    let entries = crate::announcements::parse_file("a.yml", text).expect("parses");
+    assert_eq!(
+        entries[0].conditions,
+        Conditions::None,
+        "not read as conditions"
+    );
+    assert_eq!(
+        texts(&problems(
+            &entries,
+            Checkout::Saltbox,
+            &Tags::default(),
+            None
+        )),
+        [
+            (1, "`required_file` is read only by sb-go; use `conditions`"),
+            (
+                1,
+                "`condition` isn't an entry key; the keys are date, title, message, migration \
+                 and conditions"
+            ),
+            (
+                1,
+                "`level` isn't an entry key; the keys are date, title, message, migration and \
+                 conditions"
+            ),
+            (
+                1,
+                "`\\u{1b}[31m` isn't an entry key; the keys are date, title, message, migration \
+                 and conditions"
+            ),
+        ]
+    );
+}
+
+/// A merge key in an entry is unsupported in announcements files, and
+/// says so (the maintainer, 2026-12-10): sb doesn't merge it, so what it
+/// would bring in is not read. As a value `<<` fails the file instead.
+/// Quoted, `"<<"` is an ordinary key, and an unknown one.
+#[test]
+fn a_merge_key_in_an_entry_is_unsupported() {
+    let quoted = "announcements:\n  - \"<<\": x\n    \
+                  date: \"2027-01-10\"\n    title: \"T\"\n    message: \"M\"\n";
+    let entries = crate::announcements::parse_file("a.yml", quoted).expect("parses");
+    let found = problems(&entries, Checkout::Saltbox, &Tags::default(), None);
+    assert_eq!(
+        texts(&found),
+        [(
+            1,
+            "`<<` isn't an entry key; the keys are date, title, message, migration and \
+             conditions"
+        )]
+    );
+    assert_eq!(codes(&found), [(1, "ANN-E004")]);
+    let tagged = "announcements:\n  - ! '<<': {}\n    \
+                  date: \"2027-01-10\"\n    title: \"T\"\n    message: \"M\"\n";
+    let entries = crate::announcements::parse_file("a.yml", tagged).expect("parses");
+    assert_eq!(
+        entries[0].unknown_keys,
+        [UnknownKey::Merge],
+        "`!` resolves it"
+    );
+    let text = "base: &b\n  title: \"T\"\nannouncements:\n  - <<: *b\n    \
+                date: \"2027-01-10\"\n    title: \"T\"\n    message: \"M\"\n";
+    let entries = crate::announcements::parse_file("a.yml", text).expect("parses");
+    let found = problems(&entries, Checkout::Saltbox, &Tags::default(), None);
+    assert_eq!(
+        texts(&found),
+        [(
+            1,
+            "merge keys (`<<`) aren't supported in announcements files"
+        )]
+    );
+    assert_eq!(codes(&found), [(1, "ANN-E004")]);
 }
 
 fn migrating(tag: &str) -> Announcement {
@@ -224,20 +389,65 @@ fn a_pattern_with_no_metacharacters_gets_a_hint() {
     );
 }
 
+/// The file's version problem: its code and text, from the file alone.
+fn version(text: &str) -> Option<(&'static str, String)> {
+    crate::announcements::parse_checked("a.yml", text)
+        .unwrap_or_else(|i| panic!("{i:?}"))
+        .version
+        .map(|v| (v.code, v.reason))
+}
+
 #[test]
 fn an_unsupported_version_is_a_file_problem() {
     let text = "schema: 2\nannouncements:\n  - date: \"2027-01-10\"\n    title: \"T\"\n    \
                 message: \"M\"\n";
-    let entries = crate::announcements::parse_file("a.yml", text).expect("parses");
     assert_eq!(
-        version_problem(&entries),
-        Some("the file's `schema: 2` isn't a version sb supports")
+        version(text),
+        Some((
+            "ANN-F010",
+            "the file's `schema: 2` isn't a version sb supports".to_owned()
+        ))
     );
+    let entries = crate::announcements::parse_file("a.yml", text).expect("parses");
     assert!(
         problems(&entries, Checkout::Saltbox, &Tags::default(), None).is_empty(),
         "not one per entry"
     );
-    assert_eq!(version_problem(&with_conditions("      - role: a\n")), None);
+    assert_eq!(
+        version("schema: 1\nannouncements:\n  - title: \"T\"\n"),
+        None
+    );
+    assert_eq!(
+        version("schema: \"1\"\nannouncements:\n"),
+        Some((
+            "ANN-F011",
+            "the file's `schema:` '1' isn't a version number".to_owned()
+        ))
+    );
+}
+
+/// A file with no entries still has its version problem (the maintainer,
+/// 2026-12-10).
+#[test]
+fn an_unsupported_version_without_entries_is_a_problem() {
+    for text in ["schema: 2\nannouncements: []\n", "schema: 2\n"] {
+        assert_eq!(
+            version(text),
+            Some((
+                "ANN-F010",
+                "the file's `schema: 2` isn't a version sb supports".to_owned()
+            )),
+            "{text}"
+        );
+    }
+    assert_eq!(version("schema: [1]\n").map(|v| v.0), Some("ANN-F011"));
+}
+
+/// A file with no `schema:` key, or version 1, has no version problem.
+#[test]
+fn a_file_without_a_schema_key_has_no_version_problem() {
+    assert_eq!(version("announcements:\n  - title: \"T\"\n"), None);
+    assert_eq!(version("schema: 1\nannouncements: []\n"), None);
 }
 
 /// The entries of a file whose one entry has `conditions`.

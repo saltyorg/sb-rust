@@ -7,8 +7,9 @@
 //! leading-zero octal, `0b`, underscores, u64 or timestamps), and jiff's
 //! strptime differs from Go's `time.Parse` (it turns second 60 into 59,
 //! skips leading spaces, reads at most 9 fraction digits and only after
-//! `.`), nor is jiff in sb. One difference: `!!binary` text stays as
-//! written (yaml.v3 decodes the base64; config spec, differences).
+//! `.`), so only its date check is used ([`valid_date`]). One
+//! difference: `!!binary` text stays as written (yaml.v3 decodes the
+//! base64; config spec, differences).
 
 use saphyr::{ScalarStyle, Tag};
 
@@ -57,7 +58,7 @@ impl Resolved {
 /// core prefix shortened whether it came as `!!` or verbatim
 /// (`!<tag:yaml.org,2002:int>`), as Go's `shortTag`.
 pub(crate) fn short_tag(tag: &Tag) -> String {
-    let full = format!("{}{}", tag.handle, tag.suffix);
+    let full = sb_cli_core::config::yaml::tag_text(tag);
     match full.strip_prefix(CORE) {
         Some(rest) => format!("!!{rest}"),
         None => full,
@@ -297,23 +298,19 @@ fn one_or_two_digits(s: &str) -> Option<(u32, &str)> {
 }
 
 /// `1-2` of `2006-1-2` in `year`: a month and a day of one or two digits,
-/// the day within the month (leap years included).
-fn valid_date(year: u32, s: &str) -> bool {
+/// a date that exists (jiff's `Date::new`, leap years included:
+/// <https://docs.rs/jiff/0.2.38/jiff/civil/struct.Date.html#method.new>;
+/// Go's years 0 to 9999 are within its range).
+fn valid_date(year: i16, s: &str) -> bool {
     let Some((month, rest)) = one_or_two_digits(s) else {
         return false;
     };
     let Some((day, rest)) = rest.strip_prefix('-').and_then(one_or_two_digits) else {
         return false;
     };
-    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    rest.is_empty() && (1..=days).contains(&day)
+    // One or two digits: at most 99.
+    let small = |value: u32| i8::try_from(value).unwrap_or(i8::MAX);
+    rest.is_empty() && jiff::civil::Date::new(year, small(month), small(day)).is_ok()
 }
 
 /// `15:4:5.999999999`: hour, minute and second of one or two digits in
@@ -349,6 +346,15 @@ fn valid_zone(s: &str) -> bool {
         && b[1..3].iter().chain(&b[4..6]).all(u8::is_ascii_digit)
         && two(1).is_some_and(|hour| hour <= 24)
         && two(4).is_some_and(|minute| minute <= 60)
+}
+
+/// Whether YAML 1.1, as Ansible's loader reads it, reads the plain,
+/// untagged scalar `value` as a string: none of `PyYAML`'s implicit
+/// resolvers matches it (cli-core's `yaml::yaml11_implicit`, which the
+/// YAML entry resolves with too).
+#[must_use]
+pub fn is_yaml11_string(value: &str) -> bool {
+    sb_cli_core::config::yaml::yaml11_implicit(value).is_none()
 }
 
 #[cfg(test)]
@@ -637,5 +643,62 @@ mod tests {
         // A verbatim core tag is the same tag.
         assert_eq!(ok("!<tag:yaml.org,2002:int> 7"), Value::Int(7));
         assert_eq!(ok("!<tag:yaml.org,2002:str> 7"), s("7"));
+    }
+
+    /// YAML 1.1's implicit types, as Ansible's loader resolves a plain
+    /// scalar: none is a string; the rest are.
+    #[test]
+    fn plain_scalars_yaml_1_1_types_are_not_strings() {
+        for value in [
+            "yes",
+            "No",
+            "ON",
+            "off",
+            "TRUE",
+            "~",
+            "null",
+            "NULL",
+            "",
+            "0755",
+            "0b101",
+            "0x1F",
+            "1_000",
+            "-12",
+            "+3",
+            "1:20",
+            "1:20.5",
+            "1.5",
+            "1.",
+            ".5",
+            "-.inf",
+            ".NaN",
+            "1.0e+3",
+            "2027-01-02",
+            "2027-1-2 3:04:05",
+            "2027-01-02T03:04:05.5Z",
+            "2027-01-02 03:04:05 +01:00",
+            "<<",
+            "=",
+        ] {
+            assert!(!is_yaml11_string(value), "{value:?} is a string to sb");
+        }
+        for value in [
+            "sonarr",
+            "sonarr-4k",
+            "y",
+            "n",
+            "1e3",
+            "0o17",
+            "1.0e3",
+            "08",
+            "2027-01-02x",
+            "nulls",
+            "Yes!",
+            "/opt",
+            "1:60",
+            "a b",
+        ] {
+            assert!(is_yaml11_string(value), "{value:?} isn't a string to sb");
+        }
     }
 }

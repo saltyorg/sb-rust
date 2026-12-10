@@ -8,61 +8,6 @@ fn inventory(text: &str) -> Inventory {
 }
 
 #[test]
-fn plain_scalars_yaml_1_1_types_are_not_strings() {
-    for value in [
-        "yes",
-        "No",
-        "ON",
-        "off",
-        "TRUE",
-        "~",
-        "null",
-        "NULL",
-        "",
-        "0755",
-        "0b101",
-        "0x1F",
-        "1_000",
-        "-12",
-        "+3",
-        "1:20",
-        "1:20.5",
-        "1.5",
-        "1.",
-        ".5",
-        "-.inf",
-        ".NaN",
-        "1.0e+3",
-        "2027-01-02",
-        "2027-1-2 3:04:05",
-        "2027-01-02T03:04:05.5Z",
-        "2027-01-02 03:04:05 +01:00",
-        "<<",
-        "=",
-    ] {
-        assert!(!is_string(value), "{value:?} is a string to sb");
-    }
-    for value in [
-        "sonarr",
-        "sonarr-4k",
-        "y",
-        "n",
-        "1e3",
-        "0o17",
-        "1.0e3",
-        "08",
-        "2027-01-02x",
-        "nulls",
-        "Yes!",
-        "/opt",
-        "1:60",
-        "a b",
-    ] {
-        assert!(is_string(value), "{value:?} isn't a string to sb");
-    }
-}
-
-#[test]
 fn a_value_is_text_a_list_absent_or_unknown() {
     let found = inventory(
         "a: sonarr\nb: \"yes\"\nc: yes\nd: !unsafe '{{ x }}'\ne: !!str x\n\

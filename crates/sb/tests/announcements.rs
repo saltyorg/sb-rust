@@ -1361,7 +1361,7 @@ fn check_names_an_unsupported_version_once() {
     assert_eq!(
         stdout(&out),
         format!(
-            "{}:\n  the file's `schema: 2` isn't a version sb supports\n  1 problem\n",
+            "{}:\n  the file's `schema: 2` isn't a version sb supports [ANN-F010]\n  1 problem\n",
             file.display()
         ),
         "{}",
@@ -1369,6 +1369,64 @@ fn check_names_an_unsupported_version_once() {
     );
     assert!(
         stderr(&out).contains("announcements check found 1 problem\n"),
+        "{}",
+        both(&out)
+    );
+}
+
+/// `check` ends each problem line with its code, and not a note or the
+/// count; names each entry key it doesn't know; types a condition's
+/// plain value as YAML 1.1 does; and reports an unsupported version in a
+/// file with no entries (the maintainer, 2026-12-10).
+#[test]
+fn check_prints_codes_unknown_keys_and_an_empty_files_version() {
+    if !root_gate::requested() {
+        return;
+    }
+    let files = Files::new();
+    files.saltbox_repository(None, SALTBOX_ONE);
+    let file = files.path("coded.yml");
+    std::fs::write(
+        &file,
+        "announcements:\n  - date: \"2027-01-10\"\n    title: \"Typo\"\n    message: \"M\"\n    \
+         condition:\n      - folder: \"/srv/x\"\n  - date: \"2027-01-11\"\n    title: \"Words\"\n    \
+         message: \"M\"\n    conditions:\n      - role: yes\n  - date: \"2027-01-12\"\n    \
+         title: \"Literal\"\n    message: \"M\"\n    conditions:\n      \
+         - folder_match: \"/srv/x\"\n    migration:\n      tag: x\n",
+    )
+    .expect("file");
+    let out = files.run(&["check", file.to_str().expect("utf-8")]);
+    assert_eq!(out.status.code(), Some(1), "{}", both(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{}:\n  entry 1 (2027-01-10, \"Typo\"): `condition` isn't an entry key; the keys are \
+             date, title, message, migration and conditions [ANN-E004]\n  \
+             entry 2 (2027-01-11, \"Words\"): conditions[0].role: `yes` must be a string \
+             [ANN-C010]\n  \
+             entry 3 (2027-01-12, \"Literal\"): conditions[0].folder_match: `/srv/x` has no \
+             metacharacters; use `folder` [ANN-C040]\n  \
+             note: migration tags not checked: no cached tags for Saltbox at its checkout's \
+             commit (sb list caches them)\n  3 problems\n",
+            file.display()
+        ),
+        "{}",
+        both(&out)
+    );
+    assert!(
+        stderr(&out).contains("announcements check found 3 problems\n"),
+        "{}",
+        both(&out)
+    );
+    std::fs::write(&file, "schema: 2\nannouncements: []\n").expect("file");
+    let out = files.run(&["check", file.to_str().expect("utf-8")]);
+    assert_eq!(out.status.code(), Some(1), "{}", both(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{}:\n  the file's `schema: 2` isn't a version sb supports [ANN-F010]\n  1 problem\n",
+            file.display()
+        ),
         "{}",
         both(&out)
     );
@@ -1396,12 +1454,12 @@ fn check_a_bad_file() {
                 checkout's commit (sb list caches them)\n";
     let expected = |tag_line: &str, note: &str, count: usize| {
         format!(
-            "{}:\n  entry 1 (2026-02-30, \"Bad\"): `date` '2026-02-30' isn't a date as YYYY-MM-DD\n  \
-             entry 1 (2026-02-30, \"Bad\"): `required_folder` is read only by sb-go; use `conditions`\n  \
-             entry 1 (2026-02-30, \"Bad\"): `message` has HTML, which sb shows as text: '<b>'\n  \
-             entry 1 (2026-02-30, \"Bad\"): `message` has HTML, which sb shows as text: '</b>'\n\
-             {tag_line}  entry 2 (no date, \"Bad\"): `date` is missing\n  \
-             entry 2 (no date, \"Bad\"): `message` is missing\n{note}  {count} problems\n",
+            "{}:\n  entry 1 (2026-02-30, \"Bad\"): `date` '2026-02-30' isn't a date as YYYY-MM-DD [ANN-E002]\n  \
+             entry 1 (2026-02-30, \"Bad\"): `required_folder` is read only by sb-go; use `conditions` [ANN-E010]\n  \
+             entry 1 (2026-02-30, \"Bad\"): `message` has HTML, which sb shows as text: '<b>' [ANN-E020]\n  \
+             entry 1 (2026-02-30, \"Bad\"): `message` has HTML, which sb shows as text: '</b>' [ANN-E020]\n\
+             {tag_line}  entry 2 (no date, \"Bad\"): `date` is missing [ANN-E001]\n  \
+             entry 2 (no date, \"Bad\"): `message` is missing [ANN-E001]\n{note}  {count} problems\n",
             file.display()
         )
     };
@@ -1431,13 +1489,18 @@ fn check_a_bad_file() {
     let out = files.run(&["check", file.to_str().expect("utf-8")]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     let tag_line = "  entry 1 (2026-02-30, \"Bad\"): `migration.tag` 'plx' isn't one of \
-                    Saltbox's tags; did you mean 'plex'?\n";
+                    Saltbox's tags; did you mean 'plex'? [ANN-E031]\n";
     assert_eq!(stdout(&out), expected(tag_line, "", 7), "{}", both(&out));
     std::fs::write(&file, INVALID).expect("invalid");
     let out = files.run(&["check", file.to_str().expect("utf-8")]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     assert!(
         stdout(&out).contains("  error parsing announcement YAML: bad.yml:2:"),
+        "{}",
+        both(&out)
+    );
+    assert!(
+        stdout(&out).contains(" [ANN-F004]\n  1 problem\n"),
         "{}",
         both(&out)
     );
@@ -1480,7 +1543,7 @@ fn check_a_given_files_repository_and_reading() {
     let out = files.run(&["check", own.to_str().expect("utf-8")]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     let line = "  entry 1 (2026-01-02, \"Don't miss \"this\"\"): `migration.tag` 'plex' isn't \
-                one of Sandbox's tags; it is Saltbox's tag\n";
+                one of Sandbox's tags; it is Saltbox's tag [ANN-E031]\n";
     assert!(stdout(&out).contains(line), "{line}\n{}", both(&out));
     let elsewhere = files.path("elsewhere.yml");
     std::fs::write(&elsewhere, migrating).expect("elsewhere");
@@ -1506,7 +1569,7 @@ fn check_a_given_files_repository_and_reading() {
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     assert!(
         stdout(&out).contains(&format!(
-            "  error reading announcement file: {} doesn't exist\n",
+            "  error reading announcement file: {} doesn't exist [ANN-F005]\n",
             missing.display()
         )),
         "{}",
@@ -1515,7 +1578,8 @@ fn check_a_given_files_repository_and_reading() {
     let out = files.run(&["check", files.path("appdata").to_str().expect("utf-8")]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     assert!(
-        stdout(&out).contains("  error reading announcement file: isn't a regular file\n"),
+        stdout(&out)
+            .contains("  error reading announcement file: isn't a regular file [ANN-F005]\n"),
         "{}",
         both(&out)
     );
@@ -1599,7 +1663,7 @@ fn check_names_roles_without_metadata() {
     let missing = |role: &str, index: usize| {
         format!(
             "  entry 1 (2027-04-01, \"Roles\"): conditions[0].any[{index}].role: `role` '{role}' \
-             has no metadata sb can read; the entry is shown to everyone running sb\n"
+             has no metadata sb can read; the entry is shown to everyone running sb [ANN-C050]\n"
         )
     };
     let out = files.run(&["check"]);

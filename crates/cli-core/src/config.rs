@@ -267,6 +267,7 @@ pub fn inventory_appdata(text: &str) -> Result<Option<String>, yaml::Refusal> {
             line: marker.line(),
             column: marker.col() + 1,
             message: err.info().to_string(),
+            kind: yaml::Refused::Syntax,
         }
     };
     let load = || {
@@ -282,6 +283,7 @@ pub fn inventory_appdata(text: &str) -> Result<Option<String>, yaml::Refusal> {
             line: 1,
             column: 1,
             message: format!("can't start the YAML reader's thread: {err}"),
+            kind: yaml::Refused::Syntax,
         })
     })
 }
@@ -703,6 +705,7 @@ mod tests {
                 line: marker.line(),
                 column: marker.col() + 1,
                 message: err.info().to_string(),
+                kind: yaml::Refused::Syntax,
             }
         };
         let load = || {

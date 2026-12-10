@@ -1232,6 +1232,12 @@ from 1:
   '<text>' isn't a date as YYYY-MM-DD ``;
 - `required_folder` and `required_file` are errors: `` `<field>` is
   read only by sb-go; use `conditions` `` (announcement-conditions D13);
+- every other key is one of `date`, `title`, `message`, `migration` and
+  `conditions`: `` `<key>` isn't an entry key; the keys are date, title,
+  message, migration and conditions `` (announcement-conditions D30); a
+  merge key (`<<`, plain or tagged `!`) is `` merge keys (`<<`) aren't
+  supported in announcements files `` (D32), a quoted `"<<"` an ordinary
+  key;
 - `conditions` and the file's `schema:` follow the announcement-conditions
   spec's rules ("`sb announcements check`, added rules"), each problem
   naming the condition's path within the entry (`conditions[0].any[1]`);
@@ -1263,8 +1269,12 @@ checks that repository's own file alone. Like every ops command it runs
 as root (assumption 2): run by a user, sb relaunches itself through
 sudo, as on Saltbox's CI runners. Output on stdout: each file
 as a line `<path>:`, then each problem as `  entry <n> (<date>, "<title>"):
-<problem>` (`no date` and `no title` for a missing one), the notes as
-`  note: ...`, then `  <n> problems` or `  no problems`. Any problem:
+<problem> [<code>]` (`no date` and `no title` for a missing one; a
+problem of the file, as `  <problem> [<code>]`), the notes as
+`  note: ...`, then `  <n> problems` or `  no problems`. The code is the
+problem's stable code from the announcements contract
+(`schema/announcements.v1.md`, drafted for Saltbox; the
+announcement-conditions spec, D29). Any problem:
 sb's error `announcements check found <n> problems`, exit 1; none, exit 0.
 Every text from the file is escaped as sb's other output (cli-core's
 `escaped`).

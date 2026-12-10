@@ -58,6 +58,7 @@ fn a_hidden_entry_names_itself_and_its_problem() {
         title: "Invented title".to_string(),
         conditions: Conditions::Invalid(Problem {
             path: "conditions[0].any[1]".to_string(),
+            code: "ANN-C004",
             message: "unknown kind `nope`".to_string(),
         }),
         ..Announcement::default()

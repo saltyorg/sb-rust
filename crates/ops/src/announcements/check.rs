@@ -6,7 +6,8 @@
 //! checked, and its migration tag against the repository's tags as the
 //! tags cache holds them for the checkout's commit (sb-ansible's install
 //! validation), never rebuilt: a cache that isn't fresh skips that check
-//! and says so.
+//! and says so. Each problem carries its stable code (Saltbox's contract,
+//! `schema/announcements.v1.md`; [`codes`]), which its line ends with.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -18,8 +19,9 @@ use sb_cli_core::config::read_small;
 use sb_cli_core::exit;
 use sb_config::roles::Roles;
 
+use super::codes;
 use super::conditions::{self, Conditions};
-use super::{Announcement, own_file, parse_file};
+use super::{Announcement, Parsed, UnknownKey, own_file, parse_checked};
 use crate::Checkout;
 
 /// What a check reads.
@@ -33,10 +35,12 @@ pub struct Check<'a> {
     pub repo: Option<Checkout>,
 }
 
-/// One problem of an entry: its number from 1 and what is wrong.
+/// One problem of an entry: its number from 1, its rule's code and what
+/// is wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
     pub entry: usize,
+    pub code: &'static str,
     pub text: String,
 }
 
@@ -96,74 +100,42 @@ pub fn problems(
     let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
     for (index, entry) in entries.iter().enumerate() {
         let number = index + 1;
-        let mut add = |text: String| {
+        let mut add = |code: &'static str, text: String| {
             found.push(Problem {
                 entry: number,
+                code,
                 text,
             });
         };
-        for (field, value) in [
-            ("date", &entry.date),
-            ("title", &entry.title),
-            ("message", &entry.message),
-        ] {
-            if value.trim().is_empty() {
-                add(format!("`{field}` is missing"));
-            }
-        }
-        if !entry.date.is_empty() && super::long_date(&entry.date).is_none() {
-            add(format!(
-                "`date` '{}' isn't a date as YYYY-MM-DD",
-                shown(&entry.date)
-            ));
-        }
-        // Read only by sb-go (ADR-037): a checked file carries none.
-        for (field, value) in [
-            ("required_folder", &entry.required_folder),
-            ("required_file", &entry.required_file),
-        ] {
-            if !value.is_empty() {
-                add(format!("`{field}` is read only by sb-go; use `conditions`"));
-            }
-        }
-        match &entry.conditions {
-            Conditions::Invalid(problem) => {
-                add(shown(&format!("{}: {}", problem.path, problem.message)));
-            }
-            Conditions::Valid(list) => {
-                for hint in conditions::hints(list) {
-                    add(shown(&hint));
-                }
-                if let Some(roles) = roles {
-                    for (path, role) in conditions::named_roles(list) {
-                        if roles.metadata(role).is_err() {
-                            add(format!(
-                                "{path}: `role` '{role}' has no metadata sb can read; the entry is shown to everyone running sb"
-                            ));
-                        }
-                    }
-                }
-            }
-            // A file's version is the file's problem (`version_problem`).
-            Conditions::None | Conditions::Unknown(_) => {}
-        }
+        fields(entry, &mut add);
+        conditions_problems(&entry.conditions, roles, &mut add);
         for problem in sb_tui::markdown::problems(&entry.message) {
-            add(shown(&problem.to_string()));
+            let code = match problem {
+                sb_tui::markdown::Problem::Html(_) => codes::MESSAGE_HTML,
+                sb_tui::markdown::Problem::UndefinedLink(_) => codes::MESSAGE_UNDEFINED_LINK,
+            };
+            add(code, shown(&problem.to_string()));
         }
         let tag = &entry.migration.tag;
         if entry.migration.required && tag.trim().is_empty() {
-            add("`migration.required` is true and `migration.tag` is empty".to_owned());
+            add(
+                codes::MIGRATION_TAG_MISSING,
+                "`migration.required` is true and `migration.tag` is empty".to_owned(),
+            );
         }
         if !tag.trim().is_empty()
             && let Some(own) = tags.of(repo)
             && let Some(text) = tag_problem(tag, repo, own, tags)
         {
-            add(text);
+            add(codes::MIGRATION_TAG_UNKNOWN, text);
         }
         if !entry.date.is_empty() || !entry.title.is_empty() {
             let key = (entry.date.as_str(), entry.title.as_str());
             if let Some(first) = seen.get(&key) {
-                add(format!("same date and title as entry {first}"));
+                add(
+                    codes::DUPLICATE_ENTRY,
+                    format!("same date and title as entry {first}"),
+                );
             } else {
                 seen.insert(key, number);
             }
@@ -172,16 +144,90 @@ pub fn problems(
     found
 }
 
-/// The file's own problem when its `schema:` isn't a version sb supports
-/// (the announcement-conditions spec's "Version" rule): every entry then
-/// carries it, so it is said once, for the file. A file with no entries
-/// shows nothing, whatever its version.
-#[must_use]
-pub fn version_problem(entries: &[Announcement]) -> Option<&str> {
-    entries.iter().find_map(|entry| match &entry.conditions {
-        Conditions::Unknown(reason) => Some(reason.as_str()),
-        _ => None,
-    })
+/// The problems of `entry`'s keys and their values: a missing field, a
+/// date that isn't one, a legacy key, and each key the contract doesn't
+/// define, in the file's order.
+fn fields(entry: &Announcement, add: &mut impl FnMut(&'static str, String)) {
+    for (field, value) in [
+        ("date", &entry.date),
+        ("title", &entry.title),
+        ("message", &entry.message),
+    ] {
+        if value.trim().is_empty() {
+            add(codes::FIELD_MISSING, format!("`{field}` is missing"));
+        }
+    }
+    if !entry.date.is_empty() && super::long_date(&entry.date).is_none() {
+        add(
+            codes::DATE_FORMAT,
+            format!("`date` '{}' isn't a date as YYYY-MM-DD", shown(&entry.date)),
+        );
+    }
+    // Read only by sb-go (ADR-037): a checked file carries none.
+    for (field, value) in [
+        ("required_folder", &entry.required_folder),
+        ("required_file", &entry.required_file),
+    ] {
+        if !value.is_empty() {
+            add(
+                codes::LEGACY_KEY,
+                format!("`{field}` is read only by sb-go; use `conditions`"),
+            );
+        }
+    }
+    for key in &entry.unknown_keys {
+        let text = match key {
+            // sb doesn't merge a merge key's mapping into the entry, as
+            // Ansible's loader would: unsupported, and said so (the
+            // maintainer, 2026-12-10).
+            UnknownKey::Merge => {
+                "merge keys (`<<`) aren't supported in announcements files".to_string()
+            }
+            UnknownKey::Named(key) => format!(
+                "`{}` isn't an entry key; the keys are date, title, message, migration and \
+                 conditions",
+                shown(key)
+            ),
+        };
+        add(codes::UNKNOWN_KEY, text);
+    }
+}
+
+/// The problems of an entry's `conditions`: the first invalid one, else
+/// each pattern with no metacharacters and, with `roles`, each role
+/// without metadata.
+fn conditions_problems(
+    found: &Conditions,
+    roles: Option<&Roles>,
+    add: &mut impl FnMut(&'static str, String),
+) {
+    match found {
+        Conditions::Invalid(problem) => {
+            add(
+                problem.code,
+                shown(&format!("{}: {}", problem.path, problem.message)),
+            );
+        }
+        Conditions::Valid(list) => {
+            for hint in conditions::hints(list) {
+                add(codes::LITERAL_PATTERN, shown(&hint));
+            }
+            if let Some(roles) = roles {
+                for (path, role) in conditions::named_roles(list) {
+                    if roles.metadata(role).is_err() {
+                        add(
+                            codes::ROLE_UNKNOWN,
+                            format!(
+                                "{path}: `role` '{role}' has no metadata sb can read; the entry is shown to everyone running sb"
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        // A file's version is the file's problem (`Parsed::version`).
+        Conditions::None | Conditions::Unknown(_) => {}
+    }
 }
 
 /// `tag`'s problem when `repo`'s tags (`own`) lack it: sb-ansible's
@@ -311,9 +357,42 @@ fn targets(check: &Check<'_>, notes: &mut Vec<String>) -> Vec<(PathBuf, Checkout
     found
 }
 
+/// The file at `path` as `check` reads it, or its problems, each with its
+/// code, in the loader's own words for a file that doesn't load.
+fn read(path: &Path) -> Result<Parsed, Vec<(&'static str, String)>> {
+    let name = path
+        .file_name()
+        .map_or_else(|| path.display().to_string(), |n| n.display().to_string());
+    match read_small(path) {
+        Ok(Some(text)) => parse_checked(&name, &text).map_err(|issues| {
+            issues
+                .iter()
+                .map(|coded| {
+                    (
+                        coded.code,
+                        format!("error parsing announcement YAML: {}", coded.issue),
+                    )
+                })
+                .collect()
+        }),
+        Ok(None) => Err(vec![(
+            codes::UNREADABLE,
+            format!(
+                "error reading announcement file: {} doesn't exist",
+                path.display()
+            ),
+        )]),
+        Err(err) => Err(vec![(
+            codes::UNREADABLE,
+            format!("error reading announcement file: {err}"),
+        )]),
+    }
+}
+
 /// `sb announcements check`: each file as `<path>:`, its problems as
-/// `  entry <n> (<date>, "<title>"): <problem>`, its notes as `  note:
-/// ...`, then `  <n> problems` or `  no problems`, on `out`.
+/// `  entry <n> (<date>, "<title>"): <problem> [<code>]` (a file's own as
+/// `  <problem> [<code>]`), its notes as `  note: ...`, then `  <n>
+/// problems` or `  no problems`, on `out`.
 ///
 /// # Errors
 ///
@@ -348,41 +427,31 @@ pub async fn check(
             Checkout::Sandbox => &sandbox_roles,
         });
         write(out, &format!("{}:", shown(&path.display().to_string())))?;
-        let name = path
-            .file_name()
-            .map_or_else(|| path.display().to_string(), |n| n.display().to_string());
-        // The loader's own words for a file that doesn't load.
-        let loaded = match read_small(&path) {
-            Ok(Some(text)) => parse_file(&name, &text).map_err(|issues| {
-                issues
-                    .iter()
-                    .map(|issue| format!("error parsing announcement YAML: {issue}"))
-                    .collect::<Vec<_>>()
-            }),
-            Ok(None) => Err(vec![format!(
-                "error reading announcement file: {} doesn't exist",
-                path.display()
-            )]),
-            Err(err) => Err(vec![format!("error reading announcement file: {err}")]),
-        };
-        let count = match loaded {
+        let count = match read(&path) {
             Err(lines) => {
-                for line in &lines {
-                    write(out, &format!("  {}", shown(line)))?;
+                for (code, line) in &lines {
+                    write(out, &format!("  {} [{code}]", shown(line)))?;
                 }
                 lines.len()
             }
-            Ok(entries) => {
-                let version = version_problem(&entries);
-                if let Some(text) = version {
-                    write(out, &format!("  {}", shown(text)))?;
+            Ok(Parsed { entries, version }) => {
+                if let Some(version) = &version {
+                    write(
+                        out,
+                        &format!("  {} [{}]", shown(&version.reason), version.code),
+                    )?;
                 }
                 let found = problems(&entries, repo, &tags, roles);
                 for problem in &found {
                     let entry = entries.get(problem.entry - 1);
                     write(
                         out,
-                        &format!("  {}: {}", label(problem.entry, entry), problem.text),
+                        &format!(
+                            "  {}: {} [{}]",
+                            label(problem.entry, entry),
+                            problem.text,
+                            problem.code
+                        ),
                     )?;
                 }
                 let tagged = entries.iter().any(|e| !e.migration.tag.trim().is_empty());

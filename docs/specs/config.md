@@ -306,10 +306,22 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   first one's end, a `:` with no key, an anchor defined twice, a
   collection as a mapping key, a tag Ansible's loader has no constructor
   for (`!custom`; it takes the YAML types' tags and its own `!unsafe` and
-  `!vault`, which sb reads as their strings, as yaml.v3 does), a control
+  `!vault`, which sb reads as their strings, as yaml.v3 does; but not on
+  a merge key's value, an item of its list or an `!!omap` or `!!pairs`
+  item, whose own tag Ansible's loader never constructs; the
+  maintainer, 2026-12-10, matching Ansible's loader), a `=` or
+  `<<` value (YAML 1.1's value and merge tags, which it has no
+  constructor for: plain, or under `!`, `!unsafe` or `!vault` in any
+  style; as a plain key, `=` is text and `<<` a merge key), a node its
+  constructor refuses (`!!int abc`, `!!str [a]`, `!vault {}`, `!vault 5`,
+  a plain impossible date such as `2027-02-30`, plain `0b_`, a merge
+  key's value that isn't a mapping or a list of them, an `!!omap` item
+  that isn't a mapping of one key: the issue names the tag, never the
+  value), a control
   character, NEL, LS and PS, a byte order mark past the file's start
   (libyaml reads one there as a column or as text), and the rest listed in
-  docs/platform-notes/yaml-acceptance.md. A block scalar at the end of a
+  docs/platform-notes/yaml-acceptance.md, with the few rare forms where sb
+  and Ansible's loader still differ (kept differences). A block scalar at the end of a
   file without a final line break ends without one, as in libyaml and
   yaml.v3 (saphyr adds one; sb takes it off).
   Nesting is limited to 23,000 levels, under the depth Ansible's loader
@@ -328,7 +340,9 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   of a key repeated N times grew as N²). A file with duplicates is not
   schema-validated further (sb-go's decode fails there too); its
   duplicates are its issues. So too a value that can't be decoded as its
-  tag (`!!int abc`) or a mapping key that is a collection: those are the
+  tag, as yaml.v3 decodes it (`!!int 1:30`, which Ansible reads as 90;
+  one Ansible's loader refuses too, `!!int abc`, is refused while
+  parsing), or a mapping key that is a collection: those are the
   file's issues, its rules and credential checks don't run. (sb-go:
   yaml.v3 lists each duplicate with line numbers for the schema-backed
   files; its own walker lists localhost.yml's with paths and counts, no

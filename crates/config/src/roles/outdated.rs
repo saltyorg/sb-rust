@@ -243,6 +243,7 @@ fn reported(findings: &HashMap<String, Finding>, file: &str, keys: &[Key]) -> Fo
             column: key.column,
             path: key.name.clone(),
             message,
+            kind: crate::issue::Kind::Rule,
         };
         match finding {
             Finding::Renamed {

@@ -340,7 +340,9 @@ one of:
 
 Any other tag is refused ("could not determine a constructor for the
 tag"), at the node's start, on a scalar, a collection, a key or the
-root: `!custom`, `!!merge` and `!!value` as values, `!!python/str`, a
+root, but where the constructor never constructs the node's own tag (a
+merge key's value, an item of its list, an `!!omap` or `!!pairs` item:
+`<<: !custom {a: 1}` loads, ansible-core 2.22.0, below): `!custom`, `!!merge` and `!!value` as values, `!!python/str`, a
 `%TAG` handle naming another prefix (`%TAG ! tag:yaml.org,2002:` makes
 `!unsafe` the unknown `tag:yaml.org,2002:unsafe`). Verbatim and escaped
 forms count as what they resolve to (`!<!unsafe>`, `!%75nsafe`,
@@ -352,11 +354,81 @@ different collections PyYAML names the first it constructs, nested
 collections later; sb names the first in the file. sb reads `!unsafe`
 and `!vault` values as their text, as yaml.v3 does.
 
-Still not covered: a value Ansible's constructor can't build (`!!int abc`,
-`!!str [a]`, `!vault {}`): validate-config reports yaml.v3's decode
-error for a scalar one; the inventory read takes them. `!!merge` and
-`!!value` on a mapping key, which PyYAML's `flatten_mapping` reads, are
-refused.
+A node Ansible's constructor can't build is refused too, at the node
+(checked with ansible-core 2.22.0's `AnsibleLoader` on `PyYAML` 6.0.3,
+libyaml and Python 3.14.10, the Python Saltbox pins, in a scratch probe
+and differential runs against sb's pre-pass: 4,755 chosen documents and
+50,000 random ones mixing anchors, merge keys, tags and styles).
+
+- **How a scalar's tag is resolved.** A plain untagged scalar, and one
+  tagged `!` in any style, gets YAML 1.1's implicit type (PyYAML's
+  resolvers: bool, float, int, merge, null, timestamp, value). One
+  tagged `!unsafe`, `!vault` or `!vault-encrypted` is resolved again the
+  same way, in any style, quoted or a block scalar
+  (`_resolve_and_construct_object`); Python's `$` also matches before a
+  final line break, so a block scalar's `=\n` resolves as `=`. The
+  resolvers are picked by the text's first character, so a lone line
+  break (`!vault "\n"`, a `|+` block of blank lines) is a string.
+- **No constructor:** a `=` or `<<` resolved so is the `value` or
+  `merge` tag ("could not determine a constructor"): `a: =`,
+  `a: !unsafe '<<'`, `a: !vault "="`. As a key of a mapping
+  `construct_mapping` builds, an untagged plain or `!`-tagged `=` is text
+  and `<<` a merge key; under `!unsafe` or `!vault`, and in an `!!omap` or
+  `!!pairs` item, which isn't flattened, both are refused.
+- **A value its type can't build**, as `SafeConstructor` reads it, for
+  a written tag or an implicit one: `!!bool` takes `yes`, `no`, `true`,
+  `false`, `on` and `off` in any case; `!!int` and `!!float` take
+  Python's `int()` and `float()` after underscores and one sign come
+  off, with `0b`, `0x`, a leading `0` (octal) and sexagesimal parts
+  (`!!int 1:30` is 90, `!!int 08`, plain `0b_` and `0x_` are refused);
+  `!!timestamp` takes the timestamp pattern with a date from year 1, a
+  time and an offset under 24 hours that exist (plain `2027-02-30`,
+  `2027-01-01 24:00:00` and `2027-01-01T01:02:03+23:60` are refused;
+  `2027-1-1` doesn't resolve and stays text); `!!binary` takes what
+  `base64.decodebytes` decodes (CPython 3.14.10's `a2b_base64`).
+- **`!vault`** takes only a text that resolves to a string:
+  `!vault 5`, `!vault '5'`, `!vault ''` and `!vault {}` are refused
+  ("requires a string value").
+- **The wrong kind of node** for a core-schema tag: `!!str [a]`,
+  `!!seq x`. A merge key's value, an item of its list and an `!!omap`
+  or `!!pairs` item are the exception: `flatten_mapping` and
+  `construct_yaml_omap` read their nodes without constructing their own
+  tag or looking a constructor up for it, so `<<: !!str {}`,
+  `<<: !vault [{a: 1}]`, `!!omap [!!str {a: 1}]`, `<<: !custom {a: 1}`
+  and `!!pairs [!custom {a: 1}]` load; what they hold is constructed
+  (`<<: !custom {a: !custom x}` is refused).
+- **A merge key's value** must be a mapping or a list of mappings, an
+  alias as its anchor's node: `<<: x`, `<<: ~`, `<<: [x]` and
+  `<<: [[1]]` are refused, `<<: []` and `<<: !!omap [a: 1]` read.
+- **An `!!omap` or `!!pairs` item** must be a mapping of one key:
+  `!!omap [{a: 1, b: 2}]`, `!!omap [x]` and `!!omap [{}]` are refused.
+  `!!set` takes any mapping.
+
+sb refuses these at the same line and column (a merge value's or an
+item's at that node; an item's key count at the item's start), in
+validate-config and the inventory read alike; the issue names the tag,
+never the value.
+
+Kept differences, where sb doesn't follow Ansible's loader:
+
+- **sb refuses, Ansible loads:**
+  - Python's `int()` and `float()` also take other Unicode decimal
+    digits (`!!int "٣"` is 3, `!!float "٣"` is 3.0).
+  - A scalar tag on a mapping with a `=` key: `SafeConstructor`'s
+    `construct_scalar` reads such a mapping as its `=` key's value and
+    constructs nothing else in it (`!!str {=: 1}` is `'1'`,
+    `!!int {=: 1}` is 1). sb refuses it as the wrong kind of node.
+- **sb reads, Ansible refuses:** a merge value, merge list item or
+  ordered-map item whose own tag doesn't fit it or has no constructor,
+  when it is anchored and an alias elsewhere constructs it
+  (`<<: &m !!str {a: 1}` or `<<: &m !custom {a: 1}` then `b: *m`), and
+  likewise `<<: &n1 !!pairs [!!map {}]` then `b: *n1`,
+  whose `!!pairs` item sb checks only where the alias constructs it, not
+  under the merge key.
+
+Still not covered: `!!merge` and `!!value` on a mapping key, which
+PyYAML's `flatten_mapping` reads, are refused; a `!vault` key, which ansible-core can hash only with the
+vault's secrets (without them it fails), is read.
 
 The corpus has `tag-custom` (refused), `tag-ansible` (`!unsafe` and
 `!vault` as Saltbox would write them) and `tag-ansible-constructed`

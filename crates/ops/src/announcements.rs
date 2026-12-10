@@ -12,13 +12,13 @@ use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use saphyr::{MarkedYamlOwned, YamlDataOwned};
+use saphyr::{MarkedYamlOwned, ScalarStyle, YamlDataOwned};
 use sb_cli_core::cancel::Shutdown;
 use sb_cli_core::config::{read_small, yaml};
 use sb_cli_core::exit;
 use sb_cli_core::log::RunLog;
 use sb_cli_core::theme::{self, Theme};
-use sb_config::issue::Issue;
+use sb_config::issue::{Issue, Kind};
 use sb_config::parse;
 use sb_config::scalar::{Value, resolve};
 use sb_term_ui::{Labels, Options, Runner, Step};
@@ -27,7 +27,7 @@ use sb_tui::announcements::Entry;
 use sb_tui::markdown;
 
 use crate::Checkout;
-use conditions::{Conditions, Context};
+use conditions::{Conditions, Context, Unsupported};
 
 /// One entry of `announcements.yml`, as sb-go's `Announcement` type holds
 /// it: every field the file's text, empty when absent or null.
@@ -46,7 +46,35 @@ pub struct Announcement {
     pub required_file: String,
     /// The entry's `conditions` (the announcement-conditions spec).
     pub conditions: Conditions,
+    /// The entry's keys the contract doesn't define, in the file's order:
+    /// read only by `check`, which reports them; ignored at run time, as
+    /// sb-go ignores them (the maintainer, 2026-12-10).
+    pub unknown_keys: Vec<UnknownKey>,
 }
+
+/// A key an entry has that the contract doesn't define.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum UnknownKey {
+    /// Any key but a merge key, by its text (a collection key by its
+    /// kind).
+    Named(String),
+    /// A merge key: `<<` as YAML 1.1 resolves it (plain and untagged, or
+    /// tagged `!`), which Ansible's loader merges and sb doesn't; quoted
+    /// and untagged it is `Named`.
+    Merge,
+}
+
+/// An entry's keys: the contract's, and the legacy ones `check` reports
+/// on their own.
+const ENTRY_KEYS: [&str; 7] = [
+    "date",
+    "title",
+    "message",
+    "migration",
+    "conditions",
+    "required_folder",
+    "required_file",
+];
 
 /// An entry's `migration`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -107,9 +135,10 @@ pub(crate) fn joined(issues: &[Issue]) -> String {
 
 /// `text`, an announcement file shown as `file`, decoded as sb-go's
 /// yaml.v3 decodes it into `AnnouncementFile` (non-strict: unknown keys
-/// ignored). The text goes through sb-config's YAML entry first (ADR-022:
-/// what Ansible's loader refuses, duplicate keys, a root that isn't a
-/// mapping). A string field takes a scalar's text as written, a null
+/// ignored, an entry's kept for `check`). The text goes through
+/// sb-config's YAML entry first (ADR-022: what Ansible's loader refuses,
+/// duplicate keys, a root that isn't a mapping). A string field takes a
+/// scalar's text as written, a null
 /// leaves it empty; `required` is a bool, or one of YAML 1.1's yes and no
 /// words (yaml.v3's `decode.go` for a typed bool); a collection where a
 /// scalar belongs, or the reverse, is an issue at its position, as
@@ -123,33 +152,99 @@ pub(crate) fn joined(issues: &[Issue]) -> String {
 ///
 /// Every issue, sorted by position.
 pub fn parse_file(file: &str, text: &str) -> Result<Vec<Announcement>, Vec<Issue>> {
-    let prepared = parse::prepare(file, text)?;
+    parse_checked(file, text)
+        .map(|parsed| parsed.entries)
+        .map_err(|issues| issues.into_iter().map(|coded| coded.issue).collect())
+}
+
+/// An announcement file as `check` reads it: its entries, and the file's
+/// own version problem, whatever its entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parsed {
+    /// Its entries, in file order, each with its own problems left for
+    /// `check` (unknown keys, conditions).
+    pub entries: Vec<Announcement>,
+    /// Its `schema:` isn't a version sb supports (decision D21).
+    pub version: Option<Unsupported>,
+}
+
+/// An issue of a file that doesn't load, with its code (`check` prints
+/// it; [`codes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodedIssue {
+    /// The contract's code for it (`ANN-F001`).
+    pub code: &'static str,
+    /// The issue, as sb-config gives it.
+    pub issue: Issue,
+}
+
+/// [`parse_file`], with the file's version problem, and each issue's
+/// code, by the kind sb-config gives it: what Ansible's loader refuses
+/// (a tagged value that doesn't fit its tag is a field of the wrong
+/// type), a duplicate key, a root that isn't a mapping, or a field of
+/// the wrong type.
+///
+/// # Errors
+///
+/// Every issue, sorted by position, each with its code.
+pub fn parse_checked(file: &str, text: &str) -> Result<Parsed, Vec<CodedIssue>> {
+    let coded = |code: &'static str| {
+        move |issues: Vec<Issue>| {
+            issues
+                .into_iter()
+                .map(|issue| CodedIssue { code, issue })
+                .collect::<Vec<_>>()
+        }
+    };
+    let by_kind = |issues: Vec<Issue>| issues.into_iter().map(loader_issue).collect::<Vec<_>>();
+    let prepared = parse::prepare(file, text).map_err(by_kind)?;
     // A deep file is loaded, walked and dropped on yaml's deep stack, as
     // sb-config's readers do.
     yaml::with_stack(prepared.depth(), || {
-        let root = parse::load(file, &prepared)?;
+        let root = parse::load(file, &prepared).map_err(by_kind)?;
         let mut decoder = Decoder {
             file,
             issues: Vec::new(),
             unsupported: conditions::unsupported_schema(&root),
         };
-        let list = decoder.list(get(&root, "announcements"));
+        let entries = decoder.list(get(&root, "announcements"));
         if decoder.issues.is_empty() {
-            Ok(list)
+            Ok(Parsed {
+                entries,
+                version: decoder.unsupported,
+            })
         } else {
             decoder.issues.sort();
-            Err(decoder.issues)
+            Err(coded(codes::FIELD_TYPE)(decoder.issues))
         }
     })
     .map_err(|err| {
-        vec![Issue {
-            file: file.to_string(),
-            line: 1,
-            column: 1,
-            path: String::new(),
-            message: format!("can't start the YAML reader's thread: {err}"),
+        // sb's own failure, not the file's: the contract has no code for
+        // it, and F005 (a file sb can't read) is the nearest.
+        vec![CodedIssue {
+            code: codes::UNREADABLE,
+            issue: Issue {
+                file: file.to_string(),
+                line: 1,
+                column: 1,
+                path: String::new(),
+                message: format!("can't start the YAML reader's thread: {err}"),
+                kind: Kind::Syntax,
+            },
         }]
     })?
+}
+
+/// One of sb-config's YAML entry issues (`parse::prepare` and `load`)
+/// with the code of its kind.
+fn loader_issue(issue: Issue) -> CodedIssue {
+    let code = match issue.kind {
+        Kind::Syntax => codes::YAML_SYNTAX,
+        Kind::DuplicateKey => codes::DUPLICATE_KEY,
+        Kind::NotAMapping => codes::ROOT_NOT_MAPPING,
+        Kind::TagMismatch | Kind::Rule => codes::FIELD_TYPE,
+    };
+    CodedIssue { code, issue }
 }
 
 /// `node` without a tag on a collection (saphyr keeps a tagged mapping or
@@ -199,7 +294,7 @@ struct Decoder<'a> {
     issues: Vec<Issue>,
     /// Why the file's conditions are unknown: its `schema:` isn't one sb
     /// supports (decision D22).
-    unsupported: Option<String>,
+    unsupported: Option<Unsupported>,
 }
 
 impl Decoder<'_> {
@@ -210,6 +305,7 @@ impl Decoder<'_> {
             column: node.span.start.col() + 1,
             path: path.to_string(),
             message,
+            kind: Kind::Rule,
         });
     }
 
@@ -260,7 +356,7 @@ impl Decoder<'_> {
         let (required_folder, required_file) = (text("required_folder"), text("required_file"));
         let migration = self.migration(get(node, "migration"), &format!("{path}.migration"));
         let gate = match &self.unsupported {
-            Some(reason) => Conditions::Unknown(reason.clone()),
+            Some(unsupported) => Conditions::Unknown(unsupported.reason.clone()),
             None => conditions::decode(get(node, "conditions")),
         };
         Announcement {
@@ -271,6 +367,7 @@ impl Decoder<'_> {
             required_folder,
             required_file,
             conditions: gate,
+            unknown_keys: unknown_keys(node),
         }
     }
 
@@ -337,6 +434,38 @@ impl Decoder<'_> {
             }
         }
     }
+}
+
+/// The keys of the entry `node` (a mapping) that aren't [`ENTRY_KEYS`],
+/// each once, in the file's order (a collection as a key, which the
+/// pre-pass refuses, by its kind). A
+/// key is matched by its text, as [`get`] matches it.
+fn unknown_keys(node: &MarkedYamlOwned) -> Vec<UnknownKey> {
+    let YamlDataOwned::Mapping(map) = &untagged(node).data else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    map.keys()
+        .map(|key| match &untagged(key).data {
+            YamlDataOwned::Representation(text, style, tag)
+                if text == "<<"
+                    && tag.as_ref().map_or(*style == ScalarStyle::Plain, |tag| {
+                        yaml::tag_text(tag) == "!"
+                    }) =>
+            {
+                UnknownKey::Merge
+            }
+            YamlDataOwned::Representation(text, ..) => UnknownKey::Named(text.clone()),
+            // Not reached from a file: cli-core's YAML pre-pass refuses a
+            // collection as a key (`PyYAML`'s "found unhashable key")
+            // before the loader runs, so every key read here is a scalar.
+            _ => UnknownKey::Named(kind(key).to_string()),
+        })
+        .filter(|key| {
+            !matches!(key, UnknownKey::Named(text) if ENTRY_KEYS.contains(&text.as_str()))
+                && seen.insert(key.clone())
+        })
+        .collect()
 }
 
 /// YAML 1.1's bool words yaml.v3 accepts for a typed bool.
@@ -937,6 +1066,7 @@ pub async fn announcements(
 }
 
 pub mod check;
+pub mod codes;
 pub mod conditions;
 pub mod preview;
 pub mod resolve;

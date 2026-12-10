@@ -198,7 +198,7 @@ fn a_secret_tag_error_is_redacted() {
     let rules =
         schema::load(&fixture("saltbox-schemas/accounts.schema.yml"), "schema").expect("schema");
     let root =
-        sb_config::parse::parse("accounts.yml", "user:\n  pass: !!int s3cret\n").expect("parses");
+        sb_config::parse::parse("accounts.yml", "user:\n  pass: !!null s3cret\n").expect("parses");
     let issues: Vec<String> =
         sb_config::tree::build("accounts.yml", &root, &rules::secret_paths(&rules))
             .expect_err("fails")
@@ -207,7 +207,7 @@ fn a_secret_tag_error_is_redacted() {
             .collect();
     assert_eq!(
         issues,
-        ["accounts.yml:2:9: user.pass: cannot decode !!str `[REDACTED]` as a !!int"]
+        ["accounts.yml:2:9: user.pass: cannot decode !!str `[REDACTED]` as a !!null"]
     );
 }
 
@@ -216,7 +216,7 @@ fn a_secret_tag_error_is_redacted() {
 fn values_under_a_secret_field_are_redacted() {
     let rules =
         schema::load(&fixture("saltbox-schemas/accounts.schema.yml"), "schema").expect("schema");
-    let root = sb_config::parse::parse("accounts.yml", "user:\n  pass:\n    - !!bool s3cret\n")
+    let root = sb_config::parse::parse("accounts.yml", "user:\n  pass:\n    - !!null s3cret\n")
         .expect("parses");
     let issues: Vec<String> =
         sb_config::tree::build("accounts.yml", &root, &rules::secret_paths(&rules))
@@ -226,7 +226,7 @@ fn values_under_a_secret_field_are_redacted() {
             .collect();
     assert_eq!(
         issues,
-        ["accounts.yml:3:7: user.pass[0]: cannot decode !!str `[REDACTED]` as a !!bool"]
+        ["accounts.yml:3:7: user.pass[0]: cannot decode !!str `[REDACTED]` as a !!null"]
     );
 }
 
@@ -238,7 +238,7 @@ fn a_secret_key_in_a_misplaced_list_is_redacted() {
         schema::load(&fixture("saltbox-schemas/accounts.schema.yml"), "schema").expect("schema");
     let root = sb_config::parse::parse(
         "accounts.yml",
-        "user:\n  - pass: !!int s3cret\ncloudflare:\n  extra:\n    api: !!int s3cret-key\n",
+        "user:\n  - pass: !!null s3cret\ncloudflare:\n  extra:\n    api: !!null s3cret-key\n",
     )
     .expect("parses");
     let issues: Vec<String> =
@@ -250,8 +250,8 @@ fn a_secret_key_in_a_misplaced_list_is_redacted() {
     assert_eq!(
         issues,
         [
-            "accounts.yml:2:11: user[0].pass: cannot decode !!str `[REDACTED]` as a !!int",
-            "accounts.yml:5:10: cloudflare.extra.api: cannot decode !!str `[REDACTED]` as a !!int",
+            "accounts.yml:2:11: user[0].pass: cannot decode !!str `[REDACTED]` as a !!null",
+            "accounts.yml:5:10: cloudflare.extra.api: cannot decode !!str `[REDACTED]` as a !!null",
         ]
     );
 }
@@ -265,14 +265,14 @@ fn a_string_typed_credential_is_redacted() {
         (
             "motd.schema.yml",
             "motd.yml",
-            "plex:\n  instances:\n    - name: a\n    - token: !!int s3cret-token\n",
-            "motd.yml:4:14: plex.instances[1].token: cannot decode !!str `[REDACTED]` as a !!int",
+            "plex:\n  instances:\n    - name: a\n    - token: !!null s3cret-token\n",
+            "motd.yml:4:14: plex.instances[1].token: cannot decode !!str `[REDACTED]` as a !!null",
         ),
         (
             "backup_config.schema.yml",
             "backup_config.yml",
-            "backup:\n  restore_service:\n    pass: !!bool s3cret\n",
-            "backup_config.yml:3:11: backup.restore_service.pass: cannot decode !!str `[REDACTED]` as a !!bool",
+            "backup:\n  restore_service:\n    pass: !!null s3cret\n",
+            "backup_config.yml:3:11: backup.restore_service.pass: cannot decode !!str `[REDACTED]` as a !!null",
         ),
     ] {
         let rules = schema::load(

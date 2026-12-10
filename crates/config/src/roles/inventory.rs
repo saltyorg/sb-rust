@@ -7,12 +7,12 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::LazyLock;
 
 use saphyr::{MarkedYamlOwned, ScalarStyle, YamlDataOwned};
 use sb_cli_core::config::yaml;
 
 use super::MAX_VALUE;
+use crate::scalar::is_yaml11_string;
 
 /// The file's name, as its issues name it.
 const FILE: &str = "localhost.yml";
@@ -199,7 +199,7 @@ fn fields(map: &saphyr::AnnotatedMappingOwned<MarkedYamlOwned>, level: usize) ->
                 found.gap = Some(Gap::Merge);
                 continue;
             }
-            if !is_string(name) {
+            if !is_yaml11_string(name) {
                 continue;
             }
         }
@@ -247,7 +247,7 @@ fn scalar(node: &MarkedYamlOwned) -> Setting {
                 }
                 return Setting::Text(value.clone());
             }
-            if is_string(value) {
+            if is_yaml11_string(value) {
                 if value.len() > MAX_VALUE {
                     return Setting::Unknown(format!("it's longer than {MAX_VALUE} bytes"));
                 }
@@ -268,36 +268,6 @@ fn scalar(node: &MarkedYamlOwned) -> Setting {
         _ => "it isn't a string".to_string(),
     };
     Setting::Unknown(reason)
-}
-
-/// `PyYAML` 6.0.3's implicit resolvers, the ones Ansible's loader uses
-/// (<https://github.com/yaml/pyyaml/blob/6.0.3/lib/yaml/resolver.py>):
-/// bool, float, int, merge, null, timestamp and value, in that file's
-/// order, written out of its verbose mode. Each resolver is tried only on
-/// the first characters it lists, which its own pattern already implies.
-/// The eighth, `yaml` (`!`, `&`, `*`), is left out: as its own comment
-/// says, a plain scalar can't start with those. Why not saphyr's resolver:
-/// it is YAML 1.2's core schema (no `yes`, `0755`, `_`, sexagesimals or
-/// timestamps); serde-saphyr isn't in sb, and its YAML 1.1 booleans take
-/// `y`, `n` and any case, which `PyYAML` reads as strings.
-static IMPLICIT: LazyLock<regex::Regex> = LazyLock::new(|| {
-    let patterns = [
-        r"yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF",
-        r"[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)",
-        r"[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+",
-        r"<<",
-        r"~|null|Null|NULL|",
-        r"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?",
-        r"=",
-    ];
-    let joined = patterns.map(|pattern| format!("(?:{pattern})")).join("|");
-    regex::Regex::new(&format!("^(?:{joined})$")).expect("PyYAML's implicit resolvers compile")
-});
-
-/// Whether YAML 1.1 reads the plain scalar `value` as a string.
-#[must_use]
-pub(crate) fn is_string(value: &str) -> bool {
-    !IMPLICIT.is_match(value)
 }
 
 #[cfg(test)]
