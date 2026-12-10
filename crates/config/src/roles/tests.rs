@@ -368,9 +368,12 @@ fn checkout(inventory: &str, roles: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
-/// A multi role with the default paths and the default instance `role`.
+/// A multi role with the standard paths and the default instance `role`.
 fn multi(role: &str) -> String {
-    format!("schema: 1\ninstances:\n  multi: [\"{role}\"]\npaths: {{}}\n")
+    format!(
+        "schema: 1\ninstances:\n  multi: [\"{role}\"]\npaths:\n  folder: \"{{name}}\"\n  \
+         location: \"{{appdata}}/{{folder}}\"\n"
+    )
 }
 
 /// Role `role`'s instance `instance`'s location, as text.
@@ -567,7 +570,8 @@ fn users_values_sb_cant_read_exactly_are_unknown() {
 
 #[test]
 fn shared_with_uses_the_other_roles_location_for_its_name() {
-    let fireflyiii = "schema: 1\ninstances:\n  single: \"fireflyiii\"\npaths: {}\n";
+    let fireflyiii = "schema: 1\ninstances:\n  single: \"fireflyiii\"\npaths:\n  folder: \"{name}\"\n  \
+                      location: \"{appdata}/{folder}\"\n";
     let importer = "schema: 1\ninstances:\n  single: \"fireflyiii_importer\"\n\
                     paths:\n  shared_with: \"fireflyiii\"\n";
     let roles = [
@@ -632,10 +636,9 @@ fn a_role_without_paths_has_no_location() {
 }
 
 #[test]
-fn whisparrs_renamed_key_still_works_for_its_instance() {
-    let whisparr = "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths: {}\nrenamed_from:\n  \
-                    whisparr_role_paths_location:\n    \
-                    - {name: \"whisparr_paths_location\", instance: \"whisparr\"}\n";
+fn whisparrs_old_location_key_moves_only_its_instance() {
+    let whisparr = "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths:\n  folder: \"{name}\"\n  \
+                    location: \"{appdata}/{folder}\"\n";
     let roles = [("whisparr", whisparr)];
     let inventory = "whisparr_paths_location: /w\nwhisparr_instances: [whisparr, whisparr-b]\n";
     assert_eq!(

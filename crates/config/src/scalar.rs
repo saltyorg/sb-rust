@@ -57,7 +57,7 @@ impl Resolved {
 /// A tag in yaml.v3's short form (`!!int`), or the tag as written: the
 /// core prefix shortened whether it came as `!!` or verbatim
 /// (`!<tag:yaml.org,2002:int>`), as Go's `shortTag`.
-pub(crate) fn short_tag(tag: &Tag) -> String {
+fn short_tag(tag: &Tag) -> String {
     let full = sb_cli_core::config::yaml::tag_text(tag);
     match full.strip_prefix(CORE) {
         Some(rest) => format!("!!{rest}"),

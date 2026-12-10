@@ -226,7 +226,8 @@ fn config_file_values_stay_out_of_role_records() {
     );
     put(
         "roles/sonarr/meta/saltbox_role.yml",
-        "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths: {}\n",
+        "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\n",
     );
     put(
         "announcements.yml",

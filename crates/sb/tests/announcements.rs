@@ -348,7 +348,8 @@ fn resolve_answers_as_a_table_or_json() {
     };
     put(
         "roles/sonarr/meta/saltbox_role.yml",
-        "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths: {}\n",
+        "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\n",
     );
     put(
         "inventories/host_vars/localhost.yml",
@@ -1240,7 +1241,10 @@ fn the_binhex_example_follows_an_instance_of_any_name() {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
         std::fs::write(
             path,
-            format!("schema: 1\ninstances:\n  {kind}\npaths: {{}}\nretired: \"2027-01-10\"\n"),
+            format!(
+                "schema: 1\ninstances:\n  {kind}\npaths:\n  folder: \"{{name}}\"\n  \
+                 location: \"{{appdata}}/{{folder}}\"\nretired: \"2027-01-10\"\n"
+            ),
         )
         .expect("metadata");
     }

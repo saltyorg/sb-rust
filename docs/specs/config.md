@@ -512,11 +512,11 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   `meta/saltbox_role.yml` (Saltbox's `roles/`, and Sandbox's when that
   checkout exists; not `roles_retired/`) and reports each top-level key
   that is an old name in a role's `renamed_from` as an issue naming the
-  new key; a configured instance's `<instance>_paths_folder`, which
-  Ansible ignores, and a declared sidecar's `<parent>_<id>_paths_folder`,
-  which now takes effect (through 1.0.x), as warnings. Matching is by
-  exact name. A metadata file sb can't read adds no names, and the run
-  log says so.
+  new key, and a configured instance's `<instance>_paths_folder`, which
+  Ansible ignores, as a warning. An old role-level key that is now an
+  instance's own key is a valid override and gets neither (decision 14).
+  Matching is by exact name. A metadata file sb can't read adds no
+  names, and the run log says so.
 
 ### Differences from sb-go (the complete list)
 
@@ -645,9 +645,9 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   *Amended 2026-11-18 by the maintainer's decision: `-v` and `--verbose` are accepted, hidden from help, and change nothing; the run prints one notice on stderr before its steps, naming this run in the run log (`-v isn't needed: sb logs full detail to <file> (run <id>)`), once however often the flag is given (crates/sb/src/verbose.rs).*
 - No `validate_rclone_remote` (decision 6): a schema naming it fails
   loading, naming it.
-- localhost.yml's renamed variables are issues, and two kinds of ignored
-  or newly effective keys are warnings (decision 13); sb-go checks only
-  duplicate keys.
+- localhost.yml's renamed variables are issues, and an instance's
+  ignored `_paths_folder` key is a warning (decisions 13 and 14); sb-go
+  checks only duplicate keys.
 - A schema file with an anchor, an alias, a tag or a merge key fails
   loading, naming the line (decision 12; sb-go's yaml.v3 reads them).
   So does one with a byte order mark past its start or content after a
@@ -879,4 +879,14 @@ docs/specs/config.md      this spec
     localhost.yml step reports old names from the roles' `renamed_from` as
     issues and two kinds of ignored or newly effective path keys as
     warnings, so `sb update`'s validation (ops spec, step 11) stops on a
-    rename on the update that brings it.
+    rename on the update that brings it. *The sidecar warning is
+    superseded by decision 14.*
+14. **The final role metadata format** (the maintainer, 2026-12-10; the
+    announcement-conditions spec's D34, which supersedes D16 and D20):
+    schema 1 is trimmed to `schema`, `instances`, `paths` (`folder` and
+    `location`, or `shared_with` alone), `renamed_from` with `{name}`
+    entries only, and `retired`. Schema 1 has no sidecars, so the
+    warning for a sidecar's `<parent>_<id>_paths_folder` is removed, and
+    without the `instance:` form so is the issue for an old name that
+    now sets one instance: such a key is a valid override of that
+    instance, with no warning or error.

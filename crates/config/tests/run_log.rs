@@ -224,7 +224,8 @@ async fn unknown_instances_are_logged_only_when_a_folder_key_needs_them() {
     std::fs::create_dir_all(&meta).expect("dirs");
     std::fs::write(
         meta.join("saltbox_role.yml"),
-        "schema: 1\ninstances:\n  multi: [\"app\"]\npaths: {}\n",
+        "schema: 1\ninstances:\n  multi: [\"app\"]\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\n",
     )
     .expect("metadata");
     let inventory = root.path().join("inventories/host_vars/localhost.yml");

@@ -239,7 +239,8 @@ async fn a_missing_providers_schema_is_a_notice() {
     std::fs::create_dir_all(&meta).expect("dirs");
     std::fs::write(
         meta.join("saltbox_role.yml"),
-        "schema: 1\ninstances:\n  single: \"app\"\npaths: {}\nrenamed_from:\n  \
+        "schema: 1\ninstances:\n  single: \"app\"\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\nrenamed_from:\n  \
          app_role_paths_folder:\n    - {name: \"anything\"}\n",
     )
     .expect("write");

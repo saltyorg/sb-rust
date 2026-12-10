@@ -245,7 +245,8 @@ fn an_old_name_the_pull_renames_fails_validation() {
     );
     world.sb.saltbox_remote.commit(
         "roles/whisparr/meta/saltbox_role.yml",
-        "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths: {}\nrenamed_from:\n  \
+        "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\nrenamed_from:\n  \
          whisparr_role_paths_folder:\n    - {name: \"whisparr_paths_folder\"}\n",
     );
     let inventory = world.saltbox().join("inventories/host_vars/localhost.yml");

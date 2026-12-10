@@ -702,14 +702,14 @@ fn renamed_and_ignored_variables_in_the_inventory() {
     );
     put(
         "roles/whisparr/meta/saltbox_role.yml",
-        "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths: {}\nrenamed_from:\n  \
-         whisparr_role_paths_folder:\n    - {name: \"whisparr_paths_folder\"}\n  \
-         whisparr_role_paths_location:\n    \
-         - {name: \"whisparr_paths_location\", instance: \"whisparr\"}\n",
+        "schema: 1\ninstances:\n  multi: [\"whisparr\"]\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\nrenamed_from:\n  \
+         whisparr_role_paths_folder:\n    - {name: \"whisparr_paths_folder\"}\n",
     );
     put(
         "roles/radarr/meta/saltbox_role.yml",
-        "schema: 1\ninstances:\n  multi: [\"radarr\"]\npaths: {}\n",
+        "schema: 1\ninstances:\n  multi: [\"radarr\"]\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\n",
     );
     put("roles/broken/meta/saltbox_role.yml", "schema: 2\n");
     put(
@@ -750,9 +750,6 @@ fn renamed_and_ignored_variables_in_the_inventory() {
     for line in [
         "inventories/host_vars/localhost.yml:3:1: whisparr_paths_folder: renamed to \
          whisparr_role_paths_folder (role whisparr)",
-        "inventories/host_vars/localhost.yml:4:1: whisparr_paths_location: now sets only the \
-         instance 'whisparr'; use whisparr_role_paths_location to set every instance (role \
-         whisparr)",
         "! inventories/host_vars/localhost.yml:5:1: whisparr-x_paths_folder: Ansible ignores \
          this key; use whisparr-x_paths_location to move the instance 'whisparr-x' (role \
          whisparr)",
@@ -761,4 +758,6 @@ fn renamed_and_ignored_variables_in_the_inventory() {
         assert!(text.contains(line), "{line}\n{text}");
     }
     assert!(!text.contains("broken_old"), "{text}");
+    // The instance whisparr's own location key is a valid override.
+    assert!(!text.contains("whisparr_paths_location"), "{text}");
 }

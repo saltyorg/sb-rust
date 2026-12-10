@@ -59,7 +59,7 @@ own limits.
 2. **Roles describe themselves in a metadata file** (D11):
    `roles/<role>/meta/saltbox_role.yml` declares the role's instances
    (`single` or `multi`), its folder and location as templates over fixed
-   placeholders, its sidecars and its renamed variables. Saltbox's
+   placeholders, and its renamed variables (D34). Saltbox's
    `saltbox_role_defaults` vars plugin turns it into the variables Ansible
    uses, so the file is the single source for both. saltbox-lint keeps
    roles in step with it in Saltbox's and Sandbox's CI. A role without the
@@ -339,9 +339,12 @@ it can't evaluate exactly is unknown.
     and overrides after a removal, so a removed role resolves as it did.
     Ansible never reads these files.
   - sb reads `schema:` first and supports version 1. Another version, a
-    malformed file (an unknown field, an unquoted value, a placeholder
-    outside the grammar or out of place) or a missing file makes that role
-    unknown, with one run-log record per role.
+    malformed file (an unknown field such as `sidecars`, an unquoted
+    value, a placeholder outside the grammar or out of place, a `paths`
+    that has neither both `folder` and `location` nor `shared_with`
+    alone) or a
+    missing file makes that role unknown, with one run-log record per
+    role.
   - sb implements schema 1 in its own types and never reads the JSON
     Schema file (D15).
 
@@ -469,14 +472,10 @@ when the checkout exists (not `roles_retired/`), and reports each top-level key 
   inventories/host_vars/localhost.yml:12:1: whisparr_paths_folder: renamed to whisparr_role_paths_folder (role whisparr)
   ```
 
-  An old name marked with `instance:` gets the meaning change instead:
-
-  ```
-  inventories/host_vars/localhost.yml:13:1: whisparr_paths_location: now sets only the instance 'whisparr'; use whisparr_role_paths_location to set every instance (role whisparr)
-  ```
-
-  It is an error even when that instance is the only one, as any other
-  outdated setting is. `sb update` runs validate-config after pulling
+  An old role-level key that is now an instance's own key, such as
+  `whisparr_paths_location` for the instance `whisparr`, is a valid
+  override: `renamed_from` doesn't list it, and sb reports nothing
+  (D34). `sb update` runs validate-config after pulling
   (ops spec, `sb update` step 11), so a user meets the error on the
   update that brings the rename.
 - **is `<instance>_paths_folder` for a configured instance of a `multi`
@@ -487,38 +486,8 @@ when the checkout exists (not `roles_retired/`), and reports each top-level key 
   ```
   inventories/host_vars/localhost.yml:14:1: sonarr-4k_paths_folder: Ansible ignores this key; use sonarr-4k_paths_location to move the instance 'sonarr-4k' (role sonarr)
   ```
-- **is `<parent>_<id>_paths_folder` where it now moves a sidecar's
-  data: a warning** that the data path changes, the data at the old path
-  isn't moved, and which location key keeps it (D16). Before the
-  metadata a sidecar's location read only its role-level folder key, so
-  a per-instance folder key moved nothing; now `{folder}` is
-  `role_var`'s `_<id>_paths_folder`, so it does. A location key pins the
-  path before and after: Saltbox's `role_var` gives the instance's
-  `<parent>_<id>_paths_location` first, then the role's
-  `<role>_role_<id>_paths_location`, on Saltbox's master and with the
-  metadata alike, and skips a key set to null
-  (docs/platform-notes/saltbox-role-paths.md). The change is kept (the
-  maintainer, 2026-12-09). The warning ships
-  through 1.0.x and is removed in a later release, after which the key
-  just works (D20):
-
-  ```
-  inventories/host_vars/localhost.yml:15:1: immich_postgres_paths_folder: now moves the data path of the sidecar 'postgres'; data at the old path isn't moved: set immich_postgres_paths_location to the old path to keep it (role immich)
-  ```
-
-  `<parent>` is each configured instance of the role that declares the
-  sidecar, as written or with `-` read as `_` (`role_var`'s two forms);
-  the advice names the location key in the form the file used. Only a
-  sidecar whose location template uses `{folder}` counts (a standard
-  sidecar's is its parent's location, which the key doesn't change), and
-  an instance whose file sets any of those location keys gets none. A
-  key set to null (YAML 1.1's empty, `~` or `null`, or a `!!null` tag,
-  as Ansible loads it) is one `role_var` skips: a null location key pins
-  nothing, and a null folder key gets no warning.
-- One finding per key: an old name is an issue even when it also has
-  one of the other two forms, and a sidecar's key that counts wins over
-  an instance whose name it also reads as (one that doesn't count, its
-  path pinned or not built from its folder, is left to that instance). Roles whose instances sb can't tell add
+- One finding per key: an old name is an issue even when it is also an
+  instance's ignored folder key. Roles whose instances sb can't tell add
   no warnings, with a run-log record; their instances are resolved only
   when the file sets a `_paths_folder` key no old name covers.
 
@@ -781,7 +750,7 @@ pub enum Verdict {
    legacy keys as errors. Every other existing announcement test passes
    unchanged.
 8. validate-config reports every renamed key as an error and each ignored
-   or newly effective key as a warning, with the messages above.
+   instance folder key as a warning, with the messages above.
 9. sb's resolver gives the same instances and locations as Ansible on
    the conformance corpus (D14), and `check` gives the expected outcome
    for every entry of the `conditions` corpus, both in sb's CI (D19).
@@ -813,11 +782,11 @@ metadata design:
 | D13 | The legacy keys in `check`; renamed variables | Both are errors |
 | D14 | Verification (supersedes D6 and slice 11) | A conformance corpus in Saltbox's and Sandbox's CI on every change; no daily drift job |
 | D15 | How sb gets the schema | sb implements schema 1 in code; published versions are frozen files in Saltbox, never copied |
-| D16 | Sidecar folders now set through `role_var` | Accepted; validate-config warns when a user has one set that now moves the sidecar's data, naming the location key that keeps it |
+| D16 | Sidecar folders now set through `role_var` | Accepted; validate-config warns when a user has one set that now moves the sidecar's data, naming the location key that keeps it. *Superseded by D34:* schema 1 has no sidecars, so a sidecar's keys stay in its role's defaults, as before the metadata |
 | D17 | Where the `conditions` contract for linters lives | In Saltbox's `schema/`, as frozen versioned files with their corpus, beside the role schema; read from the tree, never copied |
 | D18 | How the conformance corpus asks sb | `sb announcements resolve --json` (hidden) |
 | D19 | sb's own CI | Runs Saltbox's role conformance corpus and the `conditions` corpus from a Saltbox checkout on every sb change |
-| D20 | How long D16's warning stays | Through 1.0.x |
+| D20 | How long D16's warning stays | Through 1.0.x. *Superseded by D34,* with D16 |
 | D21 | How a file names its contract version | A top-level `schema:`; missing means 1 |
 | D22 | A file with an unsupported version, at run time | Its entries' conditions are unknown, so the entries are shown |
 | D23 | A removed role's metadata | Kept unchanged in `roles_retired/<role>.yml` with a `retired:` date; the resolver falls back to it |
@@ -842,8 +811,16 @@ Amendment 3, the maintainer's decisions of 2026-12-10 on `check`:
 | D32 | A merge key in an announcements file | Unsupported, and `check` says so (`ANN-E004`); a quoted `"<<"` key is an ordinary unknown key |
 | D33 | What else Ansible's loader refuses: an impossible plain date or timestamp, `!vault` on a non-string, a merge of a non-mapping, a bad `!!omap` or `!!pairs` item, plain `0b_` and `0x_`, a `=` or `<<` under `!`, `!unsafe` or `!vault` in any style | Refused too, as Ansible's loader refuses them (`ANN-F001` for `=` and `<<`, `ANN-F004` for the rest), but for the kept differences the YAML platform note lists |
 
-D7 (whisparr) is superseded too: whisparr gets metadata like any role,
-and its old keys are renamed. D8 holds: everything here lands before
+Amendment 4, the maintainer's decisions of 2026-12-10 on the final role
+metadata format:
+
+| # | Question | Decision |
+|---|---|---|
+| D34 | Schema 1 as Saltbox publishes it (supersedes D16 and D20) | Schema 1 kept, trimmed: `schema`; `instances` (`single` or `multi`); `paths` with both `folder` and `location`, or `shared_with` alone; `renamed_from` with `{name}` entries only (no `instance:`); `retired`. The placeholders are `{appdata}`, `{name}` and `{folder}`, only in a role's paths, and a location starts with `{appdata}/`. Sidecars, their fields and the `{parent.*}` placeholders are dropped, so validate-config's sidecar warning goes. Instance names users set keep Docker's rule; the metadata's own names follow schema 1's pattern. A metadata error fails Saltbox's whole run. An old role-level key that is now an instance's own key is a valid override, with no warning or error |
+
+D7 (whisparr) is superseded too: whisparr gets metadata like any role;
+its `whisparr_paths_folder` is renamed, and `whisparr_paths_location` is
+the own key of the instance named whisparr (D34). D8 holds: everything here lands before
 1.0.0 final.
 
 ## Known limits

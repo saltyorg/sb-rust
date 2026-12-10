@@ -145,6 +145,9 @@ Differences entries; CHANGELOG.
 
 ### Task 6: the metadata reader (S)
 
+*Sidecars and the `instance:` form below were dropped from schema 1
+(spec D34, 2026-12-10).*
+
 Schema 1's types and a strict reader in sb-config: `schema:` read first,
 version 1 only; known fields only; quoted strings; the placeholder
 grammar and where each placeholder may appear; `instances`, `paths` or
@@ -211,6 +214,10 @@ cost measured against the 50 ms budget; CHANGELOG.
 - Dependencies: Tasks 5 and 8. Review: `security-auditor` as well.
 
 ### Task 10: renamed and ignored variables (S)
+
+*The sidecar warning and the `instance:` form below were removed, and an
+old role-level key that is now an instance's own key isn't reported
+(spec D34, 2026-12-10).*
 
 validate-config's `localhost.yml` step reads every role's metadata
 (Saltbox's, and Sandbox's when present) and reports old names in

@@ -3,8 +3,9 @@
 //! `schema/saltbox_role.v1.md` and its JSON Schema, which sb never
 //! reads). Anything outside the format is a reason the role is unknown,
 //! never a guess: an unknown field, a value that isn't double-quoted, a
-//! tag, a placeholder outside the grammar or out of its place, or another
-//! version.
+//! tag, a placeholder outside the grammar or out of its place, a `paths`
+//! that has neither both `folder` and `location` nor `shared_with` alone,
+//! or another version.
 //!
 //! Why not serde: schema 1 turns on a scalar's style (double-quoted) and
 //! its tags, which serde's data model doesn't carry; Saltbox's files stay
@@ -31,14 +32,12 @@ pub enum Place {
     Retired,
 }
 
-/// A role's metadata, its defaults filled in.
+/// A role's metadata, as its file declares it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Metadata {
     pub instances: Instances,
     /// `None`: the role has no appdata folder.
     pub paths: Option<Paths>,
-    /// In the file's order.
-    pub sidecars: Vec<Sidecar>,
     /// In the file's order.
     pub renamed_from: Vec<Renamed>,
     /// The date a `roles_retired/` file says the role was removed.
@@ -58,7 +57,7 @@ pub enum Instances {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Paths {
     /// `<role>_role_paths_folder` and `<role>_role_paths_location`'s
-    /// defaults (`"{name}"` and `"{appdata}/{folder}"` when left out).
+    /// defaults, both written in the file.
     Own {
         folder: Template,
         location: Template,
@@ -67,34 +66,12 @@ pub enum Paths {
     SharedWith(String),
 }
 
-/// A role included as part of this one. `folder` and `location` are the
-/// paths keys it has: both, by the standard layout's defaults, unless the
-/// file keeps the sidecar's existing shape (only those it declares) or
-/// says it has no data (neither).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sidecar {
-    /// This role's name for it.
-    pub id: String,
-    /// The role included.
-    pub role: String,
-    pub name: Template,
-    pub folder: Option<Template>,
-    pub location: Option<Template>,
-}
-
 /// A variable of this role that replaced older names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Renamed {
     pub key: String,
-    pub old: Vec<OldName>,
-}
-
-/// An exact old name; with `instance`, also that instance's per-instance
-/// key, which still works for it alone.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OldName {
-    pub name: String,
-    pub instance: Option<String>,
+    /// The exact old names, in the file's order.
+    pub old: Vec<String>,
 }
 
 /// A template: literal text and placeholders.
@@ -108,9 +85,6 @@ pub enum Part {
     Appdata,
     Name,
     Folder,
-    ParentName,
-    ParentFolder,
-    ParentLocation,
 }
 
 impl Part {
@@ -121,16 +95,13 @@ impl Part {
             Self::Appdata => "{appdata}",
             Self::Name => "{name}",
             Self::Folder => "{folder}",
-            Self::ParentName => "{parent.name}",
-            Self::ParentFolder => "{parent.folder}",
-            Self::ParentLocation => "{parent.location}",
         })
     }
 }
 
 impl Template {
     /// `text` as a template, or the reason it isn't one: Jinja, a brace
-    /// that isn't one of the six placeholders, or a character outside
+    /// that isn't one of the three placeholders, or a character outside
     /// `[A-Za-z0-9_./-]`.
     ///
     /// # Errors
@@ -150,9 +121,6 @@ impl Template {
                     "{appdata}" => Part::Appdata,
                     "{name}" => Part::Name,
                     "{folder}" => Part::Folder,
-                    "{parent.name}" => Part::ParentName,
-                    "{parent.folder}" => Part::ParentFolder,
-                    "{parent.location}" => Part::ParentLocation,
                     _ => return Err(format!("`{written}` isn't a placeholder")),
                 });
                 rest = &rest[end..];
@@ -201,7 +169,7 @@ impl Template {
     }
 
     /// Whether it uses `placeholder`.
-    pub(crate) fn uses(&self, placeholder: &Part) -> bool {
+    fn uses(&self, placeholder: &Part) -> bool {
         self.0.contains(placeholder)
     }
 }
@@ -224,42 +192,20 @@ impl fmt::Display for Template {
 /// state").
 #[derive(Clone, Copy)]
 enum Field {
-    /// A relative folder.
-    Folder { sidecar: bool },
-    /// An absolute location; `folder`: whether `{folder}` has a value.
-    Location { sidecar: bool, folder: bool },
-    /// A sidecar's name: `{parent.name}` and text, no `/`.
-    Name,
+    /// A relative folder: `{name}` and text.
+    Folder,
+    /// An absolute location: `{appdata}/` first, then `{name}`,
+    /// `{folder}` and text.
+    Location,
 }
 
 /// The reason `template` can't fill `field`, as the rest of a message that
 /// names the field and the template: `: <reason>` or ` <reason>`.
 fn misplaced(template: &Template, field: Field) -> Option<String> {
-    let sidecar = match field {
-        Field::Folder { sidecar } | Field::Location { sidecar, .. } => sidecar,
-        Field::Name => true,
-    };
-    let parents = [Part::ParentName, Part::ParentFolder, Part::ParentLocation];
-    if !sidecar && let Some(parent) = parents.iter().find(|p| template.uses(p)) {
-        let written = parent.placeholder().unwrap_or_default();
-        return Some(format!(": only a sidecar can use `{written}`"));
-    }
     let components = template.components();
     match field {
-        Field::Name => {
-            if template
-                .parts()
-                .iter()
-                .any(|part| !matches!(part, Part::Text(_) | Part::ParentName))
-            {
-                return Some(": a name can only use `{parent.name}`".to_string());
-            }
-            if components.len() > 1 {
-                return Some(" has a `/`".to_string());
-            }
-        }
-        Field::Folder { .. } => {
-            if let Some(part) = [Part::Appdata, Part::Folder, Part::ParentLocation]
+        Field::Folder => {
+            if let Some(part) = [Part::Appdata, Part::Folder]
                 .iter()
                 .find(|p| template.uses(p))
             {
@@ -270,33 +216,18 @@ fn misplaced(template: &Template, field: Field) -> Option<String> {
                 return Some(" is absolute; a folder is relative".to_string());
             }
         }
-        Field::Location { sidecar, folder } => {
-            let starts = |part: &Part| {
-                matches!(part, Part::Appdata) || (sidecar && matches!(part, Part::ParentLocation))
-            };
+        Field::Location => {
             let first = components.first().map_or(&[][..], Vec::as_slice);
-            if !first.first().is_some_and(starts) {
-                return Some(if sidecar {
-                    " doesn't start with `{appdata}` or `{parent.location}`".to_string()
-                } else {
-                    " doesn't start with `{appdata}`".to_string()
-                });
+            if !matches!(first.first(), Some(Part::Appdata)) {
+                return Some(" doesn't start with `{appdata}`".to_string());
             }
             for (index, component) in components.iter().enumerate() {
-                if let Some(base) = component
-                    .iter()
-                    .find(|part| matches!(part, Part::Appdata | Part::ParentLocation))
-                    && (index > 0 || component.len() > 1)
-                {
-                    let written = base.placeholder().unwrap_or_default();
-                    return Some(format!(": `{written}` is only its first component"));
+                if component.contains(&Part::Appdata) && (index > 0 || component.len() > 1) {
+                    return Some(": `{appdata}` is only its first component".to_string());
                 }
             }
-            if components.len() == 1 && matches!(first, [Part::Appdata]) {
+            if components.len() == 1 {
                 return Some(" names no folder under it".to_string());
-            }
-            if !folder && template.uses(&Part::Folder) {
-                return Some(": there's no folder for `{folder}`".to_string());
             }
         }
     }
@@ -382,21 +313,10 @@ fn decode(root: &MarkedYamlOwned, role: &str, place: Place) -> Result<Metadata, 
     known(
         &fields,
         "",
-        &[
-            "schema",
-            "instances",
-            "paths",
-            "sidecars",
-            "renamed_from",
-            "retired",
-        ],
+        &["schema", "instances", "paths", "renamed_from", "retired"],
     )?;
     let instances = instances(field("instances").ok_or("there's no `instances`")?)?;
     let paths = field("paths").map(|node| paths(node, role)).transpose()?;
-    let sidecars = field("sidecars")
-        .map(sidecars)
-        .transpose()?
-        .unwrap_or_default();
     let renamed_from = field("renamed_from")
         .map(|node| renamed_from(node, role))
         .transpose()?
@@ -416,7 +336,6 @@ fn decode(root: &MarkedYamlOwned, role: &str, place: Place) -> Result<Metadata, 
     Ok(Metadata {
         instances,
         paths,
-        sidecars,
         renamed_from,
         retired,
     })
@@ -483,122 +402,23 @@ fn paths(node: &MarkedYamlOwned, role: &str) -> Result<Paths, String> {
         }
         return Ok(Paths::SharedWith(other));
     }
-    let folder = template_or(
-        field("folder"),
-        "paths.folder",
-        "{name}",
-        Field::Folder { sidecar: false },
-    )?;
-    let location = template_or(
-        field("location"),
-        "paths.location",
-        "{appdata}/{folder}",
-        Field::Location {
-            sidecar: false,
-            folder: true,
-        },
-    )?;
-    Ok(Paths::Own { folder, location })
+    let template = |key: &str, kind: Field| {
+        field(key)
+            .map(|node| template_of(node, &format!("paths.{key}"), kind))
+            .transpose()
+    };
+    let folder = template("folder", Field::Folder)?;
+    let location = template("location", Field::Location)?;
+    match (folder, location) {
+        (Some(folder), Some(location)) => Ok(Paths::Own { folder, location }),
+        (None, _) => Err(missing("folder")),
+        (_, None) => Err(missing("location")),
+    }
 }
 
-fn sidecars(node: &MarkedYamlOwned) -> Result<Vec<Sidecar>, String> {
-    let entries = mapping(node, "sidecars")?;
-    if entries.is_empty() {
-        return Err("`sidecars` is empty".to_string());
-    }
-    entries
-        .iter()
-        .map(|(id, value)| {
-            if !is_role_name(id) {
-                return Err(format!("`sidecars` has `{id}`, which isn't a role name"));
-            }
-            sidecar(id, value)
-        })
-        .collect()
-}
-
-fn sidecar(id: &str, node: &MarkedYamlOwned) -> Result<Sidecar, String> {
-    let at = format!("sidecars.{id}");
-    let fields = mapping(node, &at)?;
-    known(
-        &fields,
-        &at,
-        &["role", "name", "folder", "location", "shape", "data"],
-    )?;
-    let field = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| *v);
-    let role = field("role")
-        .map(|node| role_name(node, &format!("{at}.role")))
-        .transpose()?
-        .unwrap_or_else(|| id.to_string());
-    let existing = field("shape")
-        .map(
-            |node| match quoted(node, &format!("{at}.shape"))?.as_str() {
-                "existing" => Ok(true),
-                _ => Err(format!("`{at}.shape` can only be \"existing\"")),
-            },
-        )
-        .transpose()?
-        .unwrap_or(false);
-    let data = match field("data") {
-        None => true,
-        Some(node) => match &node.data {
-            YamlDataOwned::Representation(text, ScalarStyle::Plain, None) if text == "false" => {
-                false
-            }
-            _ => return Err(format!("`{at}.data` can only be `false`")),
-        },
-    };
-    let name = template_or(
-        field("name"),
-        &format!("{at}.name"),
-        &format!("{{parent.name}}-{id}"),
-        Field::Name,
-    )?;
-    if !data {
-        if let Some(key) = ["folder", "location"]
-            .iter()
-            .find(|key| field(key).is_some())
-        {
-            return Err(format!(
-                "`{at}` has `data: false` and `{key}`; a sidecar without data has no paths"
-            ));
-        }
-        return Ok(Sidecar {
-            id: id.to_string(),
-            role,
-            name,
-            folder: None,
-            location: None,
-        });
-    }
-    let path = |key: &str, default: String, field: Field| {
-        let at = format!("{at}.{key}");
-        match (fields.iter().find(|(k, _)| k == key), existing) {
-            (Some((_, node)), _) => template_of(node, &at, field).map(Some),
-            (None, true) => Ok(None),
-            (None, false) => template_checked(&default, &at, field).map(Some),
-        }
-    };
-    let folder = path(
-        "folder",
-        format!("{{parent.folder}}/{id}"),
-        Field::Folder { sidecar: true },
-    )?;
-    let location = path(
-        "location",
-        format!("{{parent.location}}/{id}"),
-        Field::Location {
-            sidecar: true,
-            folder: folder.is_some(),
-        },
-    )?;
-    Ok(Sidecar {
-        id: id.to_string(),
-        role,
-        name,
-        folder,
-        location,
-    })
+/// The reason for a `paths` without `key` or `shared_with`.
+fn missing(key: &str) -> String {
+    format!("`paths` has no `{key}`; it needs `folder` and `location`, or `shared_with`")
 }
 
 fn renamed_from(node: &MarkedYamlOwned, role: &str) -> Result<Vec<Renamed>, String> {
@@ -625,11 +445,11 @@ fn renamed_from(node: &MarkedYamlOwned, role: &str) -> Result<Vec<Renamed>, Stri
             if items.is_empty() {
                 return Err(format!("`{at}` lists no old name"));
             }
-            let mut old: Vec<OldName> = Vec::new();
+            let mut old: Vec<String> = Vec::new();
             for (index, item) in items.iter().enumerate() {
                 let here = format!("{at}[{index}]");
                 let fields = mapping(item, &here)?;
-                known(&fields, &here, &["name", "instance"])?;
+                known(&fields, &here, &["name"])?;
                 let field = |k: &str| fields.iter().find(|(f, _)| f == k).map(|(_, v)| *v);
                 let name_at = format!("{here}.name");
                 let name = quoted(
@@ -639,13 +459,10 @@ fn renamed_from(node: &MarkedYamlOwned, role: &str) -> Result<Vec<Renamed>, Stri
                 if !is_role_name(&name) {
                     return Err(format!("`{name_at}` `{name}` isn't a variable name"));
                 }
-                let instance = field("instance")
-                    .map(|node| instance(node, &format!("{here}.instance")))
-                    .transpose()?;
-                if old.iter().any(|seen| seen.name == name) {
+                if old.contains(&name) {
                     return Err(format!("`{at}` lists `{name}` twice"));
                 }
-                old.push(OldName { name, instance });
+                old.push(name);
             }
             Ok(Renamed {
                 key: key.clone(),
@@ -657,19 +474,18 @@ fn renamed_from(node: &MarkedYamlOwned, role: &str) -> Result<Vec<Renamed>, Stri
     for (index, entry) in renamed.iter().enumerate() {
         for old in &entry.old {
             let at = format!("renamed_from.{}", entry.key);
-            if renamed.iter().any(|other| other.key == old.name) {
+            if renamed.iter().any(|other| other.key == *old) {
                 return Err(format!(
-                    "`{at}` lists `{}`, which is also a key of `renamed_from`",
-                    old.name
+                    "`{at}` lists `{old}`, which is also a key of `renamed_from`"
                 ));
             }
             if let Some(earlier) = renamed[..index]
                 .iter()
-                .find(|other| other.old.iter().any(|seen| seen.name == old.name))
+                .find(|other| other.old.contains(old))
             {
                 return Err(format!(
-                    "`{at}` lists `{}`, which `renamed_from.{}` lists too",
-                    old.name, earlier.key
+                    "`{at}` lists `{old}`, which `renamed_from.{}` lists too",
+                    earlier.key
                 ));
             }
         }
@@ -677,30 +493,13 @@ fn renamed_from(node: &MarkedYamlOwned, role: &str) -> Result<Vec<Renamed>, Stri
     Ok(renamed)
 }
 
-/// The template at `node` for `field`, or `default` when there's none.
-fn template_or(
-    node: Option<&MarkedYamlOwned>,
-    at: &str,
-    default: &str,
-    field: Field,
-) -> Result<Template, String> {
-    match node {
-        Some(node) => template_of(node, at, field),
-        None => template_checked(default, at, field),
-    }
-}
-
-/// The double-quoted template at `node`, checked for `field`.
+/// The double-quoted template at `node` (`at`), checked for `field`.
 fn template_of(node: &MarkedYamlOwned, at: &str, field: Field) -> Result<Template, String> {
-    template_checked(&quoted(node, at)?, at, field)
-}
-
-/// `text` as a template for `field` at `at`.
-fn template_checked(text: &str, at: &str, field: Field) -> Result<Template, String> {
+    let text = quoted(node, at)?;
     if text.is_empty() {
         return Err(format!("`{at}` is empty"));
     }
-    let template = Template::parse(text).map_err(|reason| format!("`{at}` `{text}`: {reason}"))?;
+    let template = Template::parse(&text).map_err(|reason| format!("`{at}` `{text}`: {reason}"))?;
     match misplaced(&template, field) {
         Some(rest) => Err(format!("`{at}` `{text}`{rest}")),
         None => Ok(template),

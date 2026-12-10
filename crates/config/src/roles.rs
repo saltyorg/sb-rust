@@ -523,8 +523,7 @@ impl Scope<'_> {
     }
 
     /// Role `role`'s metadata template, its placeholders filled as schema
-    /// 1's placeholder table has them for a role's own paths (schema 1
-    /// refuses `{parent.*}` there).
+    /// 1's placeholder table has them.
     fn template(
         &self,
         role: &str,
@@ -542,11 +541,6 @@ impl Scope<'_> {
                 Part::Folder => {
                     let folder = format!("{role}_role_paths_folder");
                     text.push_str(&self.var(&Reference::bare(&folder), walk)?);
-                }
-                Part::ParentName | Part::ParentFolder | Part::ParentLocation => {
-                    return Err(unknown(&format!(
-                        "role {role}'s own paths use a `{{parent.*}}` placeholder"
-                    )));
                 }
             }
         }

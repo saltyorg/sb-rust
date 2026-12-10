@@ -1566,7 +1566,10 @@ impl Server {
 /// Schema 1 metadata of a multi role whose instances default to `role`,
 /// its folder its name under `{appdata}`.
 fn multi_role(role: &str) -> String {
-    format!("schema: 1\ninstances:\n  multi: [\"{role}\"]\npaths: {{}}\n")
+    format!(
+        "schema: 1\ninstances:\n  multi: [\"{role}\"]\npaths:\n  folder: \"{{name}}\"\n  \
+         location: \"{{appdata}}/{{folder}}\"\n"
+    )
 }
 
 const SALTBOX: crate::Checkout = crate::Checkout::Saltbox;
@@ -1661,8 +1664,8 @@ fn each_file_sees_its_own_checkouts_roles() {
 
 #[test]
 fn a_removed_role_resolves_through_its_retired_metadata() {
-    let retired =
-        "schema: 1\ninstances:\n  single: \"delugevpn\"\npaths: {}\nretired: \"2027-01-10\"\n";
+    let retired = "schema: 1\ninstances:\n  single: \"delugevpn\"\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\nretired: \"2027-01-10\"\n";
     let server = Server::new("", &[("roles_retired/delugevpn.yml", retired)]);
     let removed = Condition::Any(vec![
         Condition::Role(role("delugevpn")),

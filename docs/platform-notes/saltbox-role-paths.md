@@ -56,7 +56,8 @@ inventory or config files.
   `inventories/group_vars/all.yml`.
 - **whisparr:** its defaults read the old `whisparr_paths_location`
   through `| default(...)`, so that key moves `whisparr2` as well, unlike
-  every other role's per-instance key.
+  every other role's per-instance key. With the final metadata (below)
+  the shim is gone.
 
 ## Precedence with a metadata vars plugin
 
@@ -78,9 +79,12 @@ on invented inventories:
   an untagged string literally instead of templating it.
 
 Not checked: a run that includes Saltbox's real `saltbox_config` plugin,
-and sidecars declared with `shared_with` or `data: false`.
+and sidecars declared with `shared_with` or `data: false` (moot in the
+final format: schema 1 has no sidecars).
 
 ## A sidecar's location, before and with the metadata
+
+Superseded by the final format below: schema 1 has no sidecars.
 
 Verified 2026-12-09: `lookup('role_var', '_postgres_paths_location',
 role='immich')` with invented `localhost.yml` values, on Saltbox commit
@@ -106,3 +110,46 @@ feat/role-metadata branch.
   had no paths keys (immich's and paperless_ngx's redis,
   tubearchivist's redis and elasticsearch, koel's mariadb,
   unifi_network_application's and your_spotify's mongodb).
+
+## The final format (schema 1, trimmed)
+
+Verified 2026-12-10 on the `feat/role-metadata` branches: Saltbox
+commit 95774979 and Sandbox commit 1ba50404.
+
+**Method:** the files were read at those commits through GitHub's API:
+Saltbox's `schema/saltbox_role.v1.md`, `schema/saltbox_role.v1.schema.json`,
+`vars_plugins/saltbox_role_defaults.py`, the conformance corpus
+(`schema/conformance/` in Saltbox, `.github/conformance/` in Sandbox),
+and every `roles/<role>/meta/saltbox_role.yml` (53 in Saltbox, 171 in
+Sandbox; neither has a `roles_retired/` yet). Each role file was then
+read with sb's metadata reader, which accepted all of them. No Ansible
+run.
+
+- **Fields:** `schema` (the integer 1), `instances` (exactly one of
+  `single` and `multi`), `paths`, `renamed_from` and `retired`; any
+  other key fails, `sidecars` included. `paths` has both `folder` and
+  `location`, or `shared_with` alone; the plugin fails on a `paths`
+  with one of the two. A `renamed_from` entry is `{name: "<old>"}`,
+  nothing else.
+- **Placeholders:** `{appdata}`, `{name}` and `{folder}`, in a role's
+  `paths` only. A folder is relative and uses only `{name}`; a location
+  starts with `{appdata}/` and may use `{name}` and `{folder}`. The
+  `{parent.*}` placeholders are gone.
+- **Errors:** the vars plugin fails the whole Ansible run on any file
+  that breaks the format, including a `shared_with` that doesn't name a
+  `single` role with its own `folder` and `location`.
+- **Instance names:** `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, the pattern of the
+  plugin and the JSON Schema.
+- **Roles a role includes** (a database, a cache) are not in the
+  metadata: their keys stay in the including role's
+  `defaults/main.yml`. Sandbox's immich, for example, defaults
+  `immich_role_postgres_paths_location` to a path built from the
+  role-level `immich_role_postgres_paths_folder`, so a per-instance
+  `immich_postgres_paths_folder` doesn't move the database's data, as
+  before the metadata.
+- **Renamed keys:** an old name in `renamed_from` has no effect, and
+  Saltbox's and Sandbox's sanity checks fail while a user sets one. A
+  name that a role's `role_var` lookups read as a per-instance key, such
+  as `whisparr_paths_location` for the instance `whisparr`, is not a
+  rename and isn't listed. whisparr lists `whisparr_paths_folder`, which
+  no lookup reads.

@@ -29,15 +29,18 @@ pub const INVENTORY: &str = "sonarr_instances:\n  - sonarr-uhd\n";
 pub const METADATA: [(&str, &str); 3] = [
     (
         "roles/sonarr/meta/saltbox_role.yml",
-        "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths: {}\n",
+        "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\n",
     ),
     (
         "roles/radarr/meta/saltbox_role.yml",
-        "schema: 1\ninstances:\n  multi: [\"radarr\"]\npaths: {}\n",
+        "schema: 1\ninstances:\n  multi: [\"radarr\"]\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\n",
     ),
     (
         "roles_retired/delugevpn.yml",
-        "schema: 1\ninstances:\n  single: \"delugevpn\"\npaths: {}\nretired: \"2027-01-10\"\n",
+        "schema: 1\ninstances:\n  single: \"delugevpn\"\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\nretired: \"2027-01-10\"\n",
     ),
 ];
 

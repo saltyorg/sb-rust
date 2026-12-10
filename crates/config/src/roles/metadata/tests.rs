@@ -1,5 +1,5 @@
-//! Schema 1 on invented files: every field, its defaults, and each shape
-//! the format refuses (Saltbox's `schema/saltbox_role.v1.md` and its JSON
+//! Schema 1 on invented files: every field and each shape the format
+//! refuses (Saltbox's `schema/saltbox_role.v1.md` and its JSON
 //! Schema).
 
 use super::*;
@@ -34,11 +34,9 @@ fn a_whole_file_reads_into_sbs_types() {
     let metadata = valid(
         "immich",
         "---\nschema: 1\ninstances:\n  multi: [\"immich\"]\npaths:\n  folder: \"{name}\"\n  \
-         location: \"{appdata}/{folder}\"\nsidecars:\n  postgres:\n    \
-         name: \"{parent.name}-postgres\"\n    folder: \"{parent.name}\"\n    \
-         location: \"{appdata}/{folder}/postgres\"\n    shape: \"existing\"\n\
+         location: \"{appdata}/{folder}\"\n\
          renamed_from:\n  immich_role_paths_folder:\n    - {name: \"immich_paths_folder\"}\n    \
-         - {name: \"immich_old\", instance: \"immich\"}\n",
+         - {name: \"immich_old\"}\n",
     );
     assert_eq!(
         metadata,
@@ -48,25 +46,9 @@ fn a_whole_file_reads_into_sbs_types() {
                 folder: template("{name}"),
                 location: template("{appdata}/{folder}"),
             }),
-            sidecars: vec![Sidecar {
-                id: "postgres".into(),
-                role: "postgres".into(),
-                name: template("{parent.name}-postgres"),
-                folder: Some(template("{parent.name}")),
-                location: Some(template("{appdata}/{folder}/postgres")),
-            }],
             renamed_from: vec![Renamed {
                 key: "immich_role_paths_folder".into(),
-                old: vec![
-                    OldName {
-                        name: "immich_paths_folder".into(),
-                        instance: None,
-                    },
-                    OldName {
-                        name: "immich_old".into(),
-                        instance: Some("immich".into()),
-                    },
-                ],
+                old: vec!["immich_paths_folder".into(), "immich_old".into()],
             }],
             retired: None,
         }
@@ -86,14 +68,8 @@ fn templates_are_text_and_placeholders() {
         ]
     );
     assert_eq!(
-        template("{parent.location}/{parent.folder}/{parent.name}").parts(),
-        [
-            Part::ParentLocation,
-            Part::Text("/".into()),
-            Part::ParentFolder,
-            Part::Text("/".into()),
-            Part::ParentName,
-        ]
+        Template::parse("{parent.location}/a"),
+        Err("`{parent.location}` isn't a placeholder".into())
     );
     assert_eq!(
         template("{appdata}/{folder}").to_string(),
@@ -102,10 +78,11 @@ fn templates_are_text_and_placeholders() {
 }
 
 #[test]
-fn defaults_fill_what_a_file_leaves_out() {
+fn optional_fields_can_be_left_out() {
     let metadata = valid(
         "sonarr",
-        "schema: 1\ninstances:\n  single: \"sonarr\"\npaths: {}\n",
+        "schema: 1\ninstances:\n  single: \"sonarr\"\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\n",
     );
     assert_eq!(metadata.instances, Instances::Single("sonarr".into()));
     assert_eq!(
@@ -117,48 +94,11 @@ fn defaults_fill_what_a_file_leaves_out() {
     );
     let bare = valid("x", &with(""));
     assert_eq!(bare.paths, None, "no paths: no appdata folder");
-    assert!(bare.sidecars.is_empty() && bare.renamed_from.is_empty());
+    assert_eq!(bare.renamed_from, Vec::new());
     assert_eq!(
         valid("x", "schema: 1\ninstances:\n  multi: []\n").instances,
         Instances::Multi(Vec::new()),
         "users list their own"
-    );
-}
-
-#[test]
-fn a_sidecar_has_the_standard_layout_unless_it_keeps_its_shape() {
-    let metadata = valid(
-        "x",
-        &with(
-            "paths: {}\nsidecars:\n  redis: {}\n  db:\n    role: \"postgres\"\n    \
-             shape: \"existing\"\n    location: \"{parent.location}\"\n  nginx:\n    data: false\n",
-        ),
-    );
-    assert_eq!(
-        metadata.sidecars,
-        [
-            Sidecar {
-                id: "redis".into(),
-                role: "redis".into(),
-                name: template("{parent.name}-redis"),
-                folder: Some(template("{parent.folder}/redis")),
-                location: Some(template("{parent.location}/redis")),
-            },
-            Sidecar {
-                id: "db".into(),
-                role: "postgres".into(),
-                name: template("{parent.name}-db"),
-                folder: None,
-                location: Some(template("{parent.location}")),
-            },
-            Sidecar {
-                id: "nginx".into(),
-                role: "nginx".into(),
-                name: template("{parent.name}-nginx"),
-                folder: None,
-                location: None,
-            },
-        ]
     );
 }
 
@@ -211,10 +151,6 @@ fn only_known_fields() {
         ("other: \"a\"\n", "unknown field `other`"),
         ("paths:\n  base: \"a\"\n", "`paths`: unknown field `base`"),
         (
-            "sidecars:\n  redis:\n    image: \"a\"\n",
-            "`sidecars.redis`: unknown field `image`",
-        ),
-        (
             "renamed_from:\n  x_a:\n    - {name: \"b\", why: \"c\"}\n",
             "`renamed_from.x_a[0]`: unknown field `why`",
         ),
@@ -244,20 +180,8 @@ fn strings_are_double_quoted_and_untagged() {
         ),
         ("paths: [\"a\"]\n", "`paths` isn't a mapping"),
         (
-            "sidecars:\n  redis:\n    data: \"false\"\n",
-            "`sidecars.redis.data` can only be `false`",
-        ),
-        (
-            "sidecars:\n  redis:\n    data: true\n",
-            "`sidecars.redis.data` can only be `false`",
-        ),
-        (
             "paths:\n  shared_with: y\n",
             "`paths.shared_with` isn't a double-quoted string",
-        ),
-        (
-            "sidecars:\n  redis:\n    shape: \"new\"\n",
-            "`sidecars.redis.shape` can only be \"existing\"",
         ),
     ] {
         assert_eq!(invalid("x", &with(rest)), reason, "{rest}");
@@ -324,10 +248,6 @@ fn placeholders_follow_the_grammar_and_their_place() {
             "`paths.folder` `{appdata}`: a folder can't use `{appdata}`",
         ),
         (
-            "paths:\n  folder: \"{parent.name}\"\n",
-            "`paths.folder` `{parent.name}`: only a sidecar can use `{parent.name}`",
-        ),
-        (
             "paths:\n  location: \"/opt/{name}\"\n",
             "`paths.location` `/opt/{name}` doesn't start with `{appdata}`",
         ),
@@ -357,11 +277,11 @@ fn placeholders_follow_the_grammar_and_their_place() {
         ),
         (
             "paths:\n  folder: \"{parent.folder}\"\n",
-            "`paths.folder` `{parent.folder}`: only a sidecar can use `{parent.folder}`",
+            "`paths.folder` `{parent.folder}`: `{parent.folder}` isn't a placeholder",
         ),
         (
             "paths:\n  location: \"{appdata}/{parent.location}\"\n",
-            "`paths.location` `{appdata}/{parent.location}`: only a sidecar can use `{parent.location}`",
+            "`paths.location` `{appdata}/{parent.location}`: `{parent.location}` isn't a placeholder",
         ),
         (
             "paths:\n  folder: \"a/{folder}\"\n",
@@ -373,52 +293,8 @@ fn placeholders_follow_the_grammar_and_their_place() {
     // Where each is allowed.
     valid(
         "x",
-        &with(
-            "paths:\n  location: \"{appdata}/{name}/{folder}\"\nsidecars:\n  redis:\n    \
-             shape: \"existing\"\n    folder: \"{parent.folder}/r\"\n    \
-             location: \"{parent.location}/{folder}/{parent.name}\"\n",
-        ),
+        &with("paths:\n  folder: \"a/{name}\"\n  location: \"{appdata}/{name}/{folder}\"\n"),
     );
-}
-
-#[test]
-fn a_sidecars_placeholders_follow_its_rules() {
-    for (rest, reason) in [
-        (
-            "sidecars:\n  redis:\n    name: \"{parent.name}/r\"\n",
-            "`sidecars.redis.name` `{parent.name}/r` has a `/`",
-        ),
-        (
-            "sidecars:\n  redis:\n    name: \"{name}\"\n",
-            "`sidecars.redis.name` `{name}`: a name can only use `{parent.name}`",
-        ),
-        (
-            "sidecars:\n  redis:\n    shape: \"existing\"\n    location: \"{appdata}/{folder}\"\n",
-            "`sidecars.redis.location` `{appdata}/{folder}`: there's no folder for `{folder}`",
-        ),
-        (
-            "sidecars:\n  redis:\n    folder: \"{parent.location}/r\"\n",
-            "`sidecars.redis.folder` `{parent.location}/r`: a folder can't use `{parent.location}`",
-        ),
-        (
-            "sidecars:\n  redis:\n    location: \"a/b\"\n",
-            "`sidecars.redis.location` `a/b` doesn't start with `{appdata}` or `{parent.location}`",
-        ),
-        (
-            "sidecars:\n  redis:\n    location: \"{parent.folder}/b\"\n",
-            "`sidecars.redis.location` `{parent.folder}/b` doesn't start with `{appdata}` or `{parent.location}`",
-        ),
-        (
-            "sidecars:\n  redis:\n    data: false\n    location: \"{appdata}/r\"\n",
-            "`sidecars.redis` has `data: false` and `location`; a sidecar without data has no paths",
-        ),
-        (
-            "sidecars:\n  redis:\n    data: false\n    folder: \"a\"\n",
-            "`sidecars.redis` has `data: false` and `folder`; a sidecar without data has no paths",
-        ),
-    ] {
-        assert_eq!(invalid("x", &with(rest)), reason, "{rest}");
-    }
 }
 
 #[test]
@@ -438,7 +314,7 @@ fn renamed_from_lists_exact_old_names_as_mappings() {
         ),
         ("renamed_from: {}\n", "`renamed_from` is empty"),
         (
-            "renamed_from:\n  x_a:\n    - {instance: \"b\"}\n",
+            "renamed_from:\n  x_a:\n    - {}\n",
             "`renamed_from.x_a[0]` has no `name`",
         ),
         (
@@ -448,10 +324,6 @@ fn renamed_from_lists_exact_old_names_as_mappings() {
         (
             "renamed_from:\n  x_A:\n    - {name: \"b\"}\n",
             "`renamed_from` has `x_A`, which isn't a variable name",
-        ),
-        (
-            "renamed_from:\n  x_a:\n    - {name: \"b\", instance: \"-c\"}\n",
-            "`renamed_from.x_a[0].instance` `-c` isn't an instance name",
         ),
         (
             "renamed_from:\n  x_a:\n    - {name: \"x_b\"}\n  x_b:\n    - {name: \"c\"}\n",
@@ -506,19 +378,6 @@ fn retired_is_only_and_always_in_roles_retired() {
 }
 
 #[test]
-fn sidecar_ids_and_roles_are_role_names() {
-    assert_eq!(
-        invalid("x", &with("sidecars:\n  Redis: {}\n")),
-        "`sidecars` has `Redis`, which isn't a role name"
-    );
-    assert_eq!(
-        invalid("x", &with("sidecars:\n  redis:\n    role: \"a/b\"\n")),
-        "`sidecars.redis.role` `a/b` isn't a role name"
-    );
-    assert_eq!(invalid("x", &with("sidecars: {}\n")), "`sidecars` is empty");
-}
-
-#[test]
 fn a_file_that_isnt_there_or_isnt_yaml_is_a_reason() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("saltbox_role.yml");
@@ -532,7 +391,11 @@ fn a_file_that_isnt_there_or_isnt_yaml_is_a_reason() {
         reason.starts_with("it isn't YAML Ansible accepts: "),
         "{reason}"
     );
-    std::fs::write(&path, with("paths: {}\n")).expect("write");
+    std::fs::write(
+        &path,
+        with("paths:\n  folder: \"{name}\"\n  location: \"{appdata}/{folder}\"\n"),
+    )
+    .expect("write");
     assert!(read(&path, "x", Place::Live).is_ok());
 }
 
@@ -584,4 +447,37 @@ fn the_version_is_read_before_the_rest_of_the_format() {
         read(&path, "x", Place::Live),
         Err("`schema: 2` isn't a version sb supports".into())
     );
+}
+
+#[test]
+fn the_trimmed_format_refuses_what_saltbox_refuses() {
+    for (rest, reason) in [
+        (
+            "paths: {}\n",
+            "`paths` has no `folder`; it needs `folder` and `location`, or `shared_with`",
+        ),
+        (
+            "paths:\n  folder: \"{name}\"\n",
+            "`paths` has no `location`; it needs `folder` and `location`, or `shared_with`",
+        ),
+        (
+            "paths:\n  location: \"{appdata}/a\"\n",
+            "`paths` has no `folder`; it needs `folder` and `location`, or `shared_with`",
+        ),
+        ("sidecars:\n  redis: {}\n", "unknown field `sidecars`"),
+        (
+            "renamed_from:\n  x_a:\n    - {name: \"b\", instance: \"x\"}\n",
+            "`renamed_from.x_a[0]`: unknown field `instance`",
+        ),
+        (
+            "paths:\n  folder: \"{parent.name}\"\n  location: \"{appdata}/a\"\n",
+            "`paths.folder` `{parent.name}`: `{parent.name}` isn't a placeholder",
+        ),
+        (
+            "paths:\n  folder: \"a\"\n  location: \"{parent.location}/a\"\n",
+            "`paths.location` `{parent.location}/a`: `{parent.location}` isn't a placeholder",
+        ),
+    ] {
+        assert_eq!(invalid("x", &with(rest)), reason, "{rest}");
+    }
 }

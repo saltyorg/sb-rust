@@ -59,7 +59,8 @@ fn put(path: &Path, text: &str) {
 
 const SONARR: (&str, &str) = (
     "roles/sonarr/meta/saltbox_role.yml",
-    "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths: {}\n",
+    "schema: 1\ninstances:\n  multi: [\"sonarr\"]\npaths:\n  folder: \"{name}\"\n  \
+     location: \"{appdata}/{folder}\"\n",
 );
 
 /// The spec's example: a multi role's instances with their locations,
@@ -143,7 +144,8 @@ fn the_repository_says_whose_roles_they_are() {
         "",
         &[(
             "sandbox/roles/example/meta/saltbox_role.yml",
-            "schema: 1\ninstances:\n  single: \"example\"\npaths: {}\n",
+            "schema: 1\ninstances:\n  single: \"example\"\npaths:\n  folder: \"{name}\"\n  \
+             location: \"{appdata}/{folder}\"\n",
         )],
     );
     let sandbox = server
@@ -199,7 +201,8 @@ fn the_table_has_a_row_per_instance_and_escapes_the_callers_text() {
             SONARR,
             (
                 "roles/radarr/meta/saltbox_role.yml",
-                "schema: 1\ninstances:\n  multi: [\"radarr\"]\npaths: {}\n",
+                "schema: 1\ninstances:\n  multi: [\"radarr\"]\npaths:\n  folder: \"{name}\"\n  \
+                 location: \"{appdata}/{folder}\"\n",
             ),
         ],
     );
