@@ -426,7 +426,7 @@ fn a_location_defaults_to_the_metadatas_templates() {
         Ok("/opt/sonarr-4k".into()),
         "role_var reads no per-instance folder"
     );
-    let custom = "schema: 1\ninstances:\n  multi: [\"a\"]\npaths:\n  \
+    let custom = "schema: 1\ninstances:\n  multi: [\"a1\"]\npaths:\n  \
                   folder: \"{name}/cfg\"\n  location: \"{appdata}/apps/{folder}\"\n";
     assert_eq!(
         locate("", &[("a", custom)], "a", "a2"),
@@ -1079,4 +1079,58 @@ fn mappings_nest_at_most_16_deep() {
                 .into()
         )
     );
+}
+
+/// The Docker-name check by hand answers as regex's match of Docker's
+/// pattern, on every text of up to four of the characters that matter
+/// (30,941 of them) and on a few longer names.
+#[test]
+fn the_docker_name_check_is_dockers_pattern() {
+    let pattern = regex::Regex::new("^[A-Za-z0-9][A-Za-z0-9_.-]+$").expect("compiles");
+    let parts = [
+        "a", "Z", "0", "9", ".", "_", "-", " ", "\n", "é", "/", "+", "\0",
+    ];
+    let mut texts = vec![String::new()];
+    let mut last = texts.clone();
+    for _ in 0..4 {
+        last = last
+            .iter()
+            .flat_map(|text| parts.iter().map(move |part| format!("{text}{part}")))
+            .collect();
+        texts.extend(last.iter().cloned());
+    }
+    assert_eq!(texts.len(), 30_941);
+    texts.extend(
+        [
+            "sonarr",
+            "sonarr-4k",
+            "radarr_2.uhd",
+            "A-1_c",
+            "-sonarr",
+            ".sonarr",
+            "sonarr ",
+            "sonarr\u{2212}4k",
+        ]
+        .map(String::from),
+    );
+    for text in &texts {
+        assert_eq!(
+            super::is_docker_name(text),
+            pattern.is_match(text),
+            "{text:?}"
+        );
+    }
+}
+
+/// Docker's container-name rule, as the inventory's names and the role
+/// metadata's are checked: two characters at least, an ASCII letter or
+/// digit first, then those or `_`, `.` and `-`.
+#[test]
+fn docker_names_are_two_characters_at_least_of_dockers_classes() {
+    for name in ["ab", "a1", "9z", "a.b_c-d", "sonarr-4k"] {
+        assert!(super::is_docker_name(name), "{name}");
+    }
+    for name in ["", "a", "-a", ".a", "_a", "a b", "a/b", "é1", "aé"] {
+        assert!(!super::is_docker_name(name), "{name}");
+    }
 }

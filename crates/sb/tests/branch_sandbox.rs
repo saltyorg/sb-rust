@@ -201,9 +201,7 @@ fn the_sandbox_is_switched_and_owned_by_the_saltbox_user() {
         );
     let cache = sb_ansible::TagCache::load(&root);
     let entry = cache
-        .entry(&sb_ansible::Repo::sandbox(
-            checkout.parent().expect("appdata"),
-        ))
+        .entry(&sb_ansible::Repo::sandbox(&checkout))
         .expect("the tags cached");
     assert_eq!(entry.commit, develop);
     assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), develop);

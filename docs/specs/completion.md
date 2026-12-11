@@ -157,7 +157,10 @@ completion files in place.
   the earlier-word rule is dropped for it, as a listed difference.
 - **Cache location:** `<Saltbox root>/cache.json` (`SB_SALTBOX_DIR`
   moves it), keyed by Saltbox's root and `<server_appdata_path>/sandbox`
-  (cli-core's inventory read), through ansible's `TagCache::load`.
+  (cli-core's inventory read), or the Sandbox checkout `SB_SANDBOX_DIR`
+  names, as `sb install` and `sb update` key it, through ansible's
+  `TagCache::load`. *Amended 2026-12-11 by the announcement-conditions
+  spec (D14).*
 - **Budget:** a Tab-time run, cache read included (about 300 tags),
   within the 10 ms startup budget (CONSTRAINTS.md).
 - **Facts for `sb fact get` and `sb fact list`** (*added 2026-11-22*,

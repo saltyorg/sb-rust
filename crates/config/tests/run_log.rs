@@ -151,6 +151,7 @@ async fn files_issues_and_checks_are_logged_without_secrets() {
     let (_held, url) = refused();
     let settings = Settings {
         root: root.path().to_path_buf(),
+        sandbox_var: None,
         zoneinfo: Vec::new(),
         http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
         cloudflare_url: url.clone(),
@@ -234,6 +235,7 @@ async fn unknown_instances_are_logged_only_when_a_folder_key_needs_them() {
     let (_held, url) = refused();
     let settings = Settings {
         root: root.path().to_path_buf(),
+        sandbox_var: None,
         zoneinfo: Vec::new(),
         http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
         cloudflare_url: url.clone(),

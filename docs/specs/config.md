@@ -510,13 +510,15 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   announcement-conditions spec, "Renamed and ignored variables"): after
   the duplicate-key check, the step reads every role's
   `meta/saltbox_role.yml` (Saltbox's `roles/`, and Sandbox's when that
-  checkout exists; not `roles_retired/`) and reports each top-level key
+  checkout exists, at `<server_appdata_path>/sandbox` or
+  `SB_SANDBOX_DIR`; not `roles_retired/`) and reports each top-level key
   that is an old name in a role's `renamed_from` as an issue naming the
   new key, and a configured instance's `<instance>_paths_folder`, which
   Ansible ignores, as a warning. An old role-level key that is now an
   instance's own key is a valid override and gets neither (decision 14).
   Matching is by exact name. A metadata file sb can't read adds no
-  names, and the run log says so.
+  names, and the run log says so. *Amended 2026-12-11 by the
+  announcement-conditions spec (D14).*
 
 ### Differences from sb-go (the complete list)
 

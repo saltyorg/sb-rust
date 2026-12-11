@@ -821,7 +821,7 @@ mod tests {
             .expect("Saltbox's entry");
         assert_eq!(saltbox.commit, "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432");
         assert_eq!(saltbox.tags.len(), 7);
-        let sandbox = Repo::sandbox(Path::new("/opt"));
+        let sandbox = Repo::sandbox(Path::new("/opt/sandbox"));
         assert_eq!(
             cache.fresh(&sandbox, "5d3c1f0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"),
             Some(strings(&[
@@ -1106,7 +1106,7 @@ mod tests {
             strings(&["plex", "sonarr"])
         );
         assert_eq!(
-            cache.cached_tags(&Repo::sandbox(Path::new("/opt"))),
+            cache.cached_tags(&Repo::sandbox(Path::new("/opt/sandbox"))),
             Vec::<String>::new()
         );
         assert_eq!(
@@ -1114,7 +1114,7 @@ mod tests {
             strings(&["custom"])
         );
         assert_eq!(
-            cache.cached_tags(&Repo::sandbox(Path::new("/x"))),
+            cache.cached_tags(&Repo::sandbox(Path::new("/x/sandbox"))),
             Vec::<String>::new()
         );
     }

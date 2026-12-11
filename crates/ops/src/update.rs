@@ -29,7 +29,7 @@ pub use crate::branch::{BRANCH_FLAGS, BranchFlags};
 use crate::completions::{self, Refresh};
 use crate::discard::{self, Decision, DiscardFlag, Purpose};
 use crate::moved::{self, Left, Moved, TagDiff};
-use crate::{Checkout, configs};
+use crate::{Checkout, Checkouts, configs};
 
 /// The branch `update` resets to, unless the user keeps another (sb-go's
 /// `"master"`).
@@ -164,10 +164,9 @@ pub fn missing_answers(
 /// What update runs with.
 #[derive(Debug)]
 pub struct Update<'a> {
-    /// The Saltbox root: Saltbox's checkout, its config and tags cache;
-    /// Sandbox's checkout under its inventory's appdata path
-    /// ([`Checkout::path`]).
-    pub root: &'a Path,
+    /// The Saltbox root (Saltbox's checkout, its config and tags cache)
+    /// and Sandbox's checkout.
+    pub checkouts: &'a Checkouts,
     /// host's disk checks, and the paths they check (`/`, the appdata
     /// path, `/srv`).
     pub disk: &'a Disk,
@@ -258,8 +257,8 @@ pub async fn run(
         let current = repo.current_branch(&token).await?;
         Ok(Opened { repo, current })
     };
-    let saltbox = open(Checkout::Saltbox, &Checkout::Saltbox.path(update.root)).await;
-    let sandbox = open(Checkout::Sandbox, &Checkout::Sandbox.path(update.root)).await;
+    let saltbox = open(Checkout::Saltbox, update.checkouts.path(Checkout::Saltbox)).await;
+    let sandbox = open(Checkout::Sandbox, update.checkouts.path(Checkout::Sandbox)).await;
     let answer = update.args.branch_flags.answer();
     let (skip_git, discard_local) = (update.args.skip_git, update.args.discard.discard_local);
     // Under `--skip-git` nothing is asked (decision 41).
@@ -459,11 +458,11 @@ async fn checkouts_onward(
             [Checkout::Saltbox, Checkout::Sandbox]
                 .into_iter()
                 .map(|checkout| {
-                    announcements::load(&announcements::own_file(checkout, update.root))
+                    announcements::load(&announcements::own_file(checkout, update.checkouts))
                 })
                 .collect()
         };
-        let mut tags = TagCache::load(update.root);
+        let mut tags = TagCache::load(update.checkouts.root());
         let mut cache = Cache {
             tags: &mut tags,
             pulled,
@@ -472,7 +471,7 @@ async fn checkouts_onward(
         // the permissions (step 8), and only then, nothing having failed,
         // the tag caches (step 9a, decision 46).
         let dues = checkouts_step(steps, [saltbox, sandbox], update, &mut cache).await?;
-        secure_step(steps, update.root).await?;
+        secure_step(steps, update.checkouts.root()).await?;
         tag_steps(steps, &mut cache, update.ansible, shutdown, dues).await?;
         if skip_git {
             // The step says so, its one notice where to see them
@@ -496,8 +495,8 @@ async fn checkouts_onward(
             .zip(before)
             .collect();
         // One run's context: the resolver's inputs are read once, if at all.
-        let context = announcements::conditions::Context::new(update.root);
-        announcements::compare(steps, update.root, &context, before, None).await
+        let context = announcements::conditions::Context::new(update.checkouts);
+        announcements::compare(steps, update.checkouts, &context, before, None).await
     }
     .await;
     let announcements::Found { shown, listed } = found?;
@@ -601,7 +600,7 @@ async fn migrations(
     // The playbooks are attached and write on the normal screen: the live
     // tree is drawn again below them.
     steps.pause_below();
-    run_pending(&pending, update.root, update.ansible, shutdown, lines).await
+    run_pending(&pending, update.checkouts, update.ansible, shutdown, lines).await
 }
 
 /// `pending`'s names as the warnings and the run log give them: `<Repo>
@@ -664,7 +663,7 @@ pub(crate) fn warn_skipped(lines: &mut dyn Write, pending: &[Pending]) -> anyhow
 /// signal); `lines` that can't be written.
 pub(crate) async fn run_pending(
     pending: &[Pending],
-    root: &Path,
+    checkouts: &Checkouts,
     ansible: &Ansible,
     shutdown: &Shutdown,
     lines: &mut impl Write,
@@ -696,7 +695,7 @@ pub(crate) async fn run_pending(
         // ansible's lines on stdout, as `sb install`'s.
         let ran = ansible
             .run(
-                &migration.repo.playbooks(root),
+                &checkouts.playbooks(migration.repo),
                 Tags::Given(&tags),
                 &RunArgs::default(),
                 shutdown,
@@ -1079,11 +1078,11 @@ async fn checkouts_step(
             for notice in planned.flat_map(|(_, planned)| &planned.notices) {
                 step.info(notice);
             }
-            let user =
-                sb_config::user::saltbox_user(update.root).context("error getting saltbox user")?;
+            let user = sb_config::user::saltbox_user(update.checkouts.root())
+                .context("error getting saltbox user")?;
             let phases = git_phases(step, saltbox, sandbox, update, &user, cache).await?;
             reconcile_runtime(step, update.python, Some(&user)).await?;
-            Ok(phases.map(|phase| due(cache, update.root, phase)))
+            Ok(phases.map(|phase| due(cache, update.checkouts, phase)))
         })
         .await
 }
@@ -1276,8 +1275,8 @@ fn pulled(cache: &mut Cache<'_>, checkout: Checkout, old: String, new: String) -
 /// move, and its roles may have changed by hand; no tags are compared
 /// then. The old entry only when valid for the commit before the pull
 /// (decision 37), read before the rebuild writes over it.
-fn due(cache: &Cache<'_>, root: &Path, phase: Phase) -> Option<Due> {
-    let playbooks = phase.checkout.playbooks(root);
+fn due(cache: &Cache<'_>, checkouts: &Checkouts, phase: Phase) -> Option<Due> {
+    let playbooks = checkouts.playbooks(phase.checkout);
     let cached = cache
         .tags
         .entry(&playbooks)

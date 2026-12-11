@@ -34,4 +34,4 @@ pub mod setup;
 pub mod testing;
 pub mod update;
 
-pub use checkout::Checkout;
+pub use checkout::{Checkout, Checkouts};

@@ -432,6 +432,8 @@ pub fn load_here() -> Loaded {
     };
     load(&Settings {
         root: sb_cli_core::config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR")),
+        // motd.yml alone is read: no inventory, so no Sandbox roles.
+        sandbox_var: None,
         zoneinfo: Saltbox::zoneinfo_places(std::env::var_os("ZONEINFO")),
         http,
         // No request is made: `read_file` runs no credential check.
@@ -882,6 +884,7 @@ mod tests {
     fn settings(root: &Path) -> Settings {
         Settings {
             root: root.to_path_buf(),
+            sandbox_var: None,
             zoneinfo: Vec::new(),
             http: Http::new(&Proxy::Off, Duration::from_secs(1)).unwrap(),
             cloudflare_url: String::new(),

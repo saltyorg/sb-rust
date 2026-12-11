@@ -26,7 +26,7 @@ use sb_tui::Ending;
 use sb_tui::announcements::Entry;
 use sb_tui::markdown;
 
-use crate::Checkout;
+use crate::{Checkout, Checkouts};
 use conditions::{Conditions, Context, Unsupported};
 
 /// One entry of `announcements.yml`, as sb-go's `Announcement` type holds
@@ -889,7 +889,7 @@ pub(crate) type Before = Result<Option<Vec<Announcement>>, LoadError>;
 /// The step's quiet `Exit` (a step that can't fail otherwise).
 pub(crate) async fn compare(
     runner: &mut Runner,
-    root: &Path,
+    checkouts: &Checkouts,
     context: &Context,
     before: Vec<(Checkout, Before)>,
     since: Option<&str>,
@@ -903,7 +903,7 @@ pub(crate) async fn compare(
             let mut shown = Vec::new();
             let mut listed = Vec::new();
             for (checkout, before) in before {
-                let path = own_file(checkout, root);
+                let path = own_file(checkout, checkouts);
                 let skipped = |step: &mut Step, which: &str, err: &LoadError| {
                     step.warn(format!(
                         "{} announcements skipped: error loading {which} announcement file '{}': {err}",
@@ -953,10 +953,10 @@ pub(crate) async fn compare(
 pub(crate) const FILE: &str = "announcements.yml";
 
 /// `repo`'s own announcements file (ops spec, assumption 7 and
-/// "Announcements"): in its checkout under the Saltbox root `root`.
+/// "Announcements"): in its checkout, where `checkouts` has it.
 #[must_use]
-pub fn own_file(repo: Checkout, root: &Path) -> PathBuf {
-    repo.path(root).join(FILE)
+pub fn own_file(repo: Checkout, checkouts: &Checkouts) -> PathBuf {
+    checkouts.path(repo).join(FILE)
 }
 
 /// The repositories `sb announcements` reads, in the order shown: both,
@@ -964,8 +964,8 @@ pub fn own_file(repo: Checkout, root: &Path) -> PathBuf {
 const REPOS: [Checkout; 2] = [Checkout::Saltbox, Checkout::Sandbox];
 
 /// `sb announcements` (ops spec, "`sb announcements`"): the announcements
-/// of Saltbox and Sandbox that apply, each repository's own file under
-/// the Saltbox root `root` ([`own_file`]): on a terminal in tui's viewer,
+/// of Saltbox and Sandbox that apply, each repository's own file in its
+/// checkout ([`own_file`] of `checkouts`): on a terminal in tui's viewer,
 /// else inline, Saltbox's first, each labelled with its repository. It
 /// takes no flags of its own and calls nothing new: that is `sb update`'s
 /// word, which compares its files in-process (the maintainer,
@@ -981,7 +981,7 @@ const REPOS: [Checkout; 2] = [Checkout::Saltbox, Checkout::Sandbox];
 /// A failed write to stdout, the viewer's I/O error, or `Exit(130)` after
 /// Ctrl-C on it.
 pub async fn announcements(
-    root: &Path,
+    checkouts: &Checkouts,
     shutdown: &Shutdown,
     log: Option<&RunLog>,
 ) -> anyhow::Result<()> {
@@ -991,10 +991,10 @@ pub async fn announcements(
         .step(
             Labels::new("Reading announcements", "Read announcements"),
             async |step| {
-                let context = Context::new(root);
+                let context = Context::new(checkouts);
                 let mut listed = Vec::with_capacity(REPOS.len());
                 for repo in REPOS {
-                    let path = own_file(repo, root);
+                    let path = own_file(repo, checkouts);
                     let (outcome, after) = match load(&path) {
                         Ok(Some(after)) => ("loaded", Some(after)),
                         // A checkout that is there without its own file: one

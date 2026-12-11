@@ -2,7 +2,10 @@ use super::*;
 
 /// A context whose Saltbox root has no inventory.
 fn context() -> Context {
-    Context::new(Path::new("/nonexistent-invented-root"))
+    Context::new(&Checkouts::new(
+        Path::new("/nonexistent-invented-root"),
+        None,
+    ))
 }
 
 /// Shaped as Saltbox's own file (public GitHub, saltyorg/Saltbox
@@ -670,11 +673,11 @@ fn repos_are_named_as_sb_go_spells_them() {
 fn each_repository_has_its_own_file() {
     let root = tempfile::tempdir().expect("root");
     assert_eq!(
-        own_file(Checkout::Saltbox, root.path()),
+        own_file(Checkout::Saltbox, &Checkouts::new(root.path(), None)),
         root.path().join("announcements.yml")
     );
     assert_eq!(
-        own_file(Checkout::Sandbox, root.path()),
+        own_file(Checkout::Sandbox, &Checkouts::new(root.path(), None)),
         Path::new("/opt/sandbox/announcements.yml")
     );
     let inventory = root.path().join("inventories/host_vars");
@@ -686,7 +689,7 @@ fn each_repository_has_its_own_file() {
     )
     .expect("inventory");
     assert_eq!(
-        own_file(Checkout::Sandbox, root.path()),
+        own_file(Checkout::Sandbox, &Checkouts::new(root.path(), None)),
         appdata.join("sandbox/announcements.yml")
     );
 }

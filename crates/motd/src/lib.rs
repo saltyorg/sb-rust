@@ -1353,6 +1353,7 @@ mod tests {
         std::fs::write(dir.path().join("motd.yml"), file).unwrap();
         let settings = sb_config::run::Settings {
             root: dir.path().to_path_buf(),
+            sandbox_var: None,
             zoneinfo: Vec::new(),
             http: sb_config::http::Http::new(
                 &sb_config::http::Proxy::Off,

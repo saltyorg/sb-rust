@@ -1,5 +1,6 @@
-//! `sb-repo`: git on Saltbox's checkouts, Saltbox (`/srv/git/saltbox`) and
-//! Sandbox (`<server_appdata_path>/sandbox`) (repo spec). Every child is
+//! `sb-repo`: git on Saltbox's checkouts, Saltbox (`/srv/git/saltbox`,
+//! or `SB_SALTBOX_DIR`) and Sandbox (`<server_appdata_path>/sandbox`, or
+//! `SB_SANDBOX_DIR`), at the paths its callers give (repo spec). Every child is
 //! the host's git through sb-exec (decision 1): captures for the local
 //! reads, streams into term-ui steps for everything that changes the
 //! checkout. Why not gix or git2 (decision 1): gix has no checkout, reset,

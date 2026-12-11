@@ -20,10 +20,10 @@ use sb_completion::install::Paths;
 use sb_config::http;
 use sb_config::run::Settings;
 use sb_host::disk::{Disk, Stats};
-use sb_ops::Checkout;
 use sb_ops::completions::Refresh;
 use sb_ops::testing::{Host, Saltbox};
 use sb_ops::update::{self, Migrations, Update, UpdateArgs};
+use sb_ops::{Checkout, Checkouts};
 use sb_release::testing::{Answer, Fake, stand_in};
 use sb_release::{GithubRepo, Releases, SelfUpdate};
 use sb_repo::Answer as BranchAnswer;
@@ -114,6 +114,7 @@ impl World {
         let (cloudflare_url, dockerhub_url) = self.sb.check_urls();
         Settings {
             root: self.saltbox(),
+            sandbox_var: None,
             // No zone files, none of the host's: the world's timezone is
             // `auto`, which reads none.
             zoneinfo: Vec::new(),
@@ -234,7 +235,7 @@ impl World {
         let completion_paths = Paths::under(self.completion.path());
         let executable = Ok(self.executable());
         let update = Update {
-            root: &root,
+            checkouts: &Checkouts::new(&root, None),
             disk,
             disk_paths: &paths,
             releases: &self.releases,
@@ -603,7 +604,7 @@ async fn piped_with_every_flag_every_step_runs_in_order() {
     ] {
         let head = sb_ops::testing::git(&path, &["rev-parse", "HEAD"]);
         let entry = cache
-            .entry(&checkout.playbooks(&world.saltbox()))
+            .entry(&Checkouts::new(&world.saltbox(), None).playbooks(checkout))
             .expect("cached");
         assert_eq!(entry.commit, head, "{checkout:?}");
         assert!(entry.tags.contains(&"plex".to_owned()), "{checkout:?}");
@@ -2191,7 +2192,7 @@ async fn skip_git_leaves_both_checkouts_as_they_are() {
         (Checkout::Sandbox, world.sandbox()),
     ] {
         let entry = cache
-            .entry(&checkout.playbooks(&world.saltbox()))
+            .entry(&Checkouts::new(&world.saltbox(), None).playbooks(checkout))
             .expect("cached");
         assert_eq!(
             entry.commit,

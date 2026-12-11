@@ -1916,6 +1916,7 @@ fn validate_settings() -> anyhow::Result<sb_config::run::Settings> {
     };
     let settings = run::Settings {
         root: config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR")),
+        sandbox_var: sandbox_var(),
         zoneinfo: validators::Saltbox::zoneinfo_places(std::env::var_os("ZONEINFO")),
         http: http::Http::new(&http::Proxy::System, http::TIMEOUT).map_err(anyhow::Error::msg)?,
         cloudflare_url: service_url("CLOUDFLARE_BASE_URL")
@@ -1936,6 +1937,22 @@ fn backups_dir() -> std::path::PathBuf {
             sb_config::migrate::default_backups,
             std::path::PathBuf::from,
         )
+}
+
+/// Where the Saltbox root and both checkouts are, for every command that
+/// reads them: `SB_SALTBOX_DIR` and [`sandbox_var`] read here, at the
+/// edge, as every other variable sb reads (cli-core's `saltbox_dir` and
+/// `sandbox_dir`).
+fn checkouts() -> sb_ops::Checkouts {
+    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
+    sb_ops::Checkouts::new(&root, sandbox_var())
+}
+
+/// `SB_SANDBOX_DIR`'s value, the one place sb reads it: the Sandbox
+/// checkout when set and not empty (tests, debugging and CI; sudo's
+/// relaunch drops it).
+fn sandbox_var() -> Option<std::ffi::OsString> {
+    std::env::var_os("SB_SANDBOX_DIR")
 }
 
 /// `future` run on a current-thread runtime that isn't waited for after.

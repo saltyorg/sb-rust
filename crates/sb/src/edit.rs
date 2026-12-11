@@ -354,6 +354,7 @@ fn settings(root: PathBuf) -> anyhow::Result<run::Settings> {
     use sb_config::{cloudflare, dockerhub, http, validators};
     Ok(run::Settings {
         root,
+        sandbox_var: super::sandbox_var(),
         zoneinfo: validators::Saltbox::zoneinfo_places(std::env::var_os("ZONEINFO")),
         http: http::Http::new(&http::Proxy::Off, http::TIMEOUT).map_err(anyhow::Error::msg)?,
         cloudflare_url: cloudflare::BASE_URL.to_string(),

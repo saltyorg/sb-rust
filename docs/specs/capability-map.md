@@ -474,7 +474,10 @@ To discuss with the maintainer once every module is done, not before:
     stay with regex. An eighth since 2026-12-02: the name sb runs under
     (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, completion's `is_name`), checked in
     every command and every Tab (0.36 M instructions, 5% of `sb
-    version`).
+    version`). A ninth since 2026-12-11: Docker's container names
+    (`^[A-Za-z0-9][A-Za-z0-9_.-]+$`, sb-config's `is_docker_name`), for
+    the instance names users set and the role metadata's own, read in
+    every run that resolves roles.
   - **Size: the build profile stays as it is** (maintainer, 2026-11-17).
     The production binary of 90e9d4f is 20,303,872 bytes (11,843,920 on
     964f963). The growth is the features added since, spread over the

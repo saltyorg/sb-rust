@@ -72,7 +72,8 @@ own limits.
    everyone.
 4. **The checkouts are where sb already looks for them:**
    - Saltbox at the Saltbox root, or `SB_SALTBOX_DIR`;
-   - Sandbox at `<server_appdata_path>/sandbox`.
+   - Sandbox at `<server_appdata_path>/sandbox`, or `SB_SANDBOX_DIR`
+     (D14).
 
    During `update`, conditions are decided after both checkouts have moved
    (step 10), so they see the new role defaults.
@@ -506,8 +507,10 @@ sb's own CI (D18).
   repository would see them; `--json`.
 - **Inputs:** the checkouts, `localhost.yml` and the config files
   exactly as the
-  announcement gate reads them, so `SB_SALTBOX_DIR` points it at a test
-  tree.
+  announcement gate reads them, so `SB_SALTBOX_DIR` and
+  `SB_SANDBOX_DIR` point it at test trees. sudo's relaunch drops both
+  variables, so CI runs sb as root, or as
+  `sudo SB_SALTBOX_DIR=… SB_SANDBOX_DIR=… sb`.
 - **Output:** with `--json`, one object per ADR-034:
 
   ```json
@@ -780,7 +783,7 @@ metadata design:
 | D11 | The resolver's input | Each role's `meta/saltbox_role.yml` (schema 1), not its defaults. Variable names keep `role_var`'s scheme; only irregular names are renamed |
 | D12 | Templates (supersedes D4) | No library: users' values are literal text or bare variable references (D9) |
 | D13 | The legacy keys in `check`; renamed variables | Both are errors |
-| D14 | Verification (supersedes D6 and slice 11) | A conformance corpus in Saltbox's and Sandbox's CI on every change; no daily drift job |
+| D14 | Verification (supersedes D6 and slice 11) | A conformance corpus in Saltbox's and Sandbox's CI on every change; no daily drift job. In CI the Sandbox checkout isn't at `<server_appdata_path>/sandbox`, so `SB_SANDBOX_DIR` moves it, as `SB_SALTBOX_DIR` moves the Saltbox root |
 | D15 | How sb gets the schema | sb implements schema 1 in code; published versions are frozen files in Saltbox, never copied |
 | D16 | Sidecar folders now set through `role_var` | Accepted; validate-config warns when a user has one set that now moves the sidecar's data, naming the location key that keeps it. *Superseded by D34:* schema 1 has no sidecars, so a sidecar's keys stay in its role's defaults, as before the metadata |
 | D17 | Where the `conditions` contract for linters lives | In Saltbox's `schema/`, as frozen versioned files with their corpus, beside the role schema; read from the tree, never copied |
@@ -816,7 +819,7 @@ metadata format:
 
 | # | Question | Decision |
 |---|---|---|
-| D34 | Schema 1 as Saltbox publishes it (supersedes D16 and D20) | Schema 1 kept, trimmed: `schema`; `instances` (`single` or `multi`); `paths` with both `folder` and `location`, or `shared_with` alone; `renamed_from` with `{name}` entries only (no `instance:`); `retired`. The placeholders are `{appdata}`, `{name}` and `{folder}`, only in a role's paths, and a location starts with `{appdata}/`. Sidecars, their fields and the `{parent.*}` placeholders are dropped, so validate-config's sidecar warning goes. Instance names users set keep Docker's rule; the metadata's own names follow schema 1's pattern. A metadata error fails Saltbox's whole run. An old role-level key that is now an instance's own key is a valid override, with no warning or error |
+| D34 | Schema 1 as Saltbox publishes it (supersedes D16 and D20) | Schema 1 kept, trimmed: `schema`; `instances` (`single` or `multi`); `paths` with both `folder` and `location`, or `shared_with` alone; `renamed_from` with `{name}` entries only (no `instance:`); `retired`. The placeholders are `{appdata}`, `{name}` and `{folder}`, only in a role's paths, and a location starts with `{appdata}/`. Sidecars, their fields and the `{parent.*}` placeholders are dropped, so validate-config's sidecar warning goes. Instance names users set keep Docker's rule; the metadata's own names follow schema 1's pattern. *Amended 2026-12-11: Saltbox's schema 1 adopted Docker's rule for the metadata's names, `^[A-Za-z0-9][A-Za-z0-9_.-]+$`, two characters at least, so both follow the one rule.* A metadata error fails Saltbox's whole run. An old role-level key that is now an instance's own key is a valid override, with no warning or error |
 
 D7 (whisparr) is superseded too: whisparr gets metadata like any role;
 its `whisparr_paths_folder` is renamed, and `whisparr_paths_location` is

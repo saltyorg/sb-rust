@@ -467,7 +467,7 @@ fn the_role_rule_names_each_role_without_metadata() {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
         std::fs::write(
             path,
-            format!("schema: 1\ninstances:\n  single: \"x\"\n{extra}"),
+            format!("schema: 1\ninstances:\n  single: \"xx\"\n{extra}"),
         )
         .expect("write");
     };

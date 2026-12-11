@@ -561,14 +561,11 @@ fn known(fields: &[(String, &MarkedYamlOwned)], at: &str, allowed: &[&str]) -> R
     }
 }
 
-/// The double-quoted instance name at `node`:
-/// `^[A-Za-z0-9][A-Za-z0-9_.-]*$`.
+/// The double-quoted instance name at `node`, one Docker accepts as a
+/// container name (sb-config's `is_docker_name`).
 fn instance(node: &MarkedYamlOwned, at: &str) -> Result<String, String> {
     let name = quoted(node, at)?;
-    let mut chars = name.chars();
-    let valid = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
-    if valid {
+    if super::is_docker_name(&name) {
         Ok(name)
     } else {
         Err(format!("`{at}` `{name}` isn't an instance name"))

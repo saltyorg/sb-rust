@@ -7,7 +7,6 @@
 //! share.
 
 use std::io::Write;
-use std::path::Path;
 
 use anyhow::Context as _;
 use sb_ansible::{Ansible, TagCache};
@@ -18,8 +17,8 @@ use sb_python_env::{Env, reconcile_runtime};
 use sb_repo::{Answer, Choice, Repo, branch_choice, branch_notices};
 use sb_term_ui::{Labels, Options, PromptError, Runner, Step};
 
-use crate::Checkout;
 use crate::discard::{self, Purpose};
+use crate::{Checkout, Checkouts};
 
 /// The flag that answers the branch commands' local changes question
 /// (ops decision 42).
@@ -169,8 +168,8 @@ impl<F> std::fmt::Debug for Asked<'_, F> {
     }
 }
 
-/// The branch command for `checkout`, under the Saltbox directory `root`:
-/// the checkout opened, `name` checked (repo's `check_branch_name`), the
+/// The branch command for `checkout`, where `checkouts` has it: the
+/// checkout opened, `name` checked (repo's `check_branch_name`), the
 /// Saltbox user read (config's `saltbox_user`), then the local changes
 /// the switch would discard (decision 42: `--discard-local`, else
 /// `asked.ask`; no terminal, a refusal naming them and
@@ -188,15 +187,15 @@ impl<F> std::fmt::Debug for Asked<'_, F> {
 /// block shown by the runner).
 pub async fn run(
     checkout: Checkout,
-    root: &Path,
+    checkouts: &Checkouts,
     name: &str,
     tools: Tools<'_>,
     shutdown: &Shutdown,
     asked: Asked<'_, impl FnOnce(&str, &str, &'static str) -> Result<bool, PromptError>>,
 ) -> anyhow::Result<()> {
-    let repo = Repo::open(checkout.name(), checkout.path(root))?;
+    let repo = Repo::open(checkout.name(), checkouts.path(checkout))?;
     repo.check_branch_name(name, &shutdown.token()).await?;
-    let owner = sb_config::user::saltbox_user(root)?;
+    let owner = sb_config::user::saltbox_user(checkouts.root())?;
     let current = repo.current_branch(&shutdown.token()).await?;
     let (doing, then) = (
         format!("switching to '{name}'"),
@@ -236,7 +235,7 @@ pub async fn run(
         owner: &owner,
         notice: decision.notice.as_deref(),
     };
-    let result = switch(&mut runner, &switching, root, tools).await;
+    let result = switch(&mut runner, &switching, checkouts, tools).await;
     runner.finish();
     Ok(result?)
 }
@@ -265,7 +264,7 @@ struct Switching<'a> {
 async fn switch(
     runner: &mut Runner,
     switching: &Switching<'_>,
-    root: &Path,
+    checkouts: &Checkouts,
     tools: Tools<'_>,
 ) -> Result<(), Exit> {
     let Switching {
@@ -290,12 +289,12 @@ async fn switch(
             if checkout == Checkout::Saltbox {
                 reconcile_runtime(step, tools.python, Some(owner)).await?;
             }
-            let mut cache = TagCache::load(root);
+            let mut cache = TagCache::load(checkouts.root());
             tags(
                 step,
                 &mut cache,
                 tools.ansible,
-                &checkout.playbooks(root),
+                &checkouts.playbooks(checkout),
                 repo,
             )
             .await?;

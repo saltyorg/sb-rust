@@ -180,6 +180,10 @@ pub fn apply_sb_env(cmd: &mut std::process::Command) {
     // theme file would be `/opt/sb/config.toml`: `SB_CONFIG` above keeps
     // it off the host, not this.)
     cmd.env("SB_SALTBOX_DIR", none.join("no-saltbox"));
+    // Nor a Sandbox checkout the developer's shell points at: Sandbox
+    // under the test root's appdata path; tests that move it set their
+    // own.
+    cmd.env_remove("SB_SANDBOX_DIR");
     // Nor the host's backups: motd.yml's migration copies the original
     // under the test's directory; tests that read the copy set their own.
     cmd.env("SB_BACKUPS_DIR", test_log_dir().join("backups"));

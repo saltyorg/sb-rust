@@ -813,7 +813,11 @@ boundaries that callers match on.
   2026-11-03 (config spec, one Saltbox root; config plan Task 3).*
   `SB_ANSIBLE_PLAYBOOK` replaces `/usr/local/bin/ansible-playbook` (tests
   and debugging; unset or empty means the default; sudo drops it).
-  *Amended 2026-11-13 by the ansible spec.*
+  *Amended 2026-11-13 by the ansible spec.* `SB_SANDBOX_DIR` moves the
+  Sandbox checkout from `<server_appdata_path>/sandbox` for every
+  command that reads it (tests, debugging and CI, as `SB_SALTBOX_DIR`;
+  unset or empty means the default; sudo drops it too). *Amended
+  2026-12-11 by the announcement-conditions spec (D14).*
   Startup warnings (theme file, colour profile) show once, in the first
   run, and go to the run log in the run that has one. Config is read
   up to 1 MiB, the inventory whole (`read_inventory`: it is as long as

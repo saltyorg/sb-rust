@@ -55,6 +55,7 @@ fn saltbox_root() -> tempfile::TempDir {
 fn settings(root: &Path) -> Settings {
     Settings {
         root: root.to_path_buf(),
+        sandbox_var: None,
         zoneinfo: Vec::new(),
         http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
         // Never asked: accounts.yml has no credentials.

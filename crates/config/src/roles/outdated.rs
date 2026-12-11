@@ -11,6 +11,7 @@
 //! [`Roles::metadata`] records why in the run log.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -57,14 +58,22 @@ type Read<'r> = (&'r Roles, String, Rc<Metadata>);
 
 /// The findings for `localhost.yml` (`file`, relative to the Saltbox root
 /// `root`), whose pre-pass is `prepared` and whose duplicate keys and
-/// syntax were checked already. The file's keys are read only when some
+/// syntax were checked already; Sandbox's roles are at `sandbox_var`
+/// (`SB_SANDBOX_DIR`'s value) when set and not empty, else under the
+/// inventory's appdata path. The file's keys are read only when some
 /// role has metadata, and its values (the resolver's instances) only when
 /// it sets a `_paths_folder` key no old name covers.
-pub(crate) fn check(root: &Path, file: &str, prepared: &Prepared) -> Found {
+pub(crate) fn check(
+    root: &Path,
+    sandbox_var: Option<OsString>,
+    file: &str,
+    prepared: &Prepared,
+) -> Found {
     let saltbox = Roles::saltbox(root);
-    let sandbox_root =
-        sb_cli_core::config::appdata_path(&sb_cli_core::config::inventory_path(root))
-            .join("sandbox");
+    let sandbox_root = sb_cli_core::config::sandbox_dir(
+        sandbox_var,
+        &sb_cli_core::config::appdata_path(&sb_cli_core::config::inventory_path(root)),
+    );
     let sandbox = Roles::sandbox(&sandbox_root, root);
     let mut declared: Vec<(&Roles, String)> = role_names(root)
         .into_iter()

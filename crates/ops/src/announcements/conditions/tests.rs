@@ -1,12 +1,16 @@
 use super::*;
 use std::path::Path;
 
+use crate::Checkouts;
 use crate::announcements::{Announcement, parse_file};
 
 /// A context whose Saltbox root isn't there: `{appdata}` and roles are
 /// unknown.
 fn context() -> Context {
-    Context::new(Path::new("/nonexistent-invented-root"))
+    Context::new(&Checkouts::new(
+        Path::new("/nonexistent-invented-root"),
+        None,
+    ))
 }
 
 /// The entry list decided with [`context`].
@@ -1348,7 +1352,10 @@ fn a_run_shares_one_budget_across_its_patterns() {
     let decision = super::decide(&list, &context, crate::Checkout::Saltbox);
     assert_eq!(decision.verdict, Unknown, "the second reads only two");
     assert_eq!(context.remaining(), 0);
-    let context = super::Context::new(Path::new("/nonexistent-invented-root"));
+    let context = super::Context::new(&Checkouts::new(
+        Path::new("/nonexistent-invented-root"),
+        None,
+    ));
     context.entries.set(20);
     let one = [Condition::FileMatch(under(dir.path(), &[".*\\.none"]))];
     assert_eq!(
@@ -1383,7 +1390,7 @@ fn inventory(text: Option<&str>) -> (tempfile::TempDir, Context) {
         std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
         std::fs::write(file, text).expect("inventory");
     }
-    let context = Context::new(dir.path());
+    let context = Context::new(&Checkouts::new(dir.path(), None));
     (dir, context)
 }
 
@@ -1557,7 +1564,7 @@ impl Server {
     /// `condition`'s verdict for an entry of `repo`'s file, and the path
     /// that gave it, in a run of its own.
     fn decided(&self, repo: crate::Checkout, condition: &Condition) -> (Verdict, Option<PathBuf>) {
-        let context = Context::new(self.root.path());
+        let context = Context::new(&Checkouts::new(self.root.path(), None));
         let decision = super::decide(std::slice::from_ref(condition), &context, repo);
         (decision.verdict, decision.deciding.and_then(|d| d.path))
     }
@@ -1738,7 +1745,7 @@ fn a_role_patterns_budget_is_shared_by_its_instances() {
     }
     let none = Condition::FileMatch(pattern(Base::Role(role("sonarr")), &[".*\\.none"]));
     let decided = |entries: usize| {
-        let context = Context::new(server.root.path());
+        let context = Context::new(&Checkouts::new(server.root.path(), None));
         let before = context.remaining();
         let verdict =
             super::decide_capped(std::slice::from_ref(&none), &context, SALTBOX, entries).verdict;

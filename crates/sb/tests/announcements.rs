@@ -113,14 +113,18 @@ impl Files {
     /// stand-in as the playbook and on `PATH`, the run log in `logs` if
     /// given.
     fn run_logged(&self, args: &[&str], logs: Option<&Path>) -> Output {
+        let logs: Vec<(&str, &Path)> = logs.into_iter().map(|dir| ("SB_LOG_DIR", dir)).collect();
+        self.run_with(args, &logs)
+    }
+
+    /// `sb announcements <args>` as [`Files::run`], with `envs` set too.
+    fn run_with(&self, args: &[&str], envs: &[(&str, &Path)]) -> Output {
         let sb = env!("CARGO_BIN_EXE_sb");
         let mut cmd = Command::new("setsid");
         common::apply_sb_env(&mut cmd);
         cmd.env("SB_ANSIBLE_PLAYBOOK", self.path("ansible-playbook"));
         cmd.env("SB_SALTBOX_DIR", self.dir.path());
-        if let Some(logs) = logs {
-            cmd.env("SB_LOG_DIR", logs);
-        }
+        cmd.envs(envs.iter().copied());
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs = vec![self.dir.path().to_path_buf()];
         dirs.extend(std::env::split_paths(&path));
@@ -1289,6 +1293,72 @@ fn the_binhex_example_follows_an_instance_of_any_name() {
     );
 }
 
+/// `SB_SANDBOX_DIR` moves the Sandbox checkout from
+/// `<server_appdata_path>/sandbox`: its announcements and its roles are
+/// read there, and not at the default place.
+#[test]
+fn sb_sandbox_dir_moves_the_sandbox_checkout() {
+    if !root_gate::requested() {
+        return;
+    }
+    let files = Files::new();
+    files.saltbox_file(SALTBOX_ONE);
+    // A Sandbox checkout with its role and file, and a decoy at the
+    // default place with others, read only while the variable is unset.
+    let sandbox = |dir: &Path, role: &str, announcements: &str| {
+        let meta = dir.join("roles").join(role).join("meta");
+        std::fs::create_dir_all(&meta).expect("role");
+        std::fs::write(
+            meta.join("saltbox_role.yml"),
+            format!(
+                "schema: 1\ninstances:\n  single: \"{role}\"\npaths:\n  folder: \"{{name}}\"\n  \
+                 location: \"{{appdata}}/{{folder}}\"\n"
+            ),
+        )
+        .expect("metadata");
+        std::fs::write(dir.join("announcements.yml"), announcements).expect("sandbox file");
+    };
+    let elsewhere = files.path("checkouts/sandbox");
+    sandbox(&elsewhere, "lumen", SANDBOX);
+    let decoy = "announcements:\n  - date: \"2026-05-02\"\n    title: \"Decoy news\"\n    \
+                 message: From the default place.\n";
+    let decoy_shown = "# Sandbox Announcement - May 2, 2026\n\nFrom the default place.\n";
+    sandbox(&files.path("appdata/sandbox"), "glimmer", decoy);
+    let moved = [("SB_SANDBOX_DIR", elsewhere.as_path())];
+    let resolve = ["resolve", "--repo", "sandbox", "lumen", "glimmer", "--json"];
+    let appdata = files.path("appdata").display().to_string();
+    let found = |role: &str| {
+        format!(
+            "{{\"role\":\"{role}\",\"instances\":[{{\"name\":\"{role}\",\
+             \"location\":\"{appdata}/{role}\"}}]}}"
+        )
+    };
+    let unknown = |role: &str| {
+        format!("{{\"role\":\"{role}\",\"unknown\":\"no roles directory has role {role}\"}}")
+    };
+    let answers = |lumen: String, glimmer: String| {
+        format!("{{\"schema\":1,\"appdata\":\"{appdata}\",\"roles\":[{lumen},{glimmer}]}}\n")
+    };
+
+    let out = files.run_with(&[], &moved);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("{SALTBOX_ONE_SHOWN}\n{SANDBOX_SHOWN}")
+    );
+    let out = files.run_with(&resolve, &moved);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(stdout(&out), answers(found("lumen"), unknown("glimmer")));
+
+    // Unset, Sandbox is `<appdata>/sandbox`: the decoy's file and role.
+    let out = files.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(stdout(&out), format!("{SALTBOX_ONE_SHOWN}\n{decoy_shown}"));
+    let out = files.run(&resolve);
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert_eq!(stdout(&out), answers(unknown("lumen"), found("glimmer")));
+}
+
 /// `sb announcements` and `preview` show and hide the same entries by
 /// their conditions (the announcement-conditions spec, "Deciding an
 /// entry" and "Where it applies").
@@ -1660,7 +1730,7 @@ fn check_names_roles_without_metadata() {
     files.sandbox_repository(None, text);
     let put = |path: PathBuf| {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
-        std::fs::write(path, "schema: 1\ninstances:\n  single: \"x\"\n").expect("metadata");
+        std::fs::write(path, "schema: 1\ninstances:\n  single: \"xx\"\n").expect("metadata");
     };
     put(files.path("roles/sonarr/meta/saltbox_role.yml"));
     put(files.path("appdata/sandbox/roles/extra/meta/saltbox_role.yml"));

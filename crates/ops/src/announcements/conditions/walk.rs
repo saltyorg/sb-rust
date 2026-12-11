@@ -14,7 +14,7 @@ use std::rc::Rc;
 use sb_config::roles::{Resolver, Roles};
 
 use super::Verdict;
-use crate::Checkout;
+use crate::{Checkout, Checkouts};
 
 /// Directory entries a pattern condition reads at most (the spec's
 /// "Limits"). Past it, a pattern with no match is unknown.
@@ -31,7 +31,7 @@ pub const MAX_RUN_ENTRIES: usize = 100_000;
 /// read.
 #[derive(Debug)]
 pub struct Context {
-    root: PathBuf,
+    checkouts: Checkouts,
     resolver: Resolver,
     appdata: OnceCell<Result<PathBuf, Rc<str>>>,
     /// Each checkout's roles, as its entries see them: Saltbox's, and
@@ -47,12 +47,13 @@ pub struct Context {
 }
 
 impl Context {
-    /// The context for the Saltbox root `root`; nothing is read yet.
+    /// The context for `checkouts`' Saltbox root and checkouts; nothing is
+    /// read yet.
     #[must_use]
-    pub fn new(root: &Path) -> Self {
+    pub fn new(checkouts: &Checkouts) -> Self {
         Self {
-            root: root.to_path_buf(),
-            resolver: Resolver::new(root),
+            checkouts: checkouts.clone(),
+            resolver: Resolver::new(checkouts.root()),
             appdata: OnceCell::new(),
             roles: [OnceCell::new(), OnceCell::new()],
             located: [RefCell::default(), RefCell::default()],
@@ -117,10 +118,12 @@ impl Context {
             return found.clone();
         }
         let roles = self.roles[slot].get_or_init(|| {
-            let saltbox = Checkout::Saltbox.path(&self.root);
+            let saltbox = self.checkouts.path(Checkout::Saltbox);
             match repo {
-                Checkout::Saltbox => Roles::saltbox(&saltbox),
-                Checkout::Sandbox => Roles::sandbox(&Checkout::Sandbox.path(&self.root), &saltbox),
+                Checkout::Saltbox => Roles::saltbox(saltbox),
+                Checkout::Sandbox => {
+                    Roles::sandbox(self.checkouts.path(Checkout::Sandbox), saltbox)
+                }
             }
         });
         let logged = |instance: Option<&str>, reason: Rc<str>| {

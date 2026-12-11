@@ -7,7 +7,6 @@ use std::io::{IsTerminal as _, Write as _};
 use std::path::Path;
 
 use sb_cli_core::cancel::Shutdown;
-use sb_cli_core::config;
 use sb_cli_core::log::RunLog;
 
 /// `sb announcements`. The runtime is built here, after parsing, as for
@@ -18,8 +17,10 @@ use sb_cli_core::log::RunLog;
 ///
 /// sb-ops' command's: a failed write, the viewer's.
 pub fn announcements(shutdown: &Shutdown, log: Option<&RunLog>) -> anyhow::Result<()> {
-    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
-    super::block_on(sb_ops::announcements::announcements(&root, shutdown, log))?
+    let checkouts = super::checkouts();
+    super::block_on(sb_ops::announcements::announcements(
+        &checkouts, shutdown, log,
+    ))?
 }
 
 /// `sb announcements preview`: sb-ops' preview at `since`, `repo` alone if
@@ -36,10 +37,10 @@ pub fn preview(
     shutdown: &Shutdown,
     log: Option<&RunLog>,
 ) -> anyhow::Result<()> {
-    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
+    let checkouts = super::checkouts();
     let ansible = super::ansible::ansible();
     let preview = sb_ops::announcements::preview::Preview {
-        root: &root,
+        checkouts: &checkouts,
         since,
         repo,
         run_migrations,
@@ -80,9 +81,9 @@ pub fn check(
     repo: Option<sb_ops::Checkout>,
     shutdown: &Shutdown,
 ) -> anyhow::Result<()> {
-    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
+    let checkouts = super::checkouts();
     let check = sb_ops::announcements::check::Check {
-        root: &root,
+        checkouts: &checkouts,
         file,
         repo,
     };
@@ -101,10 +102,10 @@ pub fn check(
 ///
 /// sb-ops' resolve's fatal error, with stdout empty; a failed write.
 pub fn resolve(roles: &[String], repo: sb_ops::Checkout, json: bool) -> anyhow::Result<()> {
-    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
+    let checkouts = super::checkouts();
     let answers =
         sb_ops::announcements::resolve::resolve(&sb_ops::announcements::resolve::Resolve {
-            root: &root,
+            checkouts: &checkouts,
             roles,
             repo,
         })?;

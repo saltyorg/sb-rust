@@ -4,6 +4,7 @@
 //! settings and calls `run`; nothing is decided twice.
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -122,6 +123,11 @@ fn schema_missing(schema: &str) -> String {
 pub struct Settings {
     /// The Saltbox root (`SB_SALTBOX_DIR` or `/srv/git/saltbox`).
     pub root: PathBuf,
+    /// `SB_SANDBOX_DIR`'s value, read by the binary: the Sandbox checkout
+    /// when set and not empty, else `<server_appdata_path>/sandbox`, as
+    /// the inventory says when the file is checked (cli-core's
+    /// `sandbox_dir`).
+    pub sandbox_var: Option<OsString>,
     /// The zoneinfo places for `timezone` (`validators::Saltbox::zoneinfo_places`).
     pub zoneinfo: Vec<PathBuf>,
     pub http: Http,
@@ -140,6 +146,7 @@ impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Settings")
             .field("root", &self.root)
+            .field("sandbox_var", &self.sandbox_var)
             .field("zoneinfo", &self.zoneinfo)
             .field(
                 "cloudflare_url",
@@ -687,7 +694,12 @@ fn check_parsed(
         // The inventory: its renamed and ignored variables, which the
         // roles' metadata names (the config spec, decision 13).
         Ok(None) if file.path == INVENTORY => {
-            let found = crate::roles::outdated::check(&settings.root, file.path, &prepared);
+            let found = crate::roles::outdated::check(
+                &settings.root,
+                settings.sandbox_var.clone(),
+                file.path,
+                &prepared,
+            );
             Checked {
                 report: Report {
                     issues: found.issues,
@@ -1121,6 +1133,7 @@ mod tests {
         let mut runner = Runner::start("sb validate-config", shutdown, None, options);
         let settings = Settings {
             root: root.to_path_buf(),
+            sandbox_var: None,
             zoneinfo: Vec::new(),
             http,
             cloudflare_url: format!("{}/client/v4/", fake.url()),
@@ -1146,6 +1159,7 @@ mod tests {
         let mut runner = Runner::start("sb validate-config", &shutdown, None, options);
         let settings = Settings {
             root: root.to_path_buf(),
+            sandbox_var: None,
             zoneinfo: Vec::new(),
             http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
             cloudflare_url: format!("{}/client/v4/", fake.url()),
@@ -1429,6 +1443,7 @@ mod tests {
     fn settings_debug_keeps_url_credentials_out() {
         let settings = Settings {
             root: "/srv/git/saltbox".into(),
+            sandbox_var: None,
             zoneinfo: Vec::new(),
             http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
             cloudflare_url: "https://u:cf-pass-zz@cf.example.com/client/v4/".to_string(),
@@ -1925,6 +1940,7 @@ mod tests {
     fn settings_on(root: &std::path::Path, fake: &Fake) -> Settings {
         Settings {
             root: root.to_path_buf(),
+            sandbox_var: None,
             zoneinfo: Vec::new(),
             http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
             cloudflare_url: format!("{}/client/v4/", fake.url()),
@@ -2427,6 +2443,7 @@ mod tests {
         let mut runner = Runner::start("sb validate-config", &Shutdown::new(), None, options);
         let settings = Settings {
             root: root.path().to_path_buf(),
+            sandbox_var: None,
             zoneinfo: Vec::new(),
             http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
             cloudflare_url: format!("{}/client/v4/", fake.url()),

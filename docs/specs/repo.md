@@ -7,7 +7,9 @@ task.
 Module of the approved capability map (`repo`), build order step 2
 (`host` → `repo`, `release`). It is the one place sb runs git on
 Saltbox's checkouts: Saltbox (`/srv/git/saltbox`) and Sandbox
-(`<server_appdata_path>/sandbox`). Its first users are `sb branch` and
+(`<server_appdata_path>/sandbox`, or `SB_SANDBOX_DIR` in tests,
+debugging and CI; *amended 2026-12-11 by the announcement-conditions
+spec, D14*). Its first users are `sb branch` and
 `sb branch-sandbox` (ops), then `sb update` (ops) and `sb setup`'s clone
 (ops). It builds host's ownership part, which names `repo` its first user
 (host decision 1).
@@ -21,7 +23,10 @@ Saltbox's checkouts: Saltbox (`/srv/git/saltbox`) and Sandbox
    works because Saltbox adds `/srv/git/saltbox`, sb's own checkout and
    `<appdata>/sandbox` to root's global `safe.directory`
    (https://raw.githubusercontent.com/saltyorg/Saltbox/master/roles/pre_tasks/tasks/subtasks/git.yml).
-   sb doesn't add its own.
+   sb doesn't add its own. That list covers only the default Sandbox
+   path: a checkout `SB_SANDBOX_DIR` moves elsewhere is one git refuses
+   as root unless root owns it or the caller lists it (*amended
+   2026-12-11*).
 3. **The remotes are Saltbox's public https GitHub repositories** and the
    default branch is `master` for both. A user can change a remote; sb
    uses whatever `origin` is.

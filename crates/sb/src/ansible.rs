@@ -12,6 +12,7 @@ use sb_cli_core::config;
 use sb_cli_core::exit::Exit;
 use sb_cli_core::log::RunLog;
 use sb_cli_core::theme;
+use sb_ops::Checkout;
 
 /// `ansible-playbook`: Saltbox's, or `SB_ANSIBLE_PLAYBOOK`'s program in its
 /// place (tests and debugging; empty means unset; sudo drops it, as
@@ -78,9 +79,10 @@ pub fn install(
     shutdown: &Shutdown,
     log: Option<&RunLog>,
 ) -> anyhow::Result<()> {
-    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
+    let checkouts = super::checkouts();
+    let root = checkouts.root().to_path_buf();
     let appdata = config::appdata_path(&config::inventory_path(&root));
-    let repos = Repos::new(&root, &appdata);
+    let repos = Repos::new(&root, &appdata, checkouts.path(Checkout::Sandbox));
     let ansible = ansible();
     let _children = sb_exec::on_forced_exit(shutdown);
     super::block_on(async {
@@ -183,9 +185,10 @@ async fn check_tags(
 /// during a listing (cli-core then shows it and ends sb by the signal);
 /// stdout that can't be written.
 pub fn list(args: &ListArgs, shutdown: &Shutdown, log: Option<&RunLog>) -> anyhow::Result<()> {
-    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
+    let checkouts = super::checkouts();
+    let root = checkouts.root().to_path_buf();
     let appdata = config::appdata_path(&config::inventory_path(&root));
-    let repos = Repos::new(&root, &appdata);
+    let repos = Repos::new(&root, &appdata, checkouts.path(Checkout::Sandbox));
     let ansible = ansible();
     let _children = sb_exec::on_forced_exit(shutdown);
     super::block_on(async {

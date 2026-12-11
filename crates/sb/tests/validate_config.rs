@@ -679,6 +679,79 @@ fn json_notes_a_copied_default_and_hides_its_credentials() {
     }
 }
 
+/// `SB_SANDBOX_DIR` moves the Sandbox checkout whose roles' renamed keys
+/// validate-config reports: found there, and not at
+/// `<server_appdata_path>/sandbox`.
+#[test]
+fn sb_sandbox_dir_moves_the_sandbox_roles() {
+    if !root_gate::requested() {
+        return;
+    }
+    let root = saltbox_root("valid").expect("root");
+    let put = |relative: &str, text: &str| {
+        let path = root.path().join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, text).expect("write");
+    };
+    put(
+        "inventories/group_vars/all.yml",
+        sb_ops::testing::SALTBOX_ALL_YML,
+    );
+    put(
+        "checkouts/sandbox/roles/lumen/meta/saltbox_role.yml",
+        "schema: 1\ninstances:\n  single: \"lumen\"\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\nrenamed_from:\n  \
+         lumen_role_paths_folder:\n    - {name: \"lumen_folder\"}\n",
+    );
+    // A decoy at the default place, read only while the variable is
+    // unset: its ignored key is a warning, so that run still passes.
+    put(
+        "appdata/sandbox/roles/decoy/meta/saltbox_role.yml",
+        "schema: 1\ninstances:\n  multi: [\"decoy\"]\npaths:\n  folder: \"{name}\"\n  \
+         location: \"{appdata}/{folder}\"\n",
+    );
+    put(
+        "inventories/host_vars/localhost.yml",
+        &format!(
+            "server_appdata_path: \"{}\"\nlumen_folder: invented\n\
+             decoy_instances: [decoy, decoy-x]\ndecoy-x_paths_folder: invented\n",
+            root.path().join("appdata").display()
+        ),
+    );
+    let renamed = "inventories/host_vars/localhost.yml:2:1: lumen_folder: renamed to \
+                   lumen_role_paths_folder (role lumen)";
+    let ignored = "! inventories/host_vars/localhost.yml:4:1: decoy-x_paths_folder: Ansible \
+                   ignores this key; use decoy-x_paths_location to move the instance \
+                   'decoy-x' (role decoy)";
+    let fake = healthy();
+    let run = |sandbox: Option<&std::path::Path>| {
+        let logs = tempfile::tempdir().expect("logs");
+        let mut cmd = common::sb();
+        cmd.arg("validate-config")
+            .env("SB_SALTBOX_DIR", root.path())
+            .env("SB_LOG_DIR", logs.path())
+            .env("CLOUDFLARE_BASE_URL", format!("{}/client/v4/", fake.url()))
+            .env(
+                "SB_DOCKERHUB_URL",
+                format!("{}/v2/users/login/", fake.url()),
+            );
+        if let Some(sandbox) = sandbox {
+            cmd.env("SB_SANDBOX_DIR", sandbox);
+        }
+        cmd.output().expect("run sb")
+    };
+    let out = run(Some(&root.path().join("checkouts/sandbox")));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains(renamed), "{text}");
+    assert!(!text.contains("decoy-x_paths_folder"), "{text}");
+    let out = run(None);
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(!text.contains("lumen_folder"), "{text}");
+    assert!(text.contains(ignored), "{text}");
+}
+
 /// Renamed and ignored variables in `localhost.yml` (the
 /// announcement-conditions spec, "Renamed and ignored variables"): an
 /// old name a role's metadata lists is an issue naming the new key, with

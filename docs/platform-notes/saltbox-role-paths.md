@@ -114,7 +114,9 @@ feat/role-metadata branch.
 ## The final format (schema 1, trimmed)
 
 Verified 2026-12-10 on the `feat/role-metadata` branches: Saltbox
-commit 95774979 and Sandbox commit 1ba50404.
+commit 95774979 and Sandbox commit 1ba50404. The instance-name pattern
+was verified again 2026-12-11 at Saltbox commit ef5b649a; commit
+30b2cc8f made it Docker's.
 
 **Method:** the files were read at those commits through GitHub's API:
 Saltbox's `schema/saltbox_role.v1.md`, `schema/saltbox_role.v1.schema.json`,
@@ -138,8 +140,10 @@ run.
 - **Errors:** the vars plugin fails the whole Ansible run on any file
   that breaks the format, including a `shared_with` that doesn't name a
   `single` role with its own `folder` and `location`.
-- **Instance names:** `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, the pattern of the
-  plugin and the JSON Schema.
+- **Instance names:** `^[A-Za-z0-9][A-Za-z0-9_.-]+$`, the pattern of the
+  plugin and the JSON Schema: Docker's rule for container names
+  (`RestrictedNamePattern` in moby's `daemon/names/names.go`), so two
+  characters at least.
 - **Roles a role includes** (a database, a cache) are not in the
   metadata: their keys stay in the including role's
   `defaults/main.yml`. Sandbox's immich, for example, defaults

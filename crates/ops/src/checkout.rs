@@ -1,9 +1,11 @@
 //! The two checkouts ops' commands work on (ops spec, assumption 7):
 //! Saltbox's, at the Saltbox root, and Sandbox's, under the inventory's
-//! appdata path. One type for the branch commands, `update` and the
-//! announcements (module build M85: `branch::Checkout`, M79, and
-//! `announcements::Repo`, M74, merged).
+//! appdata path or at `SB_SANDBOX_DIR`. One type for the branch
+//! commands, `update` and the announcements (module build M85:
+//! `branch::Checkout`, M79, and `announcements::Repo`, M74, merged), and
+//! [`Checkouts`], where both are.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use sb_cli_core::config;
@@ -13,7 +15,8 @@ use sb_cli_core::config;
 pub enum Checkout {
     /// Saltbox's own checkout, the Saltbox directory itself.
     Saltbox,
-    /// The Sandbox checkout, `<server_appdata_path>/sandbox`.
+    /// The Sandbox checkout, `<server_appdata_path>/sandbox` or
+    /// `SB_SANDBOX_DIR`.
     Sandbox,
 }
 
@@ -46,27 +49,54 @@ impl Checkout {
             Self::Sandbox => "sb branch-sandbox",
         }
     }
+}
 
-    /// Its playbook repository for ansible (the tags cache, the
-    /// migrations), at [`Checkout::path`].
+/// Where both checkouts are, decided once by the caller: Saltbox at the
+/// Saltbox root, Sandbox at `<server_appdata_path>/sandbox` unless the
+/// binary's `SB_SANDBOX_DIR` moves it. ops reads no variable itself; the
+/// binary passes the value in, as it passes `SB_SALTBOX_DIR`'s root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkouts {
+    root: PathBuf,
+    sandbox: PathBuf,
+}
+
+impl Checkouts {
+    /// The checkouts of the Saltbox root `root`: Sandbox at `sandbox_var`
+    /// (`SB_SANDBOX_DIR`'s value) when set and not empty, else under the
+    /// inventory's appdata path (as sb finds its theme; cli-core's
+    /// `appdata_path` and `sandbox_dir`).
     #[must_use]
-    pub fn playbooks(self, root: &Path) -> sb_ansible::Repo {
-        match self {
-            Self::Saltbox => sb_ansible::Repo::saltbox(root),
-            Self::Sandbox => {
-                sb_ansible::Repo::sandbox(&config::appdata_path(&config::inventory_path(root)))
-            }
+    pub fn new(root: &Path, sandbox_var: Option<OsString>) -> Self {
+        let appdata = config::appdata_path(&config::inventory_path(root));
+        Self {
+            root: root.to_path_buf(),
+            sandbox: config::sandbox_dir(sandbox_var, &appdata),
         }
     }
 
-    /// Where it is, under the Saltbox directory `root`: `root` itself, or
-    /// the Sandbox under the inventory's appdata path (as sb finds its
-    /// theme; cli-core's `appdata_path`).
+    /// The Saltbox root: Saltbox's checkout, its inventory and config.
     #[must_use]
-    pub fn path(self, root: &Path) -> PathBuf {
-        match self {
-            Self::Saltbox => root.to_path_buf(),
-            Self::Sandbox => config::appdata_path(&config::inventory_path(root)).join("sandbox"),
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Where `checkout` is.
+    #[must_use]
+    pub fn path(&self, checkout: Checkout) -> &Path {
+        match checkout {
+            Checkout::Saltbox => &self.root,
+            Checkout::Sandbox => &self.sandbox,
+        }
+    }
+
+    /// `checkout`'s playbook repository for ansible (the tags cache, the
+    /// migrations), at [`Checkouts::path`].
+    #[must_use]
+    pub fn playbooks(&self, checkout: Checkout) -> sb_ansible::Repo {
+        match checkout {
+            Checkout::Saltbox => sb_ansible::Repo::saltbox(&self.root),
+            Checkout::Sandbox => sb_ansible::Repo::sandbox(&self.sandbox),
         }
     }
 }
@@ -97,18 +127,44 @@ mod tests {
             "server_appdata_path: /data/appdata\n",
         )
         .expect("inventory");
-        assert_eq!(Checkout::Saltbox.path(&root), root);
-        assert_eq!(
-            Checkout::Sandbox.path(&root),
-            Path::new("/data/appdata/sandbox")
-        );
-        // ansible's playbooks are in the same two places.
-        for checkout in [Checkout::Saltbox, Checkout::Sandbox] {
-            assert_eq!(checkout.playbooks(&root).dir(), checkout.path(&root));
+        for unset in [None, Some(OsString::new())] {
+            let checkouts = Checkouts::new(&root, unset);
+            assert_eq!(checkouts.root(), root);
+            assert_eq!(checkouts.path(Checkout::Saltbox), root);
+            assert_eq!(
+                checkouts.path(Checkout::Sandbox),
+                Path::new("/data/appdata/sandbox")
+            );
+            // ansible's playbooks are in the same two places.
+            for checkout in [Checkout::Saltbox, Checkout::Sandbox] {
+                assert_eq!(
+                    checkouts.playbooks(checkout).dir(),
+                    checkouts.path(checkout)
+                );
+            }
         }
+        let checkouts = Checkouts::new(&root, None);
         assert_eq!(
-            Checkout::Sandbox.playbooks(&root).kind(),
+            checkouts.playbooks(Checkout::Sandbox).kind(),
             sb_ansible::Kind::Sandbox
+        );
+    }
+
+    /// `SB_SANDBOX_DIR`'s value, passed in, moves Sandbox's checkout and
+    /// its playbooks; Saltbox's stays at the root.
+    #[test]
+    fn the_sandbox_checkout_moves_with_the_value_passed_in() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let checkouts = Checkouts::new(root, Some("/work/sandbox".into()));
+        assert_eq!(checkouts.path(Checkout::Saltbox), root);
+        assert_eq!(
+            checkouts.path(Checkout::Sandbox),
+            Path::new("/work/sandbox")
+        );
+        assert_eq!(
+            checkouts.playbooks(Checkout::Sandbox).dir(),
+            Path::new("/work/sandbox")
         );
     }
 }

@@ -4,7 +4,6 @@
 //! for Saltbox's runtime and `ansible-playbook` for the tags.
 
 use sb_cli_core::cancel::Shutdown;
-use sb_cli_core::config;
 use sb_cli_core::log::RunLog;
 use sb_ops::Checkout;
 use sb_ops::branch::{Asked, Tools};
@@ -23,7 +22,7 @@ pub fn branch(
     shutdown: &Shutdown,
     log: Option<&RunLog>,
 ) -> anyhow::Result<()> {
-    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
+    let checkouts = super::checkouts();
     let ansible = super::ansible::ansible();
     super::python_env::with_env(log, false, |python, _| {
         let tools = Tools {
@@ -49,7 +48,7 @@ pub fn branch(
             lines: &mut crate::stderr(),
         };
         super::block_on(sb_ops::branch::run(
-            checkout, &root, name, tools, shutdown, asked,
+            checkout, &checkouts, name, tools, shutdown, asked,
         ))?
     })
 }

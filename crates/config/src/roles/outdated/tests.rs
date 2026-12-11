@@ -42,7 +42,7 @@ fn root(inventory: &str, roles: &[(&str, &str)]) -> tempfile::TempDir {
 fn found(dir: &tempfile::TempDir) -> Found {
     let text = std::fs::read_to_string(dir.path().join(FILE)).expect("inventory");
     let prepared = crate::parse::prepare(FILE, &text).expect("prepared");
-    check(dir.path(), FILE, &prepared)
+    check(dir.path(), None, FILE, &prepared)
 }
 
 fn issue(line: usize, path: &str, message: &str) -> Issue {
@@ -137,7 +137,7 @@ fn an_ignored_folder_in_the_underscore_form_warns_too() {
 fn sandboxs_roles_count_and_retired_ones_dont() {
     let renamed = |old: &str, new: &str| {
         format!(
-            "schema: 1\ninstances:\n  single: \"x\"\nrenamed_from:\n  {new}:\n    \
+            "schema: 1\ninstances:\n  single: \"xx\"\nrenamed_from:\n  {new}:\n    \
              - {{name: \"{old}\"}}\n"
         )
     };
@@ -164,6 +164,43 @@ fn sandboxs_roles_count_and_retired_ones_dont() {
             "sandboxed_old",
             "renamed to sandboxed_new (role sandboxed)"
         )]
+    );
+}
+
+/// `SB_SANDBOX_DIR`'s value, passed in, is where Sandbox's roles are
+/// read; a role at the default place isn't read then.
+#[test]
+fn sandboxs_roles_are_read_where_the_value_passed_in_says() {
+    let renamed = |old: &str, new: &str| {
+        format!(
+            "schema: 1\ninstances:\n  single: \"xx\"\nrenamed_from:\n  {new}:\n    \
+             - {{name: \"{old}\"}}\n"
+        )
+    };
+    let dir = root(
+        "moved_old: 1\ndecoy_old: 2\n",
+        &[
+            (
+                "elsewhere/sandbox/roles/moved/meta/saltbox_role.yml",
+                &renamed("moved_old", "moved_new"),
+            ),
+            (
+                "appdata/sandbox/roles/decoy/meta/saltbox_role.yml",
+                &renamed("decoy_old", "decoy_new"),
+            ),
+        ],
+    );
+    let text = std::fs::read_to_string(dir.path().join(FILE)).expect("inventory");
+    let prepared = crate::parse::prepare(FILE, &text).expect("prepared");
+    let elsewhere = dir.path().join("elsewhere/sandbox");
+    assert_eq!(
+        check(dir.path(), Some(elsewhere.into()), FILE, &prepared).issues,
+        [issue(2, "moved_old", "renamed to moved_new (role moved)")]
+    );
+    // Empty is unset: the default place again.
+    assert_eq!(
+        check(dir.path(), Some(OsString::new()), FILE, &prepared).issues,
+        [issue(3, "decoy_old", "renamed to decoy_new (role decoy)")]
     );
 }
 

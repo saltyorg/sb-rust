@@ -13,14 +13,14 @@ use sb_term_ui::{Cell, Table};
 use serde::Serialize;
 
 use super::conditions::Context;
-use crate::Checkout;
+use crate::{Checkout, Checkouts};
 
 /// What to resolve.
 #[derive(Debug)]
 pub struct Resolve<'a> {
-    /// The Saltbox root: the checkouts, `localhost.yml` and the config
-    /// files.
-    pub root: &'a Path,
+    /// The Saltbox root (`localhost.yml` and the config files) and both
+    /// checkouts.
+    pub checkouts: &'a Checkouts,
     /// The roles, in the order given.
     pub roles: &'a [String],
     /// Whose roles they are (`--repo`).
@@ -75,7 +75,7 @@ struct Instance {
 /// `--repo sandbox` the Sandbox one, isn't a directory.
 pub fn resolve(request: &Resolve<'_>) -> anyhow::Result<Answers> {
     for checkout in [Checkout::Saltbox, request.repo] {
-        let path = checkout.path(request.root);
+        let path = request.checkouts.path(checkout);
         if !path.is_dir() {
             anyhow::bail!(
                 "the {} checkout isn't a directory: {}",
@@ -84,7 +84,7 @@ pub fn resolve(request: &Resolve<'_>) -> anyhow::Result<Answers> {
             );
         }
     }
-    let context = Context::new(request.root);
+    let context = Context::new(request.checkouts);
     let (appdata, appdata_reason) = split(context.appdata_answer().as_ref().map(PathBuf::as_path));
     let roles = request
         .roles

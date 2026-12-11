@@ -22,13 +22,14 @@ use sb_config::roles::Roles;
 use super::codes;
 use super::conditions::{self, Conditions};
 use super::{Announcement, Parsed, UnknownKey, own_file, parse_checked};
-use crate::Checkout;
+use crate::{Checkout, Checkouts};
 
 /// What a check reads.
 #[derive(Debug)]
 pub struct Check<'a> {
-    /// The Saltbox root: the checkouts, their files and the tags cache.
-    pub root: &'a Path,
+    /// The Saltbox root (the tags cache) and both checkouts, with their
+    /// files.
+    pub checkouts: &'a Checkouts,
     /// The file to check (`[file]`), else both checkouts' own files.
     pub file: Option<&'a Path>,
     /// The repository a given file's migration tags belong to (`--repo`).
@@ -55,13 +56,13 @@ pub struct Tags {
 impl Tags {
     /// Each checkout's cached tags if they are fresh for its HEAD
     /// (sb-ansible's `TagCache::fresh`): read, never rebuilt.
-    pub async fn cached(root: &Path, shutdown: &Shutdown) -> Self {
-        let cache = TagCache::load(root);
+    pub async fn cached(checkouts: &Checkouts, shutdown: &Shutdown) -> Self {
+        let cache = TagCache::load(checkouts.root());
         let token = shutdown.token();
         let fresh = async |checkout: Checkout| {
-            let repo = sb_repo::Repo::open(checkout.name(), checkout.path(root)).ok()?;
+            let repo = sb_repo::Repo::open(checkout.name(), checkouts.path(checkout)).ok()?;
             let head = repo.head(&token).await.ok()?;
-            cache.fresh(&checkout.playbooks(root), &head)
+            cache.fresh(&checkouts.playbooks(checkout), &head)
         };
         Self {
             saltbox: fresh(Checkout::Saltbox).await,
@@ -329,7 +330,7 @@ fn targets(check: &Check<'_>, notes: &mut Vec<String>) -> Vec<(PathBuf, Checkout
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
-        let own = |repo: Checkout| same(file, &own_file(repo, check.root));
+        let own = |repo: Checkout| same(file, &own_file(repo, check.checkouts));
         let repo = check.repo.unwrap_or(if own(Checkout::Sandbox) {
             Checkout::Sandbox
         } else {
@@ -343,7 +344,7 @@ fn targets(check: &Check<'_>, notes: &mut Vec<String>) -> Vec<(PathBuf, Checkout
     };
     let mut found = Vec::new();
     for repo in repos {
-        let path = own_file(repo, check.root);
+        let path = own_file(repo, check.checkouts);
         if path.is_file() {
             found.push((path, repo, true));
         } else if path.parent().is_some_and(Path::is_dir) {
@@ -413,14 +414,13 @@ pub async fn check(
     if files.is_empty() {
         anyhow::bail!("no announcements file to check");
     }
-    let tags = Tags::cached(check.root, shutdown).await;
+    let tags = Tags::cached(check.checkouts, shutdown).await;
     let mut total = 0;
     // Each checkout's roles, as its own file's entries see them (the
     // role resolver's lookup order), read once per role.
-    let saltbox = Checkout::Saltbox.path(check.root);
-    let sandbox = Checkout::Sandbox.path(check.root);
-    let saltbox_roles = Roles::saltbox(&saltbox);
-    let sandbox_roles = Roles::sandbox(&sandbox, &saltbox);
+    let saltbox = check.checkouts.path(Checkout::Saltbox);
+    let saltbox_roles = Roles::saltbox(saltbox);
+    let sandbox_roles = Roles::sandbox(check.checkouts.path(Checkout::Sandbox), saltbox);
     for (path, repo, own) in files {
         let roles = own.then_some(match repo {
             Checkout::Saltbox => &saltbox_roles,

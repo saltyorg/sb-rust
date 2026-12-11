@@ -723,19 +723,29 @@ fn instance(name: String, at: &str) -> Result<String, Rc<str>> {
 }
 
 /// `name`, from the inventory at `at`, when Docker accepts it as a
-/// container name.
+/// container name ([`is_docker_name`]).
 fn docker_name(name: String, at: &str) -> Result<String, Rc<str>> {
     if name.is_empty() {
         return Err(unknown(&format!("`{at}` is empty")));
     }
-    let mut chars = name.chars();
-    let first = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
-    let rest =
-        name.len() > 1 && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
-    if !(first && rest) {
+    if !is_docker_name(&name) {
         return Err(unknown(&format!("`{at}` isn't a name Docker accepts")));
     }
     Ok(name)
+}
+
+/// Whether Docker accepts `name` as a container name,
+/// `^[A-Za-z0-9][A-Za-z0-9_.-]+$`, two characters at least
+/// (`RestrictedNamePattern`,
+/// <https://github.com/moby/moby/blob/master/daemon/names/names.go>):
+/// the instance names users set and the role metadata's own. Matched by
+/// hand, as the capability map's "Fixed patterns matched by hand" says,
+/// and tested against regex's own match.
+pub(crate) fn is_docker_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() > 1
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 /// The `all.yml` guard, on the Saltbox checkout at `saltbox`: each of

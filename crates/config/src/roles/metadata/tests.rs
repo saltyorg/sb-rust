@@ -26,7 +26,7 @@ fn template(text: &str) -> Template {
 
 /// A file with `instances` and `rest` (each a YAML block at the root).
 fn with(rest: &str) -> String {
-    format!("schema: 1\ninstances:\n  multi: [\"x\"]\n{rest}")
+    format!("schema: 1\ninstances:\n  multi: [\"xx\"]\n{rest}")
 }
 
 #[test]
@@ -189,16 +189,36 @@ fn strings_are_double_quoted_and_untagged() {
 }
 
 #[test]
+fn an_instance_name_has_at_least_two_characters_as_dockers_rule() {
+    assert_eq!(
+        invalid("x", "schema: 1\ninstances: {single: \"a\"}\n"),
+        "`instances.single` `a` isn't an instance name"
+    );
+    assert_eq!(
+        invalid("x", "schema: 1\ninstances: {multi: [\"ab\", \"7\"]}\n"),
+        "`instances.multi[1]` `7` isn't an instance name"
+    );
+    assert_eq!(
+        valid("x", "schema: 1\ninstances: {single: \"a1\"}\n").instances,
+        Instances::Single("a1".into())
+    );
+    assert_eq!(
+        valid("x", "schema: 1\ninstances: {multi: [\"ab\", \"7-\"]}\n").instances,
+        Instances::Multi(vec!["ab".into(), "7-".into()])
+    );
+}
+
+#[test]
 fn instances_are_one_model_with_valid_names() {
     for (instances, reason) in [
         ("{}", "`instances` has neither `single` nor `multi`"),
         (
-            "{single: \"a\", multi: [\"a\"]}",
+            "{single: \"ab\", multi: [\"ab\"]}",
             "`instances` has both `single` and `multi`",
         ),
         (
-            "{multi: [\"a\", \"a\"]}",
-            "`instances.multi` lists `a` twice",
+            "{multi: [\"ab\", \"ab\"]}",
+            "`instances.multi` lists `ab` twice",
         ),
         (
             "{multi: [\"-a\"]}",
@@ -208,7 +228,7 @@ fn instances_are_one_model_with_valid_names() {
             "{single: \"a b\"}",
             "`instances.single` `a b` isn't an instance name",
         ),
-        ("{multi: \"a\"}", "`instances.multi` isn't a sequence"),
+        ("{multi: \"ab\"}", "`instances.multi` isn't a sequence"),
     ] {
         assert_eq!(
             invalid("x", &format!("schema: 1\ninstances: {instances}\n")),
@@ -405,8 +425,8 @@ fn a_tag_on_a_collection_is_refused() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("saltbox_role.yml");
     for text in [
-        "schema: 1\ninstances: !!map\n  single: \"x\"\n",
-        "schema: 1\ninstances:\n  multi: !!seq [\"x\"]\n",
+        "schema: 1\ninstances: !!map\n  single: \"xx\"\n",
+        "schema: 1\ninstances:\n  multi: !!seq [\"xx\"]\n",
     ] {
         std::fs::write(&path, text).expect("write");
         assert_eq!(
@@ -422,8 +442,8 @@ fn anchors_and_aliases_are_refused() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("saltbox_role.yml");
     for text in [
-        "schema: 1\ninstances: &i\n  single: \"x\"\n",
-        "schema: 1\ninstances:\n  single: &n \"x\"\npaths:\n  folder: *n\n",
+        "schema: 1\ninstances: &i\n  single: \"xx\"\n",
+        "schema: 1\ninstances:\n  single: &n \"xx\"\npaths:\n  folder: *n\n",
     ] {
         std::fs::write(&path, text).expect("write");
         assert_eq!(
@@ -440,7 +460,7 @@ fn the_version_is_read_before_the_rest_of_the_format() {
     let path = dir.path().join("saltbox_role.yml");
     std::fs::write(
         &path,
-        "schema: 2\ninstances: &i\n  single: \"x\"\nother: *i\n",
+        "schema: 2\ninstances: &i\n  single: \"xx\"\nother: *i\n",
     )
     .expect("write");
     assert_eq!(

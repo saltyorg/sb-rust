@@ -17,8 +17,8 @@ use sb_repo::{Repo, RepoError};
 use sb_term_ui::{Labels, PromptError, Runner};
 
 use super::{Announcement, Before, FILE, LoadError, Pending};
-use crate::Checkout;
 use crate::update::{MIGRATIONS_QUESTION, by_hand, run_pending, warn_skipped, write_line};
+use crate::{Checkout, Checkouts};
 
 /// The line after the would-run lines of a dry run.
 pub const DRY_RUN: &str = "Dry run: nothing was run; --run-migrations runs them.";
@@ -26,8 +26,8 @@ pub const DRY_RUN: &str = "Dry run: nothing was run; --run-migrations runs them.
 /// What a preview compares and does.
 #[derive(Debug)]
 pub struct Preview<'a> {
-    /// The Saltbox root ([`Checkout::path`]).
-    pub root: &'a Path,
+    /// Where the Saltbox root and both checkouts are.
+    pub checkouts: &'a Checkouts,
     /// The git ref "before" is read at (`--since`, `HEAD` by default).
     pub since: &'a str,
     /// The one checkout to preview (`--repo`), else both.
@@ -76,22 +76,22 @@ pub async fn preview(
         None => vec![Checkout::Saltbox, Checkout::Sandbox],
     };
     // One run's context: the resolver's inputs are read once, if at all.
-    let context = super::conditions::Context::new(preview.root);
+    let context = super::conditions::Context::new(preview.checkouts);
     let mut steps = runner();
     let found = async {
         let mut before = Vec::with_capacity(checkouts.len());
         for checkout in checkouts {
-            let path = checkout.path(preview.root);
+            let path = preview.checkouts.path(checkout);
             // A server without Sandbox: skipped, as `update` and
             // `announcements` skip it, unless `--repo` asks for it.
             if preview.repo.is_none() && !path.exists() {
                 tracing::info!(repo = checkout.name(), path = %path.display(), "no checkout; skipped");
                 continue;
             }
-            let read = read_step(&mut steps, checkout, &path, preview.since).await?;
+            let read = read_step(&mut steps, checkout, path, preview.since).await?;
             before.push((checkout, read));
         }
-        super::compare(&mut steps, preview.root, &context, before, Some(preview.since)).await
+        super::compare(&mut steps, preview.checkouts, &context, before, Some(preview.since)).await
     }
     .await;
     steps.finish();
@@ -219,7 +219,14 @@ async fn migrations(
         return warn_skipped(lines, &pending);
     }
     if preview.run_migrations {
-        return run_pending(&pending, preview.root, preview.ansible, shutdown, lines).await;
+        return run_pending(
+            &pending,
+            preview.checkouts,
+            preview.ansible,
+            shutdown,
+            lines,
+        )
+        .await;
     }
     for migration in &pending {
         let line = by_hand(std::slice::from_ref(migration));

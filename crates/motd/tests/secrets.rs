@@ -289,6 +289,7 @@ fn motd_yml(fake: &Fake) -> String {
 fn report_and_log(root: &Path) -> (String, String) {
     let settings = sb_config::run::Settings {
         root: root.to_path_buf(),
+        sandbox_var: None,
         zoneinfo: Vec::new(),
         http: Http::new(&Proxy::Off, Duration::from_secs(1)).expect("client"),
         cloudflare_url: String::new(),

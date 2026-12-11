@@ -140,6 +140,7 @@ fn motd_yml_is_read_once_and_its_issues_logged() {
     .expect("motd.yml");
     let settings = sb_config::run::Settings {
         root: root.path().to_path_buf(),
+        sandbox_var: None,
         zoneinfo: Vec::new(),
         http: sb_config::http::Http::new(&sb_config::http::Proxy::Off, Duration::from_secs(1))
             .expect("client"),

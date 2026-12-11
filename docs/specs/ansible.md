@@ -27,10 +27,12 @@ decided.md (B-a).
 3. **Paths are sb-go's** (layout/layout.go:9-48, layout/paths.go:81-122):
    `/usr/local/bin/ansible-playbook` by absolute path; Saltbox at the
    Saltbox root (`/srv/git/saltbox`, moved by `SB_SALTBOX_DIR`, cli-core
-   spec), playbook `saltbox.yml`; Sandbox at `<server_appdata_path>/sandbox`,
-   playbook `sandbox.yml`; saltbox_mod at `<server_appdata_path>/saltbox_mod`,
-   playbook `saltbox_mod.yml`. `server_appdata_path` is cli-core's
-   inventory read (crates/cli-core/src/config.rs:166), `/opt` by default.
+   spec), playbook `saltbox.yml`; Sandbox at
+   `<server_appdata_path>/sandbox` (moved by `SB_SANDBOX_DIR` in tests,
+   debugging and CI, cli-core spec), playbook `sandbox.yml`; saltbox_mod
+   at `<server_appdata_path>/saltbox_mod`, playbook `saltbox_mod.yml`.
+   `server_appdata_path` is cli-core's inventory read
+   (crates/cli-core/src/config.rs:166), `/opt` by default.
    Each playbook runs in its repo directory, so the repo's `ansible.cfg`
    applies (Saltbox's sets `log_path = ./saltbox.log`, Sandbox's
    `./sandbox.log`: Ansible logs every run itself).

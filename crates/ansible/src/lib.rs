@@ -49,7 +49,7 @@ pub const PROGRAM: &str = "/usr/local/bin/ansible-playbook";
 pub enum Kind {
     /// Saltbox, at the Saltbox root.
     Saltbox,
-    /// Sandbox, at `<server_appdata_path>/sandbox`.
+    /// Sandbox, at `<server_appdata_path>/sandbox` or `SB_SANDBOX_DIR`.
     Sandbox,
     /// `saltbox_mod`, at `<server_appdata_path>/saltbox_mod`.
     Mod,
@@ -86,13 +86,14 @@ impl Repo {
         }
     }
 
-    /// Sandbox, under the `appdata` root (`server_appdata_path`, cli-core's
-    /// inventory read).
+    /// Sandbox, at its checkout `dir`: `<server_appdata_path>/sandbox`, or
+    /// `SB_SANDBOX_DIR`, as the binary resolves it (cli-core's
+    /// `sandbox_dir`).
     #[must_use]
-    pub fn sandbox(appdata: &Path) -> Self {
+    pub fn sandbox(dir: &Path) -> Self {
         Self {
             kind: Kind::Sandbox,
-            dir: appdata.join("sandbox"),
+            dir: dir.to_path_buf(),
         }
     }
 
@@ -129,20 +130,20 @@ impl Repo {
 pub struct Repos {
     /// At the Saltbox root.
     pub saltbox: Repo,
-    /// At `<appdata>/sandbox`.
+    /// At `<appdata>/sandbox`, or `SB_SANDBOX_DIR`.
     pub sandbox: Repo,
     /// At `<appdata>/saltbox_mod`.
     pub saltbox_mod: Repo,
 }
 
 impl Repos {
-    /// Saltbox at the Saltbox `root`, Sandbox and `saltbox_mod` under the
-    /// `appdata` root (spec, assumption 3).
+    /// Saltbox at the Saltbox `root`, Sandbox at its checkout `sandbox`
+    /// and `saltbox_mod` under the `appdata` root (spec, assumption 3).
     #[must_use]
-    pub fn new(root: &Path, appdata: &Path) -> Self {
+    pub fn new(root: &Path, appdata: &Path, sandbox: &Path) -> Self {
         Self {
             saltbox: Repo::saltbox(root),
-            sandbox: Repo::sandbox(appdata),
+            sandbox: Repo::sandbox(sandbox),
             saltbox_mod: Repo::saltbox_mod(appdata),
         }
     }
@@ -221,7 +222,7 @@ mod tests {
             saltbox.playbook_path(),
             Path::new("/srv/git/saltbox/saltbox.yml")
         );
-        let sandbox = Repo::sandbox(Path::new("/opt"));
+        let sandbox = Repo::sandbox(Path::new("/opt/sandbox"));
         assert_eq!(sandbox.kind(), Kind::Sandbox);
         assert_eq!(
             sandbox.playbook_path(),
@@ -255,9 +256,13 @@ mod tests {
 
     #[test]
     fn repos_are_found_under_the_root_and_appdata() {
-        let repos = Repos::new(Path::new("/srv/git/saltbox"), Path::new("/data"));
+        let repos = Repos::new(
+            Path::new("/srv/git/saltbox"),
+            Path::new("/data"),
+            Path::new("/work/sandbox"),
+        );
         assert_eq!(repos.saltbox, Repo::saltbox(Path::new("/srv/git/saltbox")));
-        assert_eq!(repos.sandbox.dir(), Path::new("/data/sandbox"));
+        assert_eq!(repos.sandbox.dir(), Path::new("/work/sandbox"));
         assert_eq!(repos.saltbox_mod.dir(), Path::new("/data/saltbox_mod"));
     }
 

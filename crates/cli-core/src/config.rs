@@ -37,6 +37,17 @@ pub fn saltbox_dir(var: Option<OsString>) -> PathBuf {
         .map_or_else(|| PathBuf::from(SALTBOX_DIR), PathBuf::from)
 }
 
+/// The Sandbox checkout: `SB_SANDBOX_DIR`'s value `var` (tests,
+/// debugging and CI, as `SB_SALTBOX_DIR`; sudo's relaunch drops it) when
+/// set and not empty, else `<appdata>/sandbox`, `appdata` being
+/// `server_appdata_path`. The binary reads the variable and passes it
+/// in. Why not clap's `Arg::env`: as [`saltbox_dir`], it is read outside
+/// the parse and would need a flag.
+pub fn sandbox_dir(var: Option<OsString>, appdata: &Path) -> PathBuf {
+    var.filter(|value| !value.is_empty())
+        .map_or_else(|| appdata.join("sandbox"), PathBuf::from)
+}
+
 /// The Saltbox inventory holding `server_appdata_path` under `root`
 /// (sb-go's `SaltboxInventoryConfigPath`).
 #[must_use]
@@ -519,6 +530,25 @@ mod tests {
         assert_eq!(
             inventory_path(Path::new("/tmp/sbx")),
             Path::new("/tmp/sbx/inventories/host_vars/localhost.yml")
+        );
+    }
+
+    /// The Sandbox checkout: `SB_SANDBOX_DIR` when set and not empty, else
+    /// `<appdata>/sandbox`.
+    #[test]
+    fn the_sandbox_checkout_follows_sb_sandbox_dir() {
+        let appdata = Path::new("/data/appdata");
+        assert_eq!(
+            sandbox_dir(None, appdata),
+            Path::new("/data/appdata/sandbox")
+        );
+        assert_eq!(
+            sandbox_dir(Some("".into()), appdata),
+            Path::new("/data/appdata/sandbox")
+        );
+        assert_eq!(
+            sandbox_dir(Some("/work/sandbox".into()), appdata),
+            Path::new("/work/sandbox")
         );
     }
 

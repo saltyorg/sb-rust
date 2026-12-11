@@ -36,7 +36,8 @@ pub fn completer(command: fn() -> clap::Command) -> ArgValueCompleter {
         let earlier = earlier_tags(command, &words);
         let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
         let appdata = config::appdata_path(&config::inventory_path(&root));
-        candidates(&cached(&root, &appdata), &earlier, current)
+        let sandbox = config::sandbox_dir(std::env::var_os("SB_SANDBOX_DIR"), &appdata);
+        candidates(&cached(&root, &sandbox), &earlier, current)
             .into_iter()
             .map(candidate)
             .collect()
@@ -172,13 +173,14 @@ fn unquoted(word: &OsStr) -> OsString {
 
 /// The tags completion offers (sb-go's `getCompletionTags`): Saltbox's,
 /// then `sandbox-` and each of Sandbox's, from the cache at `root`;
-/// Sandbox's entry is keyed by `appdata`'s `sandbox`. Mod tags aren't
-/// offered. A missing, unreadable or corrupt cache offers none.
+/// Sandbox's entry is keyed by its checkout `sandbox` (`appdata`'s
+/// `sandbox`, or `SB_SANDBOX_DIR`). Mod tags aren't offered. A missing,
+/// unreadable or corrupt cache offers none.
 #[must_use]
-pub(crate) fn cached(root: &Path, appdata: &Path) -> Vec<String> {
+pub(crate) fn cached(root: &Path, sandbox: &Path) -> Vec<String> {
     let cache = TagCache::load(root);
     let saltbox = cache.cached_tags(&Repo::saltbox(root));
-    let sandbox = cache.cached_tags(&Repo::sandbox(appdata));
+    let sandbox = cache.cached_tags(&Repo::sandbox(sandbox));
     let saltbox = saltbox
         .iter()
         .filter_map(|tag| completion_tag(tag))
@@ -474,7 +476,11 @@ mod tests {
             if let Some(text) = &content {
                 std::fs::write(&path, text).expect("cache");
             }
-            assert_eq!(cached(root.path(), appdata.path()), strings(want), "{name}");
+            assert_eq!(
+                cached(root.path(), &appdata.path().join("sandbox")),
+                strings(want),
+                "{name}"
+            );
             assert_eq!(
                 std::fs::read_to_string(&path).ok(),
                 content,

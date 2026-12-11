@@ -91,7 +91,9 @@ the announcement rules. The behaviour comes from sb-go (`cmd/setup.go`,
 7. **The repositories for `update` and the branch commands:** Saltbox
    at the Saltbox root (`SB_SALTBOX_DIR` in tests, as validate-config),
    Sandbox at `<server_appdata_path>/sandbox` (cli-core's
-   `appdata_path`), default branch `master` for both.
+   `appdata_path`; `SB_SANDBOX_DIR` in tests, debugging and CI, cli-core
+   spec), default branch `master` for both. *Amended 2026-12-11 by the
+   announcement-conditions spec (D14).*
 8. **No Saltbox role or script runs `update` or the branch commands;**
    users run them (https://docs.saltbox.dev/saltbox/basics/update).
    Scripted runs are still supported (decided.md D-Q4).

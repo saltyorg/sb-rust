@@ -1,9 +1,9 @@
 //! `sb update`: sb-ops' update (ops spec, "`sb update`") on the host's
-//! disks, the Saltbox checkout at the Saltbox root
-//! (`SB_SALTBOX_DIR`, else `/srv/git/saltbox`), the Sandbox checkout under
-//! the inventory's appdata path, python-env's layout for Saltbox's
-//! runtime, `ansible-playbook` for the tags, validate-config's settings,
-//! and sb's own file for self-update.
+//! disks, the Saltbox checkout at the Saltbox root (`SB_SALTBOX_DIR`,
+//! else `/srv/git/saltbox`), the Sandbox checkout under the inventory's
+//! appdata path (`SB_SANDBOX_DIR` moves it), python-env's layout for
+//! Saltbox's runtime, `ansible-playbook` for the tags, validate-config's
+//! settings, and sb's own file for self-update.
 
 use std::io::IsTerminal as _;
 use std::path::PathBuf;
@@ -36,8 +36,8 @@ pub fn update(
     shutdown: &Shutdown,
     log: Option<&RunLog>,
 ) -> anyhow::Result<()> {
-    let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
-    let appdata = config::appdata_path(&config::inventory_path(&root));
+    let checkouts = super::checkouts();
+    let appdata = config::appdata_path(&config::inventory_path(checkouts.root()));
     let build = BuildInfo::current(env!("CARGO_PKG_VERSION"));
     let settings = super::validate_settings()?;
     let backups = super::backups_dir();
@@ -73,7 +73,7 @@ pub fn update(
             shutdown,
         });
         let update = Update {
-            root: &root,
+            checkouts: &checkouts,
             disk: &disk,
             disk_paths: &disk_paths,
             releases,

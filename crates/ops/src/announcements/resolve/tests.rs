@@ -41,7 +41,7 @@ impl Server {
     fn resolve(&self, repo: Checkout, roles: &[&str]) -> anyhow::Result<Answers> {
         let roles: Vec<String> = roles.iter().map(ToString::to_string).collect();
         resolve(&Resolve {
-            root: self.root.path(),
+            checkouts: &Checkouts::new(self.root.path(), None),
             roles: &roles,
             repo,
         })
@@ -178,7 +178,7 @@ fn a_missing_checkout_is_fatal() {
     let gone = tempfile::tempdir().expect("dir");
     let roles = ["sonarr".to_string()];
     let err = resolve(&Resolve {
-        root: &gone.path().join("saltbox"),
+        checkouts: &Checkouts::new(&gone.path().join("saltbox"), None),
         roles: &roles,
         repo: Checkout::Saltbox,
     })

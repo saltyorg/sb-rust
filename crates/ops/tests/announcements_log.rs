@@ -9,13 +9,16 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use sb_ops::Checkout;
 use sb_ops::announcements::conditions::{Conditions, Context, Problem};
 use sb_ops::announcements::{Announcement, applies, load};
+use sb_ops::{Checkout, Checkouts};
 
 /// A context whose Saltbox root has no inventory.
 fn context() -> Context {
-    Context::new(std::path::Path::new("/nonexistent-invented-root"))
+    Context::new(&Checkouts::new(
+        std::path::Path::new("/nonexistent-invented-root"),
+        None,
+    ))
 }
 
 /// A log writer the test can read back (as sb-config's `facts_log.rs`).
@@ -238,7 +241,7 @@ fn config_file_values_stay_out_of_role_records() {
     let entries = load(&dir.path().join("announcements.yml"))
         .expect("load")
         .expect("a file");
-    let context = Context::new(dir.path());
+    let context = Context::new(&Checkouts::new(dir.path(), None));
     let text = logged(|| assert!(applies(Checkout::Saltbox, &context, &entries[0])));
     assert!(text.contains("role unknown"), "{text}");
     assert!(text.contains("result=unknown"), "{text}");
