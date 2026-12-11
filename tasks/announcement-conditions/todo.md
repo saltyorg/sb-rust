@@ -40,8 +40,11 @@ before each commit, Conventional Commits with `Library-check:` and
 
 - [x] 12: the `conditions` contract and corpus, drafted for Saltbox; in
       Saltbox's `schema/` on its role metadata branch (2026-12-11).
-- [ ] 13: the conformance workflow (push needs authorization). Its Saltbox
-      and Sandbox refs come from the `SALTBOX_REF` and `SANDBOX_REF`
-      repository variables, master when unset (the maintainer, 2026-12-11).
+- [x] 13: the conformance workflow. Its Saltbox and Sandbox refs come from
+      the `SALTBOX_REF` and `SANDBOX_REF` repository variables, master when
+      unset (the maintainer, 2026-12-11); both are set to the role metadata
+      branches until those merge, then deleted.
 - [ ] Checkpoint C: criterion 9 against Saltbox's published files; then
-      1.0.0, before Saltbox's migration change.
+      1.0.0, before Saltbox's migration change. Criterion 9 holds in sb's
+      CI against the role metadata branches (2026-12-11); it is checked
+      again on master once they merge.
