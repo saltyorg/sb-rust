@@ -1754,3 +1754,21 @@ fn a_role_patterns_budget_is_shared_by_its_instances() {
     assert_eq!(decided(4), (Unknown, 4), "the second instance reads one");
     assert_eq!(decided(6), (Fails, 6), "both read in full");
 }
+
+/// A placeholder's shape is `{word}` or `{word:…}` with no `}` after the
+/// colon (the spec's "Paths and patterns"), so a first component with
+/// one more `}` is of no placeholder's shape (`ANN-C020`), not a bad role
+/// name or an unknown placeholder.
+#[test]
+fn a_brace_after_the_colon_is_no_placeholder() {
+    for value in ["{role:a}b}/x", "{appdata:x}y}"] {
+        assert_eq!(
+            code(&format!("      - folder: \"{value}\"\n")),
+            "ANN-C020",
+            "{value}"
+        );
+    }
+    // Only `}` is kept out: a `:` or `{` after the colon is still a role name's.
+    assert_eq!(code("      - folder: \"{role:a:b}/x\"\n"), "ANN-C025");
+    assert_eq!(code("      - folder: \"/srv/{a}b}\"\n"), "ANN-C024");
+}

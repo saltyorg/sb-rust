@@ -837,12 +837,16 @@ fn role_name(name: String, path: &str) -> Result<RoleName, Problem> {
 }
 
 /// Whether a component is written as a placeholder: `{word}` or
-/// `{word:…}`, the word lower-case letters and `_`. A regex repetition
+/// `{word:…}`, the word lower-case letters and `_`, and no `}` after the
+/// colon (the spec's "Paths and patterns", `\{[a-z_]+(?::[^}]*)?\}`). A regex repetition
 /// (`{2}`, `a{2,3}`) isn't one.
 fn placeholder(component: &str) -> Option<&str> {
     let inner = component.strip_prefix('{')?.strip_suffix('}')?;
-    let word = inner.split_once(':').map_or(inner, |(word, _)| word);
-    (!word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).then_some(inner)
+    let (word, rest) = inner.split_once(':').unwrap_or((inner, ""));
+    (!word.is_empty()
+        && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        && !rest.contains('}'))
+    .then_some(inner)
 }
 
 /// Whether `component` holds a placeholder anywhere in it (`{appdata}-old`,

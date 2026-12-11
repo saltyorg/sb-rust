@@ -187,7 +187,8 @@ follows version 1, and sb supports version 1.
     per instance, and the condition holds if any of them does.
 
   A placeholder is `{word}` or `{word:…}` with a word of lower-case
-  letters and `_`. Text of that shape anywhere but as the whole first
+  letters and `_`, and no `}` after the colon (`\{[a-z_]+(?::[^}]*)?\}`).
+  Text of that shape anywhere but as the whole first
   component (`/srv/{appdata}-old`, `{appdata}/{role:x}.bak`) is invalid,
   in a path as in a pattern. Other braces are text in a path and regex
   syntax in a pattern (`a{2,3}`, `{Appdata}`), so the two readings never
