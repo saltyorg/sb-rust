@@ -38,7 +38,10 @@ before each commit, Conventional Commits with `Library-check:` and
 
 ## Phase C: the contract and conformance
 
-- [ ] 12: the `conditions` contract and corpus, drafted for Saltbox.
-- [ ] 13: the conformance workflow (push needs authorization).
+- [x] 12: the `conditions` contract and corpus, drafted for Saltbox; in
+      Saltbox's `schema/` on its role metadata branch (2026-12-11).
+- [ ] 13: the conformance workflow (push needs authorization). Its Saltbox
+      and Sandbox refs come from the `SALTBOX_REF` and `SANDBOX_REF`
+      repository variables, master when unset (the maintainer, 2026-12-11).
 - [ ] Checkpoint C: criterion 9 against Saltbox's published files; then
       1.0.0, before Saltbox's migration change.

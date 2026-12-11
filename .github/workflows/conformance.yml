@@ -1,0 +1,140 @@
+# Saltbox's conformance corpora against sb on every push to main and every
+# pull request (announcement-conditions spec, D14 and D19): Saltbox's and
+# Sandbox's role metadata cases through Ansible and through
+# `sb announcements resolve --json`, and the announcements conditions corpus
+# through `sb announcements check`. The runners and corpora are Saltbox's
+# (schema/conformance/README.md), read from the checkout, never copied.
+#
+# sb is built from the commit under test, so its half of each runner must
+# run: the runners skip sb's half for an sb without the codes, and here a
+# skip fails the job.
+#
+# The Saltbox and Sandbox refs come from the repository variables
+# SALTBOX_REF and SANDBOX_REF, master when unset, as Sandbox's CI picks its
+# Saltbox branch (the maintainer, 2026-12-11).
+name: conformance
+
+# As ci.yml: pushes to main only, so a pull request from a branch of this
+# repository runs once.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# As ci.yml: a newer push to a pull request cancels its older run; each push
+# to main has a group of its own.
+concurrency:
+  group: conformance-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  conformance:
+    name: conformance / Saltbox and Sandbox corpora
+    # Saltbox's own conformance job runs here.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      SALTBOX_REF: ${{ vars.SALTBOX_REF || 'master' }}
+      SANDBOX_REF: ${{ vars.SANDBOX_REF || 'master' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout Saltbox
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: saltyorg/Saltbox
+          ref: ${{ env.SALTBOX_REF }}
+          path: saltbox
+          persist-credentials: false
+
+      - name: Checkout Sandbox
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: saltyorg/Sandbox
+          ref: ${{ env.SANDBOX_REF }}
+          path: sandbox
+          persist-credentials: false
+
+      - name: Toolchain
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build sb
+        run: cargo build --locked --release -p sb
+
+      # Saltbox's pinned uv, Python and hash-locked requirements, as Saltbox's
+      # and Sandbox's conformance jobs install them. Not through Saltbox's
+      # setup-saltbox-uv action: a `uses: ./saltbox/...` runs an action cloned
+      # at run time from a moving ref, outside this repository's pinning
+      # (https://docs.zizmor.sh/audits/#self-repository). The steps below are
+      # that action's, with setup-uv pinned here.
+      - name: Read Saltbox's uv version
+        id: uv
+        run: |
+          uv_version=$(tr -d '[:space:]' < saltbox/.uv-version)
+          if [[ ! "$uv_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::invalid uv version in Saltbox's .uv-version: $uv_version"
+            exit 1
+          fi
+          echo "version=$uv_version" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ steps.uv.outputs.version }}
+          enable-cache: true
+      - name: Install Saltbox's Python packages
+        id: packages
+        working-directory: saltbox
+        run: |
+          uv python install --managed-python --no-bin "$(< .python-version)"
+          uv venv --python "$(< .python-version)" --managed-python --no-project .venv
+          uv pip sync --python .venv/bin/python --require-hashes requirements/requirements-saltbox.txt
+
+      # sb's half runs as root (README, "Running it"): as another user, sb
+      # relaunches itself through sudo, which keeps none of the SB_ variables
+      # the runners set. Each runner sets SB_LOG_DIR inside its throwaway tree.
+      # Each corpus runs once the packages are in, even after another corpus
+      # failed, so one run reports all three.
+      - name: Saltbox's role metadata corpus
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        run: |
+          sudo saltbox/.venv/bin/python saltbox/schema/conformance/run.py \
+            --saltbox saltbox --sb --sb-binary target/release/sb \
+            --ansible-playbook saltbox/.venv/bin/ansible-playbook \
+            | tee "$RUNNER_TEMP/saltbox-roles.log"
+          if grep -E "^SKIP .*\(sb\)|^sb's half skipped " "$RUNNER_TEMP/saltbox-roles.log"; then
+            echo "::error::sb's half skipped, but sb is built from this commit"
+            exit 1
+          fi
+
+      # Sandbox's roles before Saltbox's, as a Sandbox run resolves them.
+      - name: Sandbox's role metadata corpus
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        run: |
+          sudo saltbox/.venv/bin/python saltbox/schema/conformance/run.py \
+            --saltbox saltbox --roles sandbox/roles --sb --sb-binary target/release/sb \
+            --ansible-playbook saltbox/.venv/bin/ansible-playbook \
+            sandbox/.github/conformance/*.yml \
+            | tee "$RUNNER_TEMP/sandbox-roles.log"
+          if grep -E "^SKIP .*\(sb\)|^sb's half skipped " "$RUNNER_TEMP/sandbox-roles.log"; then
+            echo "::error::sb's half skipped, but sb is built from this commit"
+            exit 1
+          fi
+
+      - name: Announcements conditions corpus
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        run: |
+          sudo saltbox/.venv/bin/python saltbox/schema/conformance/run_announcements.py \
+            --sb --sb-binary target/release/sb \
+            | tee "$RUNNER_TEMP/announcements.log"
+          if grep -E "^SKIP .*\(sb\)|^sb's half skipped " "$RUNNER_TEMP/announcements.log"; then
+            echo "::error::sb's half skipped, but sb is built from this commit"
+            exit 1
+          fi
