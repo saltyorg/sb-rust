@@ -37,8 +37,9 @@
 # SBP_SBGO is sb-go built from its repository. SBP_SALTBOX holds a Saltbox
 # checkout's `.python-version`, `.uv-version` and
 # `requirements/requirements-saltbox.txt` (public GitHub's, never a host's
-# /srv). The first run uses SBP_PYTHON_FROM (3.12.13 by default, sb-go's
-# script's), the bump the checkout's own `.python-version`.
+# /srv). The first run uses SBP_PYTHON_FROM (3.14.9 by default: below
+# Saltbox's 3.14.10, and new enough for its requirements, which need 3.13
+# or newer), the bump the checkout's own `.python-version`.
 #
 # Each container, $SBP_PREFIX-<release>-<pid> (sbpyenv-... by default),
 # is removed on exit and touches no other container or image. Docker owns
@@ -66,7 +67,7 @@ sbgo=$(realpath "$SBP_SBGO")
 saltbox=$(realpath "$saltbox")
 cd "$(dirname "$0")/../../.."
 prefix=${SBP_PREFIX:-sbpyenv}
-from=${SBP_PYTHON_FROM:-3.12.13}
+from=${SBP_PYTHON_FROM:-3.14.9}
 to=$(tr -d '[:space:]' <"$saltbox/.python-version")
 [[ $from =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $to =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $from != "$to" ]] || {
   echo "live.sh: SBP_PYTHON_FROM ($from) must be an exact version other than the checkout's ($to)" >&2
@@ -192,7 +193,13 @@ run sb-update-venv /sbtest/sb update-venv
 said "saltbox.fact not found. Proceeding with update."
 said "saltbox.fact installed successfully"
 uv=$(uv --version | cut -d' ' -f2)
-[ "$uv" = "$(cat "$checkout/.uv-version")" ] || fail "uv $uv"
+# sb installs its own pin; Saltbox's .uv-version is only the minimum it
+# accepts (python-env spec, "The toolchain").
+pin=$(/sbtest/sb version --json | sed -n 's/.*"uv_version":"\([^"]*\)".*/\1/p')
+[ "$uv" = "$pin" ] || fail "uv $uv, not sb's pin $pin"
+minimum=$(cat "$checkout/.uv-version")
+[ "$(printf '%s\n' "$minimum" "$uv" | sort -V | head -1)" = "$minimum" ] \
+  || fail "uv $uv is older than Saltbox's minimum $minimum"
 [ "$(uvx --version | cut -d' ' -f2)" = "$uv" ] || fail "uvx $(uvx --version)"
 # libpq-dev is no longer installed (python-env difference 21, 2026-11-21).
 [ "$(dpkg-query -W -f='${db:Status-Abbrev}' libpq-dev 2>/dev/null)" != "ii " ] || fail "libpq-dev installed"
