@@ -218,6 +218,32 @@ key or line after it).
 Not covered by Task 59: a tag Ansible's constructor has none for
 (Task 61 refuses it, below), and a value its constructor can't build.
 
+## An alias inside its own anchor
+
+Verified 2026-12-12 with ansible-core 2.22.0's `AnsibleLoader` (PyYAML
+6.0.4 with libyaml, Python 3.14.10) and saphyr 0.3.3, on invented files.
+
+**Method:** each file was loaded with `AnsibleLoader(text).get_single_data()`
+and with sb's reader.
+
+- **As a value** (`x: &a [*a]`, a condition `&e {any: [*e]}`): Ansible's
+  loader accepts it and builds a list or mapping that holds itself.
+  saphyr's loader registers an anchor only when its node ends, so the
+  alias resolves to a bad value, which sb's readers see as a scalar.
+  sb's pre-pass notes the first one. The announcements reader refuses
+  it (`ANN-F001`, decision D35 of the announcement conditions spec);
+  the other config files keep saphyr's bad value.
+- **Inside `!!omap` or `!!pairs`** (`x: &a !!omap [ {k: *a} ]`, or
+  `x: &a !!omap [ *a ]` as an item): Ansible's loader refuses it ("found
+  unconstructable recursive node", "while constructing an ordered map");
+  sb refuses it only in an announcements file (D35). Both tags are
+  deprecated in ansible-core 2.22.0, to be removed in 2.23.
+- **As a mapping key** (`x: &k {? *k : v}`): Ansible's loader refuses it
+  ("found unhashable key"), as any collection key. sb's pre-pass refuses
+  it for every config file, as a collection key.
+- **A key that aliases a finished collection** (`? *l`, `l` a list):
+  both refuse it, as before.
+
 ## Nesting depth (Task 59)
 
 **Method:** each depth was loaded in a fresh Python process (a deep

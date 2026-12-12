@@ -162,6 +162,9 @@ pub struct Prepared {
     removed: Vec<usize>,
     /// How deep its collections nest, aliases counted as what they copy.
     depth: usize,
+    /// Where the first alias inside its own anchor is, as a value (1-based
+    /// line and column in the text as written).
+    self_alias: Option<(usize, usize)>,
     /// Its length in characters, as saphyr-parser's markers count them.
     chars: usize,
     /// Whether it ends, with no final line break, in a block scalar to
@@ -291,6 +294,7 @@ impl Prepared {
             total: 0,
             removed: Vec::new(),
             depth: 0,
+            self_alias: None,
             chars: 0,
             eof_break: false,
             top_scalar: None,
@@ -301,6 +305,15 @@ impl Prepared {
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Where the first alias inside its own anchor is, as a value: 1-based
+    /// line and column in the text as written. Ansible's loader builds a
+    /// structure that holds itself there, which saphyr's can't (it reads a
+    /// bad value); a reader decides whether to refuse it.
+    #[must_use]
+    pub fn self_alias(&self) -> Option<(usize, usize)> {
+        self.self_alias
     }
 
     /// How deep its collections nest, an alias counted as the collections
@@ -592,14 +605,18 @@ pub fn prepare(text: &str) -> Result<Prepared, Refusal> {
         rewritten = rewrite(text, true)?;
     }
     let mut prepared = if parses && !blanked {
+        let streamed = streamed.map_err(|stop| stop.refusal(&as_is))?;
         Prepared {
             text: text.to_string(),
             eof_break: rewritten.eof_break,
-            depth: streamed.map_err(|stop| stop.refusal(&as_is))?,
+            depth: streamed.depth,
+            self_alias: streamed.self_alias,
             ..as_is
         }
     } else {
-        rewritten.depth = stream(&rewritten)?;
+        let streamed = stream(&rewritten)?;
+        rewritten.depth = streamed.depth;
+        rewritten.self_alias = streamed.self_alias;
         rewritten
     };
     prepared.chars = prepared.text.chars().count();
@@ -722,9 +739,10 @@ fn refused_at(bytes: &[u8]) -> Option<usize> {
 
 /// The prepared text's whole stream, as saphyr-parser reads it: its
 /// depth (an alias counted as the height of its anchor's collection, which
-/// the loader copies), or what Ansible's loader refuses: a second
-/// document, a collection as a mapping key, nesting past [`MAX_DEPTH`],
-/// a syntax error, or a tag its constructor doesn't know ([`CONSTRUCTED`];
+/// the loader copies) and its first alias inside its own anchor, or what
+/// Ansible's loader refuses: a second document, a collection as a
+/// mapping key, nesting past [`MAX_DEPTH`], a syntax error, or a tag its
+/// constructor doesn't know ([`CONSTRUCTED`];
 /// the first in the file, where `PyYAML` names the first it constructs,
 /// which for two in different collections may be another).
 ///
@@ -732,9 +750,54 @@ fn refused_at(bytes: &[u8]) -> Option<usize> {
 /// `YamlLoader::alias_limit` counts nodes, not depth; serde-saphyr's
 /// `check_yaml_budget` scans with another parser (granit-parser), counts
 /// no alias heights and knows nothing of the pre-pass's positions.
-fn stream(prepared: &Prepared) -> Result<usize, Refusal> {
+fn stream(prepared: &Prepared) -> Result<Streamed, Refusal> {
     let mut parser = Parser::new_from_str(prepared.text());
     stream_of(prepared, &mut parser, &mut First::default()).map_err(|stop| stop.refusal(prepared))
+}
+
+/// The anchors [`stream_of`] has met, by saphyr-parser's id (one for each
+/// anchor definition, from 1; 0 is none).
+#[derive(Default)]
+struct Anchors {
+    /// Each ended anchor's height: 0 for a scalar's, which isn't listed.
+    heights: std::collections::HashMap<usize, usize>,
+    /// The anchors of the collections still open, so that an alias
+    /// needn't scan them.
+    open: std::collections::HashSet<usize>,
+}
+
+impl Anchors {
+    /// A collection anchored `anchor` starts.
+    fn opened(&mut self, anchor: usize) {
+        if anchor != 0 {
+            self.open.insert(anchor);
+        }
+    }
+
+    /// A collection anchored `anchor` ends, `height` tall.
+    fn ended(&mut self, anchor: usize, height: usize) {
+        if anchor != 0 {
+            self.open.remove(&anchor);
+            self.heights.insert(anchor, height);
+        }
+    }
+
+    /// An alias to `anchor`: its anchor's height, and whether its
+    /// collection is still open.
+    fn of(&self, anchor: usize) -> (usize, bool) {
+        let height = self.heights.get(&anchor).copied().unwrap_or(0);
+        (height, self.open.contains(&anchor))
+    }
+}
+
+/// What [`stream_of`] found in a stream it doesn't refuse.
+#[derive(Debug, PartialEq, Eq)]
+struct Streamed {
+    /// How deep its collections nest, aliases counted as what they copy.
+    depth: usize,
+    /// The first alias inside its own anchor, as a value
+    /// ([`Prepared::self_alias`]).
+    self_alias: Option<(usize, usize)>,
 }
 
 /// A refusal at `marker`, a position in `prepared`'s text.
@@ -779,16 +842,16 @@ fn stream_of(
     prepared: &Prepared,
     parser: &mut Parser<'_, StrInput<'_>>,
     first: &mut First,
-) -> Result<usize, Stop> {
+) -> Result<Streamed, Stop> {
     let at = |marker: &Marker, message: &str| Stop::Refused(refusal_at(prepared, marker, message));
     let mut open: Vec<Open> = Vec::new();
-    // Each anchor's height, and what it is.
-    let mut heights: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut anchors = Anchors::default();
     // The first node Ansible's loader can't construct: its constructor
     // runs after the parser, so a syntax error anywhere comes first.
     let mut constructor = Constructor::default();
     let mut documents = 0;
     let mut deepest = 0;
+    let mut self_alias = None;
     let mut top_scalars = 0;
     for event in parser {
         let (event, span) = match event {
@@ -829,6 +892,7 @@ fn stream_of(
                     return Err(at(&span.start, COLLECTION_KEY));
                 }
                 let mapping = matches!(event, Event::MappingStart(..));
+                anchors.opened(anchor);
                 open.push(Open {
                     anchor,
                     tallest: 0,
@@ -851,19 +915,13 @@ fn stream_of(
                     continue;
                 };
                 constructor.ends(&ended);
-                if ended.anchor != 0 {
-                    heights.insert(ended.anchor, ended.tallest + 1);
-                }
+                anchors.ended(ended.anchor, ended.tallest + 1);
                 ended.tallest + 1
             }
             Event::Alias(anchor) => {
-                let height = heights.get(&anchor).copied().unwrap_or(0);
-                if as_key && height > 0 {
-                    return Err(at(&span.start, COLLECTION_KEY));
-                }
-                if open.len() + height > MAX_DEPTH {
-                    return Err(at(&span.start, &too_deep()));
-                }
+                let (height, open_now) = anchors.of(anchor);
+                let inside = alias(prepared, open.len(), open_now, height, as_key, &span.start)?;
+                self_alias = self_alias.or(inside);
                 deepest = deepest.max(open.len() + height);
                 height
             }
@@ -883,14 +941,44 @@ fn stream_of(
             parent.merge_value &= parent.key_next == Some(false);
         }
     }
-    constructor
-        .refused
-        .map_or(Ok(deepest), |(marker, message, kind)| {
+    constructor.refused.map_or(
+        Ok(Streamed {
+            depth: deepest,
+            self_alias,
+        }),
+        |(marker, message, kind)| {
             Err(Stop::Refused(Refusal {
                 kind,
                 ..refusal_at(prepared, &marker, &message)
             }))
-        })
+        },
+    )
+}
+
+/// An alias at `start`, `depth` collections deep, to an anchor whose
+/// collection is `height` tall once ended, or still open (`inside`):
+/// refused as a mapping key when it names a collection (one still open
+/// included) or past [`MAX_DEPTH`]; else where it is (1-based, in the
+/// text as written) when it is inside its own anchor.
+fn alias(
+    prepared: &Prepared,
+    depth: usize,
+    inside: bool,
+    height: usize,
+    as_key: bool,
+    start: &Marker,
+) -> Result<Option<(usize, usize)>, Stop> {
+    let at = |message: &str| Stop::Refused(refusal_at(prepared, start, message));
+    if as_key && (height > 0 || inside) {
+        return Err(at(COLLECTION_KEY));
+    }
+    if depth + height > MAX_DEPTH {
+        return Err(at(&too_deep()));
+    }
+    Ok(inside.then(|| {
+        let marker = prepared.original(start);
+        (marker.line(), marker.col() + 1)
+    }))
 }
 
 /// Whether `event`, in a first document whose top-level scalar a comment
@@ -926,7 +1014,7 @@ fn too_deep() -> String {
 /// when the rewritten text is used after all (a blanked top-level
 /// scalar; the next document's start at most). The performance pass,
 /// 2026-11-20: one parser pass is about 170 instructions per byte.
-fn read_as_written(text: &str, as_is: &Prepared) -> (bool, Result<usize, Stop>) {
+fn read_as_written(text: &str, as_is: &Prepared) -> (bool, Result<Streamed, Stop>) {
     let mut parser = Parser::new_from_str(text);
     let mut first = First::default();
     let streamed = stream_of(as_is, &mut parser, &mut first);
@@ -1047,6 +1135,7 @@ fn rewrite(text: &str, build: bool) -> Result<Prepared, Refusal> {
         total,
         removed,
         depth: 0,
+        self_alias: None,
         chars: 0,
         eof_break,
         top_scalar: scan.top_scalar,

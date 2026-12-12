@@ -406,6 +406,7 @@ fn one_pass_answers_as_the_two_did() {
         "",
         "a: 1\n",
         "a: [x,\n    y]\nb: &x {c: 1}\nd: *x\n",
+        "x: &a [*a]\n",
         "a: [\n]\n",
         "a: 1\n---\nb: 2\n",
         "a: 1\n---\nb: [\n",
@@ -870,6 +871,42 @@ fn a_collection_key_is_refused() {
     ] {
         assert!(prepare(input).is_ok(), "{input:?}");
     }
+}
+
+/// An alias inside its own anchor stands for a collection still being
+/// built: as a key it is a collection key, which Ansible's loader refuses
+/// ("found unhashable key") as any other.
+#[test]
+fn a_self_alias_key_is_refused() {
+    let key = "a mapping key must be a scalar, not a collection";
+    assert_eq!(
+        refused("x: &k {? *k : v}\n"),
+        format!("{key} at line 1, column 10")
+    );
+    assert_eq!(
+        refused("x: &k\n  *k : v\n"),
+        format!("{key} at line 2, column 3")
+    );
+}
+
+/// The first alias inside its own anchor, as a value, is where the file
+/// writes it; an alias to a finished anchor isn't one. Only the
+/// announcements reader refuses it: Ansible's loader builds a structure
+/// that holds itself, so the other files keep it.
+#[test]
+fn a_self_alias_value_is_noted() {
+    let at = |input: &str| prepare(input).expect(input).self_alias();
+    assert_eq!(at("x: &a [*a]\n"), Some((1, 8)));
+    assert_eq!(
+        at("a: 1\nx: &e\n  any:\n    - *e\n    - *e\n"),
+        Some((4, 7))
+    );
+    assert_eq!(at("x: &a [1]\ny: [*a]\n"), None);
+    assert_eq!(at("x: &a [&b [*b], *a]\n"), Some((1, 12)));
+    assert_eq!(at("x: &a {b: 1, <<: *a}\n"), Some((1, 18)));
+    // Read from the rewritten text, placed in the text as written.
+    assert_eq!(at("x: &a [\n*a]\n"), Some((2, 1)));
+    assert_eq!(at("y: [\n]\nx: &a [\n *a, 2]\n"), Some((4, 2)));
 }
 
 /// Characters libyaml's reader refuses are refused at the first, by

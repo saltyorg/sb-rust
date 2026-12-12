@@ -296,6 +296,31 @@ fn each_loader_issue_carries_its_code() {
     );
 }
 
+/// An alias inside its own anchor fails the whole file, in a key sb
+/// ignores as in an entry (the maintainer, 2026-12-12): the file is sb's
+/// alone, and the structure it writes holds itself.
+#[test]
+fn a_self_alias_fails_the_file() {
+    let entry = "    title: t\n    message: m\n";
+    for text in [
+        format!("x: &a [*a]\nannouncements:\n  - date: \"2027-10-01\"\n{entry}"),
+        format!(
+            "announcements:\n  - date: \"2027-10-01\"\n{entry}    conditions:\n      - &e {{any: [*e]}}\n"
+        ),
+    ] {
+        assert_eq!(issue_codes(&text), ["ANN-F001"], "{text}");
+    }
+    let text = "x: &a [*a]\nannouncements: []\n";
+    assert_eq!(
+        parse_checked("announcements.yml", text)
+            .expect_err(text)
+            .into_iter()
+            .map(|coded| coded.issue.to_string())
+            .collect::<Vec<_>>(),
+        ["announcements.yml:1:8: syntax error: an alias inside its own anchor"]
+    );
+}
+
 #[test]
 fn load_reads_a_file_and_a_missing_one_is_none() {
     let dir = tempfile::tempdir().expect("temp dir");

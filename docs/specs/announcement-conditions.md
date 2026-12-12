@@ -148,6 +148,12 @@ doesn't load is warned about and none of its entries is shown, so such
 a condition no longer just hides its entry. A quoted, untagged `"<<"`
 or `"="` is a string.
 
+An alias inside its own anchor (`x: &a [*a]`) fails the file too
+(`ANN-F001`), wherever it is (D35). Ansible's loader builds a structure
+that holds itself there and saphyr reads a bad value, but the file is
+sb's alone. As a mapping key it is a collection key, which the pre-pass
+refuses for every config file, as Ansible's loader does.
+
 ### The file's version
 
 A file names the version of the `conditions` contract it follows with a
@@ -577,7 +583,7 @@ Each rule's code:
 
 | Rule | Code |
 |---|---|
-| The file doesn't load: YAML Ansible's loader refuses, or a tag it has no constructor for (a `<<` or `=` value included) | `ANN-F001` |
+| The file doesn't load: YAML Ansible's loader refuses, a tag it has no constructor for (a `<<` or `=` value included), or an alias inside its own anchor | `ANN-F001` |
 | The file doesn't load: a duplicate key | `ANN-F002` |
 | The file doesn't load: its root isn't a mapping | `ANN-F003` |
 | The file doesn't load: a field of the wrong type, or a node Ansible's constructor refuses (a tagged or plain value its type can't build, `!vault` on a non-string, a bad merge value or `!!omap` item) | `ANN-F004` |
@@ -821,6 +827,7 @@ metadata format:
 | # | Question | Decision |
 |---|---|---|
 | D34 | Schema 1 as Saltbox publishes it (supersedes D16 and D20) | Schema 1 kept, trimmed: `schema`; `instances` (`single` or `multi`); `paths` with both `folder` and `location`, or `shared_with` alone; `renamed_from` with `{name}` entries only (no `instance:`); `retired`. The placeholders are `{appdata}`, `{name}` and `{folder}`, only in a role's paths, and a location starts with `{appdata}/`. Sidecars, their fields and the `{parent.*}` placeholders are dropped, so validate-config's sidecar warning goes. Instance names users set keep Docker's rule; the metadata's own names follow schema 1's pattern. *Amended 2026-12-11: Saltbox's schema 1 adopted Docker's rule for the metadata's names, `^[A-Za-z0-9][A-Za-z0-9_.-]+$`, two characters at least, so both follow the one rule.* A metadata error fails Saltbox's whole run. An old role-level key that is now an instance's own key is a valid override, with no warning or error |
+| D35 | An alias inside its own anchor in an announcements file | Refused, `ANN-F001`, wherever it is: the file is sb's alone (the maintainer, 2026-12-12) |
 
 D7 (whisparr) is superseded too: whisparr gets metadata like any role;
 its `whisparr_paths_folder` is renamed, and `whisparr_paths_location` is

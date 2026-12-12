@@ -198,6 +198,19 @@ pub fn parse_checked(file: &str, text: &str) -> Result<Parsed, Vec<CodedIssue>> 
     };
     let by_kind = |issues: Vec<Issue>| issues.into_iter().map(loader_issue).collect::<Vec<_>>();
     let prepared = parse::prepare(file, text).map_err(by_kind)?;
+    // An alias inside its own anchor writes a structure that holds itself,
+    // which saphyr reads as a bad value: the file is sb's alone, so sb
+    // refuses it wherever it is (the maintainer, 2026-12-12).
+    if let Some((line, column)) = prepared.self_alias() {
+        return Err(by_kind(vec![Issue {
+            file: file.to_string(),
+            line,
+            column,
+            path: String::new(),
+            message: "syntax error: an alias inside its own anchor".to_string(),
+            kind: Kind::Syntax,
+        }]));
+    }
     // A deep file is loaded, walked and dropped on yaml's deep stack, as
     // sb-config's readers do.
     yaml::with_stack(prepared.depth(), || {
