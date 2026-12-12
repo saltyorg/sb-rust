@@ -43,6 +43,9 @@ pub struct Context {
     /// (the key `update` tells entries apart by): what `preview`'s
     /// condition line says, so it names the decision that showed it.
     described: [RefCell<HashMap<(String, String), String>>; 2],
+    /// The `variable` names whose unknown answer is logged already: once
+    /// per name and run, as the other answers' reasons are.
+    variables: RefCell<std::collections::HashSet<String>>,
     pub(super) entries: Cell<usize>,
 }
 
@@ -58,6 +61,7 @@ impl Context {
             roles: [OnceCell::new(), OnceCell::new()],
             located: [RefCell::default(), RefCell::default()],
             described: [RefCell::default(), RefCell::default()],
+            variables: RefCell::default(),
             entries: Cell::new(MAX_RUN_ENTRIES),
         }
     }
@@ -90,6 +94,27 @@ impl Context {
                 );
             })
         })
+    }
+
+    /// `variable: <key>` (the spec's D37): holds when `localhost.yml`
+    /// sets `key` at its top level, fails when it doesn't, and is unknown
+    /// when sb can't tell, with the reason logged once per name (reasons
+    /// quote no value, only keys).
+    pub(crate) fn variable(&self, key: &str) -> Verdict {
+        match self.resolver.sets(key) {
+            Ok(true) => Verdict::Holds,
+            Ok(false) => Verdict::Fails,
+            Err(reason) => {
+                if self.variables.borrow_mut().insert(key.to_string()) {
+                    tracing::info!(
+                        variable = key,
+                        reason = %reason,
+                        "announcement conditions: variable unknown"
+                    );
+                }
+                Verdict::Unknown
+            }
+        }
     }
 
     /// `{role:<role>}` for an entry of `repo`'s file: each configured

@@ -108,10 +108,12 @@ you could trip over.
 - **Announcement conditions:** an entry's `conditions` say who sees it:
   a folder or file that exists, a folder or file that matches a pattern,
   a role that is deployed under any instance name and appdata path
-  (`role`, and `{role:<name>}` in a path), and `any`, `all` and `not` of
-  those. sb shows an entry when they hold, and when it can't tell. An
-  entry whose conditions are invalid is hidden, with a warning in the run
-  log, until the file is fixed.
+  (`role`, and `{role:<name>}` in a path), a variable that localhost.yml
+  sets, whatever its value (`variable`, so an entry about a key reaches
+  only the users who set it), and `any`, `all` and `not` of those. sb
+  shows an entry when they hold, and when it can't tell. An entry whose
+  conditions are invalid is hidden, with a warning in the run log, until
+  the file is fixed.
   `sb announcements check` checks them, `sb announcements preview`
   says why each entry applies, and the hidden `sb announcements resolve`
   prints the roles' instances and locations sb finds, for Saltbox's and

@@ -345,7 +345,7 @@ fn an_invalid_condition_is_a_problem_at_its_path() {
         [(
             1,
             "conditions[0].any[1]: unknown kind `nope`; the kinds are folder, file, \
-             folder_match, file_match, role, any, all and not"
+             folder_match, file_match, role, variable, any, all and not"
         )]
     );
     let entries = with_conditions("      - folder_match: \"/srv/(a\"\n");

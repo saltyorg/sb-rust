@@ -161,7 +161,7 @@ fn the_structure_must_be_a_list_of_single_kind_mappings() {
     assert_eq!(
         invalid("      - folders: \"/x\"\n"),
         "conditions[0]: unknown kind `folders`; the kinds are folder, file, folder_match, \
-         file_match, role, any, all and not"
+         file_match, role, variable, any, all and not"
     );
 }
 
@@ -462,7 +462,7 @@ fn any_and_all_are_not_empty_and_not_takes_one_condition() {
     assert_eq!(
         invalid("      - any:\n          - role: a\n          - nope: b\n"),
         "conditions[0].any[1]: unknown kind `nope`; the kinds are folder, file, folder_match, \
-         file_match, role, any, all and not"
+         file_match, role, variable, any, all and not"
     );
 }
 
@@ -1771,4 +1771,178 @@ fn a_brace_after_the_colon_is_no_placeholder() {
     // Only `}` is kept out: a `:` or `{` after the colon is still a role name's.
     assert_eq!(code("      - folder: \"{role:a:b}/x\"\n"), "ANN-C025");
     assert_eq!(code("      - folder: \"/srv/{a}b}\"\n"), "ANN-C024");
+}
+
+fn variable(name: &str) -> Condition {
+    Condition::Variable(VariableName(name.to_string()))
+}
+
+#[test]
+fn a_variable_names_a_key() {
+    assert_eq!(
+        valid(
+            "      - variable: whisparr_paths_location\n      \
+             - variable: \"sonarr-4k_paths_location\"\n      - variable: _x9\n"
+        ),
+        vec![
+            variable("whisparr_paths_location"),
+            variable("sonarr-4k_paths_location"),
+            variable("_x9"),
+        ]
+    );
+}
+
+#[test]
+fn a_variable_name_that_isnt_one_is_c060() {
+    let long = "a".repeat(256);
+    for name in [
+        "\"1abc\"",
+        "\"a b\"",
+        "\"a.b\"",
+        "\"-a\"",
+        "\"\u{e9}t\u{e9}\"",
+        "\"a{b}\"",
+        &long,
+    ] {
+        let body = format!("      - variable: {name}\n");
+        assert_eq!(code(&body), codes::VARIABLE_NAME, "{name}");
+    }
+    assert_eq!(
+        invalid("      - variable: \"a.b\"\n"),
+        "conditions[0].variable: `a.b` isn't a variable name: an ASCII letter or `_`, \
+         then letters, digits, `_` and `-`, at most 255 bytes"
+    );
+    let fits = "a".repeat(255);
+    assert_eq!(
+        valid(&format!("      - variable: {fits}\n")),
+        vec![variable(&fits)]
+    );
+    assert_eq!(code("      - variable: yes\n"), codes::NOT_A_STRING);
+    assert_eq!(
+        invalid("      - variable: \"\"\n"),
+        "conditions[0].variable: is empty"
+    );
+}
+
+/// `variable: <name>`'s verdict against an inventory holding `text`.
+fn variable_verdict(text: Option<&str>, name: &str) -> Verdict {
+    let (_dir, context) = inventory(text);
+    let condition = variable(name);
+    super::decide(
+        std::slice::from_ref(&condition),
+        &context,
+        crate::Checkout::Saltbox,
+    )
+    .verdict
+}
+
+#[test]
+fn a_variable_holds_when_localhost_yml_sets_it_whatever_the_value() {
+    let name = "whisparr_paths_location";
+    for text in [
+        "whisparr_paths_location: /data/whisparr\n",
+        "whisparr_paths_location:\n",
+        "whisparr_paths_location: ~\n",
+        "whisparr_paths_location: \"\"\n",
+        "whisparr_paths_location: yes\n",
+        "whisparr_paths_location: [a, b]\n",
+        "whisparr_paths_location: {a: 1}\n",
+        "whisparr_paths_location: !unsafe \"{{ x }}\"\n",
+        "whisparr_paths_location: 1\n<<: {other: 2}\n",
+    ] {
+        assert_eq!(variable_verdict(Some(text), name), Holds, "{text}");
+    }
+}
+
+#[test]
+fn a_variable_fails_when_localhost_yml_doesnt_set_it() {
+    let name = "whisparr_paths_location";
+    assert_eq!(variable_verdict(None, name), Fails, "no file");
+    assert_eq!(variable_verdict(Some(""), name), Fails, "empty file");
+    for text in [
+        "other: 1\n",
+        "nested:\n  whisparr_paths_location: /x\n",
+        "Whisparr_paths_location: /x\n",
+        "whisparr_paths_location_x: /x\n",
+    ] {
+        assert_eq!(variable_verdict(Some(text), name), Fails, "{text}");
+    }
+    assert_eq!(
+        variable_verdict(
+            Some("sonarr_4k_paths_location: /x\n"),
+            "sonarr-4k_paths_location"
+        ),
+        Fails,
+        "matched exactly as written"
+    );
+    assert_eq!(
+        variable_verdict(Some("yes: 1\n"), "yes"),
+        Fails,
+        "a YAML 1.1 bool key is no variable"
+    );
+}
+
+#[test]
+fn a_variable_is_unknown_when_sb_cant_read_localhost_yml_exactly() {
+    let name = "whisparr_paths_location";
+    for text in [
+        "a: 1\na: 2\n",
+        "- a list\n",
+        "whisparr_paths_location: \"/x\n",
+        "<<: {whisparr_paths_location: /x}\n",
+        "? [a]\n: 1\n",
+        // A tag Ansible's loader has no constructor for fails the file.
+        "whisparr_paths_location: !custom x\n",
+        // A key sb can't read as a string, which may be the name.
+        "k: &k whisparr_paths_location\n*k: /x\n",
+        "!!str whisparr_paths_location: /x\n",
+    ] {
+        assert_eq!(variable_verdict(Some(text), name), Unknown, "{text}");
+    }
+    let (dir, context) = inventory(None);
+    let file = dir.path().join("inventories/host_vars/localhost.yml");
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+    std::fs::write(&file, b"whisparr_paths_location: /srv/\xFF\n").expect("inventory");
+    let condition = variable(name);
+    assert_eq!(
+        super::decide(
+            std::slice::from_ref(&condition),
+            &context,
+            crate::Checkout::Saltbox
+        )
+        .verdict,
+        Unknown,
+        "not UTF-8"
+    );
+}
+
+#[test]
+fn a_variable_doesnt_need_the_all_yml_guard() {
+    let (dir, context) = inventory(Some("whisparr_paths_location: /x\n"));
+    std::fs::remove_file(dir.path().join("inventories/group_vars/all.yml")).expect("remove");
+    assert_eq!(context.appdata(), None, "the guard trips for appdata");
+    let condition = variable("whisparr_paths_location");
+    let decision = super::decide(
+        std::slice::from_ref(&condition),
+        &context,
+        crate::Checkout::Saltbox,
+    );
+    assert_eq!(decision.verdict, Holds);
+    let deciding = decision.deciding.expect("a leaf");
+    assert_eq!(
+        (deciding.condition.kind(), deciding.condition.value()),
+        ("variable", "whisparr_paths_location".to_string())
+    );
+    assert_eq!(deciding.path, None, "no path, and never the value");
+}
+
+#[test]
+fn a_variable_names_no_role() {
+    let list = valid(
+        "      - any:\n          - variable: sonarr_paths_location\n          - role: sonarr\n",
+    );
+    assert_eq!(
+        named_roles(&list),
+        vec![("conditions[0].any[1].role".to_string(), "sonarr")]
+    );
 }

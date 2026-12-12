@@ -1275,7 +1275,8 @@ as a line `<path>:`, then each problem as `  entry <n> (<date>, "<title>"):
 problem of the file, as `  <problem> [<code>]`), the notes as
 `  note: ...`, then `  <n> problems` or `  no problems`. The code is the
 problem's stable code from the announcements contract
-(`schema/announcements.v1.md`, drafted for Saltbox; the
+(`schema/announcements.v1.md`, which Saltbox publishes with its role
+metadata; the
 announcement-conditions spec, D29). Any problem:
 sb's error `announcements check found <n> problems`, exit 1; none, exit 0.
 Every text from the file is escaped as sb's other output (cli-core's

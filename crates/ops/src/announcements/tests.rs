@@ -894,3 +894,24 @@ fn the_condition_line_names_the_runs_own_decision() {
         "kept per checkout"
     );
 }
+
+/// A `variable` entry's condition line names the variable and its answer,
+/// never the value `localhost.yml` sets it to (the spec's D37).
+#[test]
+fn the_condition_line_never_shows_a_variables_value() {
+    let dir = tempfile::tempdir().expect("root");
+    let file = dir.path().join("inventories/host_vars/localhost.yml");
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+    std::fs::write(&file, "whisparr_paths_location: /x/invented-marker\n").expect("inventory");
+    let context = Context::new(&Checkouts::new(dir.path(), None));
+    let entries = parsed(
+        "announcements:\n  - date: \"2026-05-01\"\n    title: \"T\"\n    message: M\n    \
+         conditions:\n      - variable: whisparr_paths_location\n",
+    );
+    let line = condition_line(Checkout::Saltbox, &context, &entries[0]).expect("a line");
+    assert_eq!(
+        line,
+        r"Conditions\: holds\; variable whisparr\_paths\_location holds"
+    );
+    assert!(!line.contains("marker"), "{line}");
+}

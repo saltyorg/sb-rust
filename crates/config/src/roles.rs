@@ -391,6 +391,26 @@ impl Resolver {
         }))
     }
 
+    /// Whether `localhost.yml` sets `key` at its top level, whatever the
+    /// value.
+    ///
+    /// The announcement-conditions spec's `variable` (D37): the inventory
+    /// as the resolver reads it, once per run, but without the `all.yml`
+    /// guard, which concerns only the appdata path. A key the file
+    /// doesn't name is unset, unless a merge key or a key sb can't read
+    /// may set it.
+    ///
+    /// # Errors
+    ///
+    /// The reason it's unknown: the inventory can't be read exactly, or
+    /// what may set the key.
+    pub fn sets(&self, key: &str) -> Result<bool, Rc<str>> {
+        match self.inventory_file()?.entry(key) {
+            Ok(found) => Ok(found.is_some()),
+            Err(gap) => Err(Rc::from(gap.reason())),
+        }
+    }
+
     /// The inventory, behind the guard.
     fn inventory(&self) -> Result<&Inventory, Rc<str>> {
         self.guard
@@ -401,6 +421,11 @@ impl Resolver {
                 })
             })
             .clone()?;
+        self.inventory_file()
+    }
+
+    /// The inventory, read once per run.
+    fn inventory_file(&self) -> Result<&Inventory, Rc<str>> {
         self.inventory
             .get_or_init(|| {
                 Inventory::read(&sb_cli_core::config::inventory_path(&self.saltbox)).map_err(

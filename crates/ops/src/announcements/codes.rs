@@ -1,10 +1,10 @@
 //! The stable code of each problem `sb announcements check` reports, as
-//! the announcements contract (`schema/announcements.v1.md`, drafted for
-//! Saltbox) lists them, and the announcement-conditions spec's
-//! "`sb announcements check`, added rules" assigns them. A code keeps its
-//! meaning in every version of the contract, so these values never
-//! change; each constant is named after the contract's name for its
-//! code.
+//! the announcements contract (`schema/announcements.v1.md`, which
+//! Saltbox publishes with its role metadata) lists them, and the
+//! announcement-conditions spec's "`sb announcements check`, added
+//! rules" assigns them. A code keeps its meaning in every version of
+//! the contract, so these values never change; each constant is named
+//! after the contract's name for its code.
 
 /// The file isn't YAML Ansible's loader accepts.
 pub const YAML_SYNTAX: &str = "ANN-F001";
@@ -82,3 +82,5 @@ pub const REGEX_TOO_DEEP: &str = "ANN-C032";
 pub const LITERAL_PATTERN: &str = "ANN-C040";
 /// A role named has no metadata sb can read.
 pub const ROLE_UNKNOWN: &str = "ANN-C050";
+/// A `variable` value isn't a variable name.
+pub const VARIABLE_NAME: &str = "ANN-C060";

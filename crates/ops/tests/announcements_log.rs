@@ -248,3 +248,56 @@ fn config_file_values_stay_out_of_role_records() {
     assert!(text.contains("instance=\"sonarr-4k\""), "{text}");
     assert!(!text.contains(SECRET), "{text}");
 }
+
+/// A `variable` sb can't decide logs its reason once per name and run,
+/// and a variable's value never reaches the log (the spec's D37).
+#[test]
+fn a_variables_unknown_reason_is_logged_once_and_values_never() {
+    const SECRET: &str = "INVENTED-SECRET-VALUE";
+    let dir = tempfile::tempdir().expect("temp dir");
+    let inventory = dir.path().join("inventories/host_vars/localhost.yml");
+    std::fs::create_dir_all(inventory.parent().expect("parent")).expect("dirs");
+    std::fs::write(
+        &inventory,
+        format!("set_key: \"{SECRET}\"\n<<: {{merged: \"{SECRET}\"}}\n"),
+    )
+    .expect("inventory");
+    let path = dir.path().join("announcements.yml");
+    let entry = |title: &str, name: &str| {
+        format!(
+            "  - date: \"2027-01-10\"\n    title: \"{title}\"\n    \
+             conditions:\n      - variable: {name}\n"
+        )
+    };
+    std::fs::write(
+        &path,
+        format!(
+            "announcements:\n{}{}{}",
+            entry("One", "maybe_key"),
+            entry("Two", "maybe_key"),
+            entry("Three", "set_key")
+        ),
+    )
+    .expect("write");
+    let entries = load(&path).expect("load").expect("a file");
+    let context = Context::new(&Checkouts::new(dir.path(), None));
+    let text = logged(|| {
+        for entry in &entries {
+            assert!(
+                applies(Checkout::Saltbox, &context, entry),
+                "{}",
+                entry.title
+            );
+        }
+    });
+    assert_eq!(
+        text.matches("announcement conditions: variable unknown")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("variable=\"maybe_key\""), "{text}");
+    assert!(text.contains("kind=\"variable\""), "{text}");
+    assert!(text.contains("value=set_key"), "{text}");
+    assert!(!text.contains(SECRET), "{text}");
+}

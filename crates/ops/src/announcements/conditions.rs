@@ -31,7 +31,7 @@ pub const MAX_CONDITIONS: usize = 32;
 const SUPPORTED_SCHEMAS: [i128; 1] = [1];
 
 /// The kinds, in the spec's order, for the unknown-kind message.
-const KINDS: &str = "folder, file, folder_match, file_match, role, any, all and not";
+const KINDS: &str = "folder, file, folder_match, file_match, role, variable, any, all and not";
 
 /// What an entry's `conditions` came to when the file was read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -56,6 +56,7 @@ pub enum Condition {
     FolderMatch(Pattern),
     FileMatch(Pattern),
     Role(RoleName),
+    Variable(VariableName),
     Any(Vec<Condition>),
     All(Vec<Condition>),
     Not(Box<Condition>),
@@ -76,6 +77,15 @@ pub struct PathSpec {
 /// Only the decoder builds one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleName(String);
+
+/// A variable's name, as `localhost.yml` writes the key: an ASCII letter
+/// or `_`, then ASCII letters, digits, `_` and `-`, at most 255 bytes
+/// (the spec's D37). Only the decoder builds one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariableName(String);
+
+/// The longest variable name, as a path component's.
+const MAX_VARIABLE: usize = 255;
 
 impl PathSpec {
     /// Where the path starts in this run, for an entry of `env`'s
@@ -557,6 +567,9 @@ pub(crate) fn named_roles(list: &[Condition]) -> Vec<(String, &str)> {
                 }
             }
             Condition::Not(inner) => visit(inner, &at(), found),
+            // A variable names no role: a key no role knows isn't
+            // reported (D37).
+            Condition::Variable(_) => {}
         }
     }
     let mut found = Vec::new();
@@ -576,6 +589,7 @@ impl Condition {
             Self::FolderMatch(_) => "folder_match",
             Self::FileMatch(_) => "file_match",
             Self::Role(_) => "role",
+            Self::Variable(_) => "variable",
             Self::Any(_) => "any",
             Self::All(_) => "all",
             Self::Not(_) => "not",
@@ -589,7 +603,7 @@ impl Condition {
         match self {
             Self::Folder(path) | Self::File(path) => path.to_string(),
             Self::FolderMatch(pattern) | Self::FileMatch(pattern) => pattern.to_string(),
-            Self::Role(name) => name.0.clone(),
+            Self::Role(RoleName(name)) | Self::Variable(VariableName(name)) => name.clone(),
             Self::Any(_) | Self::All(_) | Self::Not(_) => String::new(),
         }
     }
@@ -645,6 +659,8 @@ impl Condition {
                 });
                 leaf(verdict, path)
             }
+            // No path: the key's value is never shown or logged.
+            Self::Variable(name) => leaf(env.context.variable(&name.0), None),
             Self::Any(list) | Self::All(list) => {
                 let decisive = if matches!(self, Self::Any(_)) {
                     Verdict::Holds
@@ -741,6 +757,10 @@ fn condition(node: &MarkedYamlOwned, path: &str, depth: usize) -> Result<Conditi
             &here,
         )?)),
         "role" => Ok(Condition::Role(role_name(string(value, &here)?, &here)?)),
+        "variable" => Ok(Condition::Variable(variable_name(
+            string(value, &here)?,
+            &here,
+        )?)),
         "any" | "all" => {
             let members = match value.filter(|n| !null(n)) {
                 Some(node) => list(node, &here, depth)?,
@@ -831,6 +851,30 @@ fn role_name(name: String, path: &str) -> Result<RoleName, Problem> {
             codes::ROLE_NAME,
             format!(
                 "`{name}` isn't a role name (a lower-case letter, then lower-case letters, digits and _)"
+            ),
+        ))
+    }
+}
+
+/// `name` as a `variable`'s value, or `ANN-C060` when it isn't a
+/// variable name (D37).
+fn variable_name(name: String, path: &str) -> Result<VariableName, Problem> {
+    let mut bytes = name.bytes();
+    let first = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    if first
+        && name.len() <= MAX_VARIABLE
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Ok(VariableName(name))
+    } else {
+        Err(problem(
+            path,
+            codes::VARIABLE_NAME,
+            format!(
+                "`{name}` isn't a variable name: an ASCII letter or `_`, then letters, digits, \
+                 `_` and `-`, at most {MAX_VARIABLE} bytes"
             ),
         ))
     }
