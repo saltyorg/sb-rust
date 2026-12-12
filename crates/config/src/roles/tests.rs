@@ -101,6 +101,22 @@ fn retired_files_are_the_fallback_in_the_same_order() {
 }
 
 #[test]
+fn a_role_folder_without_metadata_is_named_as_such() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let saltbox = dir.path().join("saltbox");
+    put(&saltbox, "roles/m/tasks/main.yml", "---\n");
+    let roles = Roles::saltbox(&saltbox);
+    assert_eq!(
+        &*roles.metadata("m").expect_err("no metadata"),
+        "role m has no role metadata"
+    );
+    assert_eq!(
+        &*roles.metadata("z").expect_err("nowhere"),
+        "no roles directory has role z"
+    );
+}
+
+#[test]
 fn a_name_that_isnt_a_role_reaches_no_path() {
     let dir = tempfile::tempdir().expect("temp dir");
     put(dir.path(), "x/meta/saltbox_role.yml", &file("escaped"));

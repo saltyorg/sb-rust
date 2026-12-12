@@ -336,7 +336,8 @@ it can't evaluate exactly is unknown.
     value unknown.
 - **Role metadata, read lazily:** `roles/<role>/meta/saltbox_role.yml`
   for the named roles, and for the roles a `shared_with` names.
-  - For a Saltbox entry, from Saltbox's `roles/`.
+  - For a Saltbox entry, from Saltbox's `roles/`, then
+    `resources/roles/` (its `ansible.cfg`'s `roles_path`).
   - For a Sandbox entry, from Sandbox's `roles/`, then Saltbox's; the
     first file found wins, as in Ansible's role search.
   - **A removed role** (D23): when a repository removes a role, its
@@ -469,8 +470,10 @@ meaning on every change (D14).
 ## Renamed and ignored variables (validate-config)
 
 An amendment to the config spec. validate-config's `localhost.yml` step
-reads the metadata of every role in Saltbox's `roles/`, and in Sandbox's
-when the checkout exists (not `roles_retired/`), and reports each top-level key of
+reads the metadata of every role in Saltbox's `roles/` and
+`resources/roles/` (its `ansible.cfg`'s `roles_path`, as the resolver
+reads them), and in Sandbox's `roles/` when the checkout exists (not
+`roles_retired/`), and reports each top-level key of
 `localhost.yml` that:
 
 - **is an old name in a role's `renamed_from`: an error** (D13). The
@@ -561,7 +564,7 @@ contract.
   the hint "use `folder`" or "use `file`". The hint is a problem: it is
   counted, and `check` exits 1.
 - **Roles:** each role a `role` or a `{role:…}` path names exists in
-  the entry's repository's `roles/` or `roles_retired/` (Saltbox's for
+  the entry's repository's roles directories or `roles_retired/` (Saltbox's for
   Saltbox, Sandbox's or Saltbox's for Sandbox), and has a metadata file sb
   can read. If not, the message is "`role` 'example' has no metadata sb
   can read; the entry is shown to everyone running sb". This rule runs

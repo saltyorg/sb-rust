@@ -470,10 +470,14 @@ fn shown(file: File) -> String {
     if file.schema.is_some() {
         file.path.to_string()
     } else {
-        // sb-go's name, the file alone: the whole path doesn't fit
-        // term-ui's label column. Issues and notices keep the path.
-        let name = file.path.rsplit('/').next().unwrap_or(file.path);
-        format!("{name} (no duplicates)")
+        // The file alone: the whole path doesn't fit term-ui's label
+        // column. Issues and notices keep the path. Not sb-go's
+        // "(no duplicates)": the step also checks renamed variables.
+        file.path
+            .rsplit('/')
+            .next()
+            .unwrap_or(file.path)
+            .to_string()
     }
 }
 
@@ -1669,10 +1673,9 @@ mod tests {
         write(root.path(), "inventories/host_vars/localhost.yml", &long);
         let (result, screen) = run_on(root.path(), &healthy()).await;
         assert!(result.is_ok(), "{screen}");
-        assert!(
-            screen.contains("✓ Validated localhost.yml (no duplicates)"),
-            "{screen}"
-        );
+        assert!(screen.contains("✓ Validated localhost.yml"), "{screen}");
+        // The step also checks renamed variables: no "(no duplicates)".
+        assert!(!screen.contains("localhost.yml ("), "{screen}");
         write(
             root.path(),
             "inventories/host_vars/localhost.yml",
@@ -1698,10 +1701,9 @@ mod tests {
         );
         let (result, screen) = run_on(root.path(), &healthy()).await;
         assert!(result.is_ok(), "{screen}");
-        assert!(
-            screen.contains("✓ Validated localhost.yml (no duplicates)"),
-            "{screen}"
-        );
+        assert!(screen.contains("✓ Validated localhost.yml"), "{screen}");
+        // The step also checks renamed variables: no "(no duplicates)".
+        assert!(!screen.contains("localhost.yml ("), "{screen}");
         write(
             root.path(),
             "inventories/host_vars/localhost.yml",
@@ -1709,10 +1711,7 @@ mod tests {
         );
         let (result, screen) = run_on(root.path(), &healthy()).await;
         assert!(matches!(result, Err(Exit(1))), "{screen}");
-        assert!(
-            screen.contains("✗ Validation of localhost.yml (no duplicates)"),
-            "{screen}"
-        );
+        assert!(screen.contains("✗ Validation of localhost.yml"), "{screen}");
         assert!(
             screen.contains("inventories/host_vars/localhost.yml:2:1: a: duplicate key (also at line 1, column 1)"),
             "{screen}"
@@ -1740,10 +1739,7 @@ mod tests {
         );
         let (result, screen) = run_on(root.path(), &healthy()).await;
         assert!(matches!(result, Err(Exit(1))), "{screen}");
-        assert!(
-            screen.contains("✓ Validated localhost.yml (no duplicates)"),
-            "{screen}"
-        );
+        assert!(screen.contains("✓ Validated localhost.yml"), "{screen}");
         assert!(screen.contains("deep: unknown field"), "{screen}");
         write(
             root.path(),

@@ -34,6 +34,13 @@ pub struct Roles {
 /// A role's metadata, or the reason it's unknown.
 pub type Answer = Result<Rc<Metadata>, Rc<str>>;
 
+/// Saltbox's roles directories, in its `ansible.cfg`'s `roles_path`
+/// order; validate-config's renamed-variable check walks the same ones.
+pub(crate) const SALTBOX_DIRECTORIES: &[&str] = &["roles", "resources/roles"];
+
+/// Sandbox's own roles directories (Saltbox's follow them).
+pub(crate) const SANDBOX_DIRECTORIES: &[&str] = &["roles"];
+
 #[derive(Debug)]
 struct Repository {
     root: PathBuf,
@@ -48,7 +55,7 @@ impl Roles {
     pub fn saltbox(saltbox: &Path) -> Self {
         Self::new(vec![Repository {
             root: saltbox.to_path_buf(),
-            directories: &["roles", "resources/roles"],
+            directories: SALTBOX_DIRECTORIES,
         }])
     }
 
@@ -61,7 +68,7 @@ impl Roles {
             0,
             Repository {
                 root: sandbox.to_path_buf(),
-                directories: &["roles"],
+                directories: SANDBOX_DIRECTORIES,
             },
         );
         roles
@@ -102,8 +109,13 @@ impl Roles {
         if !metadata::is_role_name(role) {
             return Err(format!("`{role}` isn't a role name"));
         }
+        // Whether some roles directory has the role's folder, to tell a
+        // role without metadata from one that isn't there; for the
+        // message only, so an unreadable folder counts as absent.
+        let mut folder = false;
         for repository in &self.repositories {
             for directory in repository.directories {
+                folder |= repository.root.join(directory).join(role).is_dir();
                 // The first file found wins, as Saltbox's
                 // `saltbox_role_defaults` plugin finds it: a role folder
                 // without one is passed over.
@@ -129,7 +141,11 @@ impl Roles {
                     .map_err(|reason| format!("{}: {reason}", file.display()));
             }
         }
-        Err(format!("no roles directory has role {role}"))
+        if folder {
+            Err(format!("role {role} has no role metadata"))
+        } else {
+            Err(format!("no roles directory has role {role}"))
+        }
     }
 }
 

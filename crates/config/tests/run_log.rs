@@ -186,7 +186,7 @@ async fn files_issues_and_checks_are_logged_without_secrets() {
         "missing config file copied from Saltbox's default file=\"hetzner_vlan.yml\" default=\"defaults/hetzner_vlan.yml.default\"",
         "text=\"hetzner_vlan.yml was missing; copied Saltbox's default\"",
         "step=\"Validating motd.yml\" text=\"motd.yml not found; skipped\"",
-        "step=\"Validating localhost.yml (no duplicates)\"",
+        "step=\"Validating localhost.yml\"",
         // The issue, in its step's record.
         "step=\"Validating accounts.yml\" outcome=\"failed\"",
         "user.email: must be a valid email address",

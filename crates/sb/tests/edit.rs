@@ -545,10 +545,7 @@ fn a_clean_edit_is_validated() {
         return;
     }
     let world = World::new();
-    for (sub, shown) in [
-        ("settings", "settings.yml"),
-        ("inventory", "localhost.yml (no duplicates)"),
-    ] {
+    for (sub, shown) in [("settings", "settings.yml"), ("inventory", "localhost.yml")] {
         let output = world
             .sb(sub)
             .env("VISUAL", world.fake())

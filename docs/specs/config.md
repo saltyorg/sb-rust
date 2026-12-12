@@ -29,6 +29,7 @@ python-env and ops specs).*
 
 1. **sb-go's command, with the map's decisions.** The files, schema
    rules, validators, network checks and step labels are sb-go's
+   (except localhost.yml's label, under Steps)
    (`cmd/validateConfig.go`, `saltbox/`). The capability map's `config`
    row and proto-yaml's verdict ("adopt with changes") change four things:
    every issue is collected and reported with its position (sb-go stops
@@ -184,9 +185,11 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   validated" (a failed file makes it read term-ui's "sub-step failed"),
   and under it one step per file, "Validating <file>" → "Validated
   <file>", failing as "Validation of <file>" with that file's issues in
-  its failure block (localhost.yml's step as sb-go names it, "Validating
-  localhost.yml (no duplicates)": the whole path would be cut off in
-  term-ui's label column; its issues and notice keep the path). Every file
+  its failure block (localhost.yml's step names the file alone,
+  "Validating localhost.yml": the whole path would be cut off in term-ui's
+  label column; its issues and notice keep the path. sb-go's "(no
+  duplicates)" is dropped, as the step also checks renamed variables;
+  the maintainer, 2026-12-12). Every file
   is validated (decision 2), each failed one with its own block; a failed
   credential check shows its own block too, besides any block of
   accounts.yml's own issues. Under accounts.yml, the two credential checks
@@ -509,7 +512,8 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
 - **Renamed and ignored variables in localhost.yml** (decision 13; the
   announcement-conditions spec, "Renamed and ignored variables"): after
   the duplicate-key check, the step reads every role's
-  `meta/saltbox_role.yml` (Saltbox's `roles/`, and Sandbox's when that
+  `meta/saltbox_role.yml` (Saltbox's `roles/` and `resources/roles/`, as
+  the resolver reads them, and Sandbox's `roles/` when that
   checkout exists, at `<server_appdata_path>/sandbox` or
   `SB_SANDBOX_DIR`; not `roles_retired/`) and reports each top-level key
   that is an old name in a role's `renamed_from` as an issue naming the

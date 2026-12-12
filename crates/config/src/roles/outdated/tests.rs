@@ -167,6 +167,24 @@ fn sandboxs_roles_count_and_retired_ones_dont() {
     );
 }
 
+/// Saltbox's `resources/roles/` counts as the resolver reads it, beside
+/// `roles/`, as Ansible's `roles_path` does.
+#[test]
+fn saltboxs_resources_roles_count_too() {
+    let dir = root(
+        "dns_old: 1\n",
+        &[(
+            "resources/roles/dns/meta/saltbox_role.yml",
+            "schema: 1\ninstances:\n  single: \"dns\"\nrenamed_from:\n  dns_new:\n    \
+             - {name: \"dns_old\"}\n",
+        )],
+    );
+    assert_eq!(
+        found(&dir).issues,
+        [issue(2, "dns_old", "renamed to dns_new (role dns)")]
+    );
+}
+
 /// `SB_SANDBOX_DIR`'s value, passed in, is where Sandbox's roles are
 /// read; a role at the default place isn't read then.
 #[test]

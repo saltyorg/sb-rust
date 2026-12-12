@@ -19,7 +19,7 @@ use saphyr_parser::{Event, Parser};
 use sb_cli_core::config::yaml::Prepared;
 
 use super::metadata::{Instances, Metadata, is_role_name};
-use super::{Resolver, Roles};
+use super::{Resolver, Roles, SALTBOX_DIRECTORIES, SANDBOX_DIRECTORIES};
 use crate::issue::Issue;
 
 /// A top-level key of the file: its name and its 1-based position as
@@ -75,13 +75,13 @@ pub(crate) fn check(
         &sb_cli_core::config::appdata_path(&sb_cli_core::config::inventory_path(root)),
     );
     let sandbox = Roles::sandbox(&sandbox_root, root);
-    let mut declared: Vec<(&Roles, String)> = role_names(root)
+    let mut declared: Vec<(&Roles, String)> = role_names(root, SALTBOX_DIRECTORIES)
         .into_iter()
         .map(|role| (&saltbox, role))
         .collect();
     if sandbox_root.is_dir() {
         declared.extend(
-            role_names(&sandbox_root)
+            role_names(&sandbox_root, SANDBOX_DIRECTORIES)
                 .into_iter()
                 .map(|role| (&sandbox, role)),
         );
@@ -202,24 +202,26 @@ fn reported(findings: &HashMap<String, Finding>, file: &str, keys: &[Key]) -> Fo
     found
 }
 
-/// The role directories under `repository`'s `roles/` that have a
-/// metadata file, by name.
-fn role_names(repository: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(repository.join("roles")) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| is_role_name(name))
-        .filter(|name| {
-            repository
-                .join("roles")
-                .join(name)
-                .join("meta/saltbox_role.yml")
-                .is_file()
+/// The role folders under `repository`'s roles `directories` (the
+/// resolver's, so the two read the same roles) that have a metadata file,
+/// by name, each once.
+fn role_names(repository: &Path, directories: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = directories
+        .iter()
+        .filter_map(|directory| {
+            let directory = repository.join(directory);
+            let entries = std::fs::read_dir(&directory).ok()?;
+            Some((directory, entries))
+        })
+        .flat_map(|(directory, entries)| {
+            entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter(|name| is_role_name(name))
+                .filter(move |name| directory.join(name).join("meta/saltbox_role.yml").is_file())
         })
         .collect();
     names.sort();
+    names.dedup();
     names
 }
 
