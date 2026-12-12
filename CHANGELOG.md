@@ -277,6 +277,10 @@ you could trip over.
 
 ### Removed
 
+- **`sb setup` and `sb gha` don't run Saltbox's Git hooks script**
+  (`bin/git/init-hooks`), which Saltbox drops. Links an earlier run left
+  in `.git/hooks` point at a missing file once it's gone, and Git skips
+  them.
 - **`sb docker logs`.** `sb logs` shows Saltbox's services and Docker
   containers in one picker; `sb docker logs` is an error that names it.
 - **`sb announcements`' `-b`, `-a` and `-r`.**

@@ -72,9 +72,6 @@ impl World {
             "update-locale",
             "printf 'LANG=en_US.UTF-8\\nLC_ALL=en_US.UTF-8\\n' > /etc/default/locale",
         );
-        // The hooks' working directory, kept beside the call log.
-        let cwd = host.path("hooks-cwd");
-        let _ = host.stand_in("bash", &format!("pwd > '{}'", cwd.display()));
         Self { host, tree, remote }
     }
 
@@ -277,7 +274,7 @@ fn the_guard_refuses_before_any_step() {
 }
 
 /// A fresh install: sb-go's phases and programs in order, the clone at
-/// `-b`'s branch, the configs 0600, the hooks in the root, `-v` only a
+/// `-b`'s branch, the configs 0600, no hooks script run, `-v` only a
 /// run-log line.
 #[test]
 fn a_fresh_install_runs_sb_gos_sequence() {
@@ -304,7 +301,6 @@ fn a_fresh_install_runs_sb_gos_sequence() {
             ),
             "saltbox.fact is ready",
             "Copying accounts.yml.default",
-            "Activating Git hooks",
             "Installing Python runtime",
             "Ansible virtual environment",
             "Saltbox installation completed",
@@ -324,15 +320,14 @@ fn a_fresh_install_runs_sb_gos_sequence() {
             "apt-get",
             "locale",
             "locale-gen",
-            "update-locale",
-            "bash"
+            "update-locale"
         ],
         "{:?}",
         world.host.calls()
     );
+    assert!(!stderr.contains("Activating Git hooks"), "{stderr}");
+    assert!(!world.root().join("hooks-ran").exists());
     assert_eq!(world.branch(), ("develop".to_owned(), "develop".to_owned()));
-    let cwd = std::fs::read_to_string(world.host.path("hooks-cwd")).expect("hooks cwd");
-    assert_eq!(cwd.trim_end(), world.root().display().to_string());
     for name in ["accounts.yml", "settings.yml"] {
         let meta = std::fs::symlink_metadata(world.root().join(name)).expect(name);
         assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name}");

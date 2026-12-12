@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use sb_cli_core::cancel::Shutdown;
 use sb_ops::testing::Host;
-use sb_ops::{configs, hooks, locale, prereq};
+use sb_ops::{configs, locale, prereq};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 
 /// Tests that write a stand-in program and run it hold this from writing
@@ -451,61 +451,4 @@ fn existing_configs_are_secured_and_nothing_is_copied() {
     // No defaults directory: nothing to do.
     let empty = Host::new();
     configs::secure_existing_configs(&empty.saltbox()).expect("nothing");
-}
-
-#[tokio::test]
-async fn git_hooks_run_only_when_saltbox_has_them() {
-    let _spawns = SPAWNS.lock().await;
-    let host = Host::new();
-    let root = host.saltbox();
-    let bash = host.bash();
-    let ran = in_step(async |step| hooks::git_hooks(step, &root, &bash).await).await;
-    assert_eq!(ran.error, None, "{}", ran.screen);
-    assert!(host.calls().is_empty(), "{:?}", host.calls());
-    assert!(
-        !ran.screen.contains("Activating Git hooks"),
-        "{}",
-        ran.screen
-    );
-
-    let script = host.saltbox_file(hooks::SCRIPT, "git config core.hooksPath .githooks\n");
-    let cwd = host.path("cwd");
-    let _ = host.stand_in("bash", &format!("pwd > '{}'", cwd.display()));
-    let ran = in_step(async |step| hooks::git_hooks(step, &root, &bash).await).await;
-    assert_eq!(ran.error, None, "{}", ran.screen);
-    assert_eq!(host.calls(), [format!("bash {}", script.display())]);
-    assert_eq!(
-        std::fs::read_to_string(&cwd).expect("cwd").trim_end(),
-        root.display().to_string()
-    );
-    assert!(
-        ran.screen.contains("Activating Git hooks"),
-        "{}",
-        ran.screen
-    );
-
-    host.fail("bash");
-    let ran = in_step(async |step| hooks::git_hooks(step, &root, &bash).await).await;
-    assert!(ran.error.is_some(), "{}", ran.screen);
-    assert!(
-        ran.screen.contains("error activating Git hooks"),
-        "{}",
-        ran.screen
-    );
-}
-
-/// A script path that can't be inspected (its `bin` a file) is an error,
-/// not a silent skip.
-#[tokio::test]
-async fn an_uninspectable_hooks_script_is_an_error() {
-    let host = Host::new();
-    let _ = host.saltbox_file("bin", "not a directory\n");
-    let (root, bash) = (host.saltbox(), host.bash());
-    let ran = in_step(async |step| hooks::git_hooks(step, &root, &bash).await).await;
-    let error = ran.error.expect("refused");
-    assert!(
-        error.starts_with("error checking for init-hooks script: "),
-        "{error}"
-    );
-    assert!(host.calls().is_empty(), "{:?}", host.calls());
 }

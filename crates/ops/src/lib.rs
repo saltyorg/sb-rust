@@ -4,7 +4,7 @@
 //! announcement rules and `sb announcements` ([`announcements`], the
 //! spec's slice 10), the branch commands ([`branch`], slice 9),
 //! setup's and gha's shared pieces (slice 5): [`prereq`], [`locale`],
-//! [`configs`] and [`hooks`], with the `testing` harness they run
+//! and [`configs`], with the `testing` harness they run
 //! against; `sb gha` ([`gha`], slice 6); `sb setup` ([`setup`], slice
 //! 7); `sb update` ([`update`], slice 11), on one [`Checkout`] type for
 //! the two checkouts; `sb restore` ([`restore`], slices 1 and 2); and
@@ -24,7 +24,6 @@ pub mod completions;
 pub mod configs;
 pub mod discard;
 pub mod gha;
-pub mod hooks;
 pub mod locale;
 mod moved;
 pub mod prereq;

@@ -43,8 +43,8 @@ sb-repo.workspace = true
 # apt, `add_repositories`), and bench's free-space rule for the disk test
 # (host's `free_space`).
 sb-host.workspace = true
-# The locale programs, the git hooks script and bench's
-# `systemd-detect-virt` (every child through exec).
+# The locale programs and bench's `systemd-detect-virt` (every child
+# through exec).
 sb-exec.workspace = true
 # gha's venv and saltbox.fact (ops spec, assumption 4: python-env's
 # `reconcile_venv` and `install_fact`).

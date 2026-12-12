@@ -41,7 +41,6 @@ pub fn gha(shutdown: &Shutdown, log: Option<&RunLog>) -> anyhow::Result<()> {
         apt: &apt,
         dirs: &dirs,
         locale: &locale,
-        bash: std::path::Path::new("bash"),
         root: &root,
         python: &python,
         run_id: &python.run_id,

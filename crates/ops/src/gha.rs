@@ -2,8 +2,8 @@
 //! what Saltbox's CI needs before its role jobs, in sb-go's order under
 //! one root step: the prerequisites, the locale, the venv with no Saltbox
 //! user, saltbox.fact, the default configs, those configs given to the
-//! user who ran sudo, and the git hooks. No release, architecture, LXC or
-//! desktop check, no clone, no guard, no flags. The Saltbox root may be a
+//! user who ran sudo. No Git hooks (ops spec, decision 53). No release,
+//! architecture, LXC or desktop check, no clone, no guard, no flags. The Saltbox root may be a
 //! symlink (the CI links its workspace there); nothing here refuses one.
 
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use sb_term_ui::{Labels, Runner};
 
 use crate::locale::Locale;
 use crate::prereq::Dirs;
-use crate::{configs, hooks, locale, prereq};
+use crate::{configs, locale, prereq};
 
 /// The config files gha gives to the user who ran sudo, in the Saltbox
 /// root (sb-go's `layout.Saltbox*ConfigPath`, in its order).
@@ -38,8 +38,6 @@ pub struct Gha<'a> {
     pub dirs: &'a Dirs,
     /// The locale programs and file.
     pub locale: &'a Locale,
-    /// The program the git hooks run with.
-    pub bash: &'a Path,
     /// The Saltbox root (`/srv/git/saltbox`, a symlink under the CI).
     pub root: &'a Path,
     /// python-env's layout, release client and programs.
@@ -98,9 +96,6 @@ pub async fn run(runner: &mut Runner, gha: &Gha<'_>) -> Result<(), Exit> {
             sb_cli_core::spawn::blocking(move || sb_host::ensure_owner(&owner, &paths))
                 .await?
                 .context("error assigning GHA configuration ownership")?;
-            hooks::git_hooks(step, gha.root, gha.bash)
-                .await
-                .context("error initializing Git hooks")?;
             Ok(())
         })
         .await

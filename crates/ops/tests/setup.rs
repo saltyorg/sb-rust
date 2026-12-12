@@ -104,12 +104,11 @@ impl World {
     ) -> (bool, String) {
         let completion_paths = Paths::under(self.completion.path());
         let executable = Ok(self.completion.path().join(executable));
-        let (checks, apt, dirs, locale, bash) = (
+        let (checks, apt, dirs, locale) = (
             self.host.checks(),
             self.host.apt(),
             self.host.dirs(),
             self.host.locale(),
-            self.host.bash(),
         );
         let python = self.tree.env();
         let setup = Setup {
@@ -118,7 +117,6 @@ impl World {
             apt: &apt,
             dirs: &dirs,
             locale: &locale,
-            bash: &bash,
             root: self.root(),
             url: &self.remote.url,
             python: &python,
@@ -413,8 +411,8 @@ async fn a_branch_git_refuses_fails_the_plan() {
 }
 
 /// A fresh install: every phase in sb-go's order and names, the clone at
-/// `-b`'s branch, saltbox.fact, the defaults copied, the hooks run in the
-/// root, the venv for accounts.yml's user.
+/// `-b`'s branch, saltbox.fact, the defaults copied, no hooks script run,
+/// the venv for accounts.yml's user.
 #[tokio::test]
 async fn a_fresh_install_runs_every_phase_in_sb_gos_order() {
     let _spawns = SPAWNS.lock().await;
@@ -446,7 +444,6 @@ async fn a_fresh_install_runs_every_phase_in_sb_gos_order() {
             "saltbox.fact is ready",
             "Copying accounts.yml.default",
             "Copying settings.yml.default",
-            "Activating Git hooks",
             "Installing Python runtime completed",
             "Ansible virtual environment",
             // The completion refresh after it (ops spec, setup step 4; M87).
@@ -455,6 +452,10 @@ async fn a_fresh_install_runs_every_phase_in_sb_gos_order() {
         ],
     );
     assert!(!screen.contains("refresh failed"), "{screen}");
+    // Saltbox's old hooks script is in the clone, and setup leaves it
+    // alone (ops spec, decision 53): the script marks a run in the root.
+    assert!(!screen.contains("Activating Git hooks"), "{screen}");
+    assert!(!world.root().join("hooks-ran").exists());
     assert_eq!(world.branch(), ("develop".to_owned(), "develop".to_owned()));
     assert!(world.tree.layout.fact.is_file());
     for name in ["accounts.yml", "settings.yml"] {
@@ -479,8 +480,7 @@ async fn a_fresh_install_runs_every_phase_in_sb_gos_order() {
             "apt-get",
             "locale",
             "locale-gen",
-            "update-locale",
-            "bash"
+            "update-locale"
         ],
         "{:?}",
         world.host.calls()
@@ -618,15 +618,6 @@ async fn a_failing_phase_ends_setup_with_its_words() {
         screen.contains("failed to clone Saltbox repository"),
         "{screen}"
     );
-    assert!(!screen.contains("Activating Git hooks"), "{screen}");
-    assert!(!world.host.calls().iter().any(|c| c.starts_with("bash")));
-
-    // The hooks.
-    let world = World::new();
-    world.host.fail("bash");
-    let (ok, screen) = world.run(&fresh, supported).await;
-    assert!(!ok, "{screen}");
-    assert!(screen.contains("error activating Git hooks"), "{screen}");
     assert!(!screen.contains("Installing Python runtime"), "{screen}");
 
     // The Saltbox user: accounts.yml's default without a user.

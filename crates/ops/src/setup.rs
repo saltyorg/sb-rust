@@ -24,7 +24,7 @@ use crate::completions::{self, Refresh};
 use crate::discard::{self, DiscardFlag, Purpose};
 use crate::locale::Locale;
 use crate::prereq::Dirs;
-use crate::{branch, configs, hooks, locale, prereq};
+use crate::{branch, configs, locale, prereq};
 
 /// Saltbox's repository (sb-go's `layout.SaltboxRepoURL`).
 pub const SALTBOX_URL: &str = "https://github.com/saltyorg/saltbox.git";
@@ -247,8 +247,6 @@ pub struct Setup<'a> {
     pub dirs: &'a Dirs,
     /// The locale programs and file.
     pub locale: &'a Locale,
-    /// The program the git hooks run with.
-    pub bash: &'a Path,
     /// The Saltbox root (`/srv/git/saltbox`).
     pub root: &'a Path,
     /// The repository cloned or fetched ([`SALTBOX_URL`]; a local one in
@@ -301,10 +299,7 @@ pub async fn run(runner: &mut Runner, setup: &Setup<'_>, plan: &Plan) -> Result<
             phase(step, "Preparing Saltbox repository", async |step| {
                 saltbox_repo(step, setup, plan)
                     .await
-                    .context("error setting up Saltbox repository")?;
-                hooks::git_hooks(step, setup.root, setup.bash)
-                    .await
-                    .context("error initializing Git hooks")
+                    .context("error setting up Saltbox repository")
             })
             .await?;
             phase(step, "Installing Python runtime", async |step| {

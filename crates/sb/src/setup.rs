@@ -69,7 +69,6 @@ pub fn setup(
         apt: &apt,
         dirs: &dirs,
         locale: &locale,
-        bash: std::path::Path::new("bash"),
         root: &root,
         url: SALTBOX_URL,
         python: &python,

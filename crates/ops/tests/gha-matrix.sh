@@ -8,15 +8,15 @@
 #   - `/srv/git` made and given to `runner`, and a synthetic Saltbox
 #     checkout of runner's (its `.python-version`, `.uv-version`,
 #     `requirements/requirements-saltbox.txt`, a default for each of the
-#     six configs, a hooks script) linked at `/srv/git/saltbox`, as the
-#     workflow links its workspace there;
+#     six configs, Saltbox's old hooks script) linked at
+#     `/srv/git/saltbox`, as the workflow links its workspace there;
 #   - `sb gha` run as `runner`, not with sudo, so sb relaunches itself
 #     through sudo and `SUDO_USER` is `runner`;
 #
 # then test-gha.yml's checks: `runner:runner:600` on accounts.yml and
 # settings.yml (here all six configs), `/srv/ansible/venv/bin/ansible
-# --version`, `/usr/local/bin/uv`, saltbox.fact running, the hooks script
-# run, and the root still the symlink.
+# --version`, `/usr/local/bin/uv`, saltbox.fact running, and the root
+# still the symlink; and the hooks script not run (ops spec, decision 53).
 #
 #   SBG_SB=sb SBG_SALTBOX=dir [SBG_PREFIX=name] [SBG_DOCKER_OPTS=options] \
 #     crates/ops/tests/gha-matrix.sh [RELEASE]...
@@ -130,8 +130,8 @@ as_runner /usr/local/bin/uv pip freeze --python /srv/ansible/venv/bin/python >"$
   || fail "uv pip freeze as runner"
 grep -qi '^ansible' "$logs/freeze.log" || fail "the freeze lists no ansible"
 fact=$(as_runner /srv/git/saltbox/ansible_facts.d/saltbox.fact --version) || fail "saltbox.fact as runner"
-[ -e "$work/hooks-ran" ] || fail "the hooks script didn't run"
-pass "the venv, uv, saltbox.fact and the hooks"
+[ ! -e "$work/hooks-ran" ] || fail "sb ran Saltbox's old hooks script"
+pass "the venv, uv and saltbox.fact, and no hooks script"
 
 # shellcheck disable=SC1091 # the container's own
 echo "RESULT: $rel ($(. /etc/os-release && echo "$VERSION")): passed; $uv, $ansible, saltbox.fact $fact"

@@ -28,7 +28,7 @@ const SIX: [&str; 6] = [
 ];
 
 /// The stand-in host, and a tree whose checkout has a default for each
-/// config and Saltbox's hooks script.
+/// config and Saltbox's old hooks script, which gha doesn't run.
 fn world() -> (Host, Tree) {
     let host = Host::new();
     let tree = Tree::new();
@@ -42,19 +42,23 @@ fn world() -> (Host, Tree) {
         .expect("default");
     }
     std::fs::create_dir_all(checkout.join("bin/git")).expect("bin/git");
-    std::fs::write(checkout.join("bin/git/init-hooks"), "true\n").expect("hooks");
+    // Saltbox's old hooks script marks a run in the root, however started.
+    std::fs::write(
+        checkout.join("bin/git/init-hooks"),
+        "touch \"$(dirname \"$0\")/../../hooks-ran\"\n",
+    )
+    .expect("hooks");
     (host, tree)
 }
 
 /// gha on `host` and `tree` as `sudo_user`: its result and the screen.
 async fn run(host: &Host, tree: &Tree, sudo_user: Option<&str>) -> (bool, String) {
-    let (apt, dirs, locale, bash) = (host.apt(), host.dirs(), host.locale(), host.bash());
+    let (apt, dirs, locale) = (host.apt(), host.dirs(), host.locale());
     let python = tree.env();
     let gha = Gha {
         apt: &apt,
         dirs: &dirs,
         locale: &locale,
-        bash: &bash,
         root: &tree.layout.checkout,
         python: &python,
         run_id: "run1",
@@ -104,8 +108,16 @@ async fn gha_runs_every_part_in_sb_gos_order() {
             "saltbox.fact is ready",
             "Copying accounts.yml.default",
             "Copying settings.yml.default",
-            "Activating Git hooks",
         ],
+    );
+    // Saltbox's old hooks script is there, and gha leaves it alone (ops
+    // spec, decision 53).
+    assert!(!screen.contains("Activating Git hooks"), "{screen}");
+    assert!(!tree.layout.checkout.join("hooks-ran").exists());
+    assert!(
+        !host.calls().iter().any(|c| c.contains("init-hooks")),
+        "{:?}",
+        host.calls()
     );
     for name in SIX {
         assert!(tree.layout.checkout.join(name).is_file(), "{name}");
@@ -177,15 +189,6 @@ async fn a_failing_part_ends_gha_with_its_words() {
             && screen.contains("accounts.yml must not be a symlink"),
         "{screen}"
     );
-    assert!(!host.calls().iter().any(|c| c.starts_with("bash")));
-
-    // The hooks.
-    let (host, tree) = world();
-    let _ = tree.healthy();
-    host.fail("bash");
-    let (ok, screen) = run(&host, &tree, None).await;
-    assert!(!ok, "{screen}");
-    assert!(screen.contains("error activating Git hooks"), "{screen}");
 }
 
 /// An unknown or blank `SUDO_USER` skips the ownership (host's rule), and

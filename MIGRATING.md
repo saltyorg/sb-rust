@@ -71,6 +71,10 @@ completion files call a command sb doesn't have.
   If you turned it off, run `sudo apt-get update` before `sb install`
   or an update that runs migrations.
   An apt source that fails no longer fails `sb update`.
+- **`sb setup` and `sb gha` don't run Saltbox's `bin/git/init-hooks`,**
+  which Saltbox drops. If you rely on a hook of your own in the
+  Saltbox checkout, the script kept it as `.git/hooks/<name>.local`:
+  move it back to `.git/hooks/<name>`.
 
 ### Stricter checks
 

@@ -83,6 +83,8 @@ pub const STAND_INS: [&str; 9] = [
     "locale-gen",
     "update-locale",
     "dpkg-reconfigure",
+    // No sb command runs bash: the sequence tests' exact program lists
+    // catch one that does, such as Saltbox's old hooks script.
     "bash",
     "systemd-detect-virt",
     "dpkg-query",
@@ -300,12 +302,6 @@ impl Host {
             .with_machine(|| "x86_64".to_owned())
     }
 
-    /// The stand-in `bash`.
-    #[must_use]
-    pub fn bash(&self) -> PathBuf {
-        self.stand_ins().join("bash")
-    }
-
     /// Writes `text` into the Saltbox checkout at `rel`, its parents made.
     ///
     /// # Panics
@@ -417,11 +413,10 @@ pub const SALTBOX_ALL_YML: &str = "---\nserver_root_path: \"/\"\n\
 /// the working copy it is pushed from: `master` and `develop`, each
 /// holding the given files, `branch.txt` naming the branch, a default for
 /// accounts.yml (naming the Saltbox user) and settings.yml, Saltbox's
-/// `all.yml` ([`SALTBOX_ALL_YML`]), and
-/// Saltbox's hooks script; Saltbox's configs, the fact, the inventory's
+/// `all.yml` ([`SALTBOX_ALL_YML`]), and Saltbox's old hooks script,
+/// which sb doesn't run; Saltbox's configs, the fact, the inventory's
 /// `localhost.yml` and sb's tags cache ignored, as Saltbox's .gitignore
-/// has them. The working
-/// copy is left on `develop`.
+/// has them. The working copy is left on `develop`.
 #[derive(Debug)]
 pub struct Remote {
     /// The root; removed when the remote is dropped.
@@ -462,7 +457,12 @@ impl Remote {
             ("defaults/accounts.yml.default", accounts.as_str()),
             ("defaults/settings.yml.default", "settings: seed\n"),
             ("inventories/group_vars/all.yml", SALTBOX_ALL_YML),
-            ("bin/git/init-hooks", "true\n"),
+            // Marks a run in the root, however started: sb runs it no
+            // more (ops spec, decision 53).
+            (
+                "bin/git/init-hooks",
+                "touch \"$(dirname \"$0\")/../../hooks-ran\"\n",
+            ),
             ("branch.txt", "master\n"),
         ];
         for (rel, text) in files.iter().chain(&fixed) {

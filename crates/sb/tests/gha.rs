@@ -39,7 +39,7 @@ const CONFIGS: [&str; 6] = [
 ];
 
 /// A stand-in host and Saltbox tree: the checkout with a default for
-/// each of gha's six configs and Saltbox's hooks script; `update-locale`
+/// each of gha's six configs and Saltbox's old hooks script; `update-locale`
 /// writing the namespace's own locale file.
 fn world() -> (Host, Tree) {
     let host = Host::new();
@@ -55,14 +55,16 @@ fn world() -> (Host, Tree) {
         .expect("default");
     }
     std::fs::create_dir_all(checkout.join("bin/git")).expect("bin/git");
-    std::fs::write(checkout.join("bin/git/init-hooks"), "true\n").expect("hooks");
+    // Saltbox's old hooks script marks a run in the root, however started.
+    std::fs::write(
+        checkout.join("bin/git/init-hooks"),
+        "touch \"$(dirname \"$0\")/../../hooks-ran\"\n",
+    )
+    .expect("hooks");
     let _ = host.stand_in(
         "update-locale",
         "printf 'LANG=en_US.UTF-8\\nLC_ALL=en_US.UTF-8\\n' > /etc/default/locale",
     );
-    // The hooks' working directory, kept beside the call log.
-    let cwd = host.path("hooks-cwd");
-    let _ = host.stand_in("bash", &format!("pwd > '{}'", cwd.display()));
     (host, tree)
 }
 
@@ -100,7 +102,7 @@ fn gha_is_hidden_and_takes_nothing() {
 }
 
 /// sb-go's sequence on a symlinked root, the six configs the sudo user's
-/// with 0600, the hooks run in the root.
+/// with 0600, and Saltbox's old hooks script left alone.
 #[test]
 fn gha_runs_sb_gos_sequence_on_a_symlinked_root() {
     if !root_gate::requested() {
@@ -119,7 +121,6 @@ fn gha_runs_sb_gos_sequence_on_a_symlinked_root() {
         "Ansible virtual environment",
         "saltbox.fact is ready",
         "Copying accounts.yml.default",
-        "Activating Git hooks",
         "GHA dependencies installed",
     ] {
         let found = stderr[at..]
@@ -127,8 +128,8 @@ fn gha_runs_sb_gos_sequence_on_a_symlinked_root() {
             .unwrap_or_else(|| panic!("{line} after {at}:\n{stderr}"));
         at += found + line.len();
     }
-    // The programs, in sb-go's order: apt's sequence, the locale, the
-    // hooks last.
+    // The programs, in sb-go's order: apt's sequence, then the locale;
+    // no hooks script (ops spec, decision 53).
     let programs: Vec<String> = host
         .calls()
         .iter()
@@ -145,20 +146,13 @@ fn gha_runs_sb_gos_sequence_on_a_symlinked_root() {
             "apt-get",
             "locale",
             "locale-gen",
-            "update-locale",
-            "bash"
+            "update-locale"
         ],
         "{:?}",
         host.calls()
     );
-    assert_eq!(
-        host.calls().last().map(String::as_str),
-        Some(format!("bash {ROOT}/bin/git/init-hooks").as_str())
-    );
-    // ...run in the root (the link, or where it leads).
-    let cwd = std::fs::read_to_string(host.path("hooks-cwd")).expect("hooks cwd");
-    let checkout = tree.layout.checkout.display().to_string();
-    assert!([ROOT, checkout.as_str()].contains(&cwd.trim_end()), "{cwd}");
+    assert!(!stderr.contains("Activating Git hooks"), "{stderr}");
+    assert!(!tree.layout.checkout.join("hooks-ran").exists());
     // The configs are the sudo user's (`SUDO_USER` trimmed): nobody's uid
     // on Ubuntu (base-passwd), 0600, each the default's content.
     for name in CONFIGS {

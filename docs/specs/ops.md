@@ -198,9 +198,8 @@ named as in sb-go (`<name>`, success `<name> completed`):
      fetch, branch and hard reset, then the submodule update;
    - a checkout: repo's fetch and reset to the resolved branch;
    - then `install_fact(Update)` (python-env);
-   - then `copy_default_configs` (below);
-   - then `git_hooks` (below; error `error initializing Git hooks:
-     <cause>`).
+   - then `copy_default_configs` (below). Saltbox's
+     `bin/git/init-hooks` isn't run (decision 53).
 5. **Installing Python runtime:** the Saltbox user from accounts.yml
    (`get Saltbox user: <cause>` on failure; on a fresh host this is the
    default just copied), then `reconcile_venv` with that user.
@@ -274,9 +273,9 @@ the same way when it isn't a regular file, then gets 0600 through an
 calls it (below). It lives here, in ops, beside `copy_default_configs`,
 not in config.
 
-**`git_hooks`** (sb-go saltbox/setup.go:314-341), shared with gha: when
-`<root>/bin/git/init-hooks` exists, `bash bin/git/init-hooks` in the
-root through exec's `stream`; missing is skipped silently.
+sb-go's `InitializeGitHooks` (saltbox/setup.go:314-341), shared by setup
+and gha, has no counterpart: neither runs `bin/git/init-hooks`
+(decision 53).
 
 ### `sb gha` (hidden)
 
@@ -316,8 +315,9 @@ relaunched `runner`, and leaves `/srv/ansible/venv/bin/ansible`,
    `backup_config.yml`, `hetzner_vlan.yml`, `providers.yml`,
    `settings.yml` in the root (`SUDO_USER` trimmed; empty or unknown
    skips, host spec), error `error assigning GHA configuration
-   ownership: <cause>`;
-7. `git_hooks`.
+   ownership: <cause>`.
+
+No Git hooks (decision 53).
 
 No release, architecture, LXC or desktop checks, no clone, no guard, no
 completion refresh. Python comes before the fact and the configs, unlike
@@ -1651,13 +1651,17 @@ decision 51):
     update command to update Saltbox` is the run's last line, after
     the tree and a blank line; sb-go shows it as a warning under its self-update task.
 
+Git hooks (the maintainer, 2026-12-12; decision 53):
+82. `setup` and `gha` don't run Saltbox's `bin/git/init-hooks`; sb-go
+    runs it after the default configs (setup) or the ownership (gha).
+
 ## Scope
 
 **In:**
 - `setup`, `gha`, `restore`, `bench`, `update`, `branch`,
   `branch-sandbox` and `announcements` as above;
 - the shared pieces: `prerequisites`, `locale`, `copy_default_configs`,
-  `secure_existing_configs`, `git_hooks`;
+  `secure_existing_configs`;
 - the install script in this repository (below) and its tests.
 
 **Update and branches** are in this spec: "`update`, `branch`,
@@ -1764,7 +1768,6 @@ crates/ops/                 sb-ops
   src/prereq.rs             prerequisites (apt sequence)
   src/locale.rs             locale-gen, update-locale, dpkg-reconfigure
   src/configs.rs            copy_default_configs, secure_existing_configs
-  src/hooks.rs              git_hooks
   src/update.rs             update: the up-front flag check and its steps
   src/branch.rs             branch, branch-sandbox
   src/announcements.rs      load, diff, gate, sort, the migration list (pure
@@ -2622,6 +2625,12 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     `announcements resolve` serves the conformance corpus. That spec
     holds the rules; this one points to it (its D10). Differences 78 to
     81.
+53. **No Git hooks** (the maintainer, 2026-12-12): setup and gha don't
+    run Saltbox's `bin/git/init-hooks`, which links each of
+    `.git/hooks`' names to `bin/git/hooks-wrapper`; Saltbox drops its
+    hooks in the same release window. Links an earlier run left point
+    at a missing file once Saltbox's `bin/git` is gone, and Git skips a
+    hook it can't run. Difference 82.
 
 ## Known limits
 
@@ -2831,7 +2840,7 @@ in the tui spec's Scope (this spec's decision 26).
    assets, the tar extraction, the Speedtest JSON (platform note from
    one run), icanhazip and ipinfo.
 5. **Shared pieces (M):** `prerequisites`, `locale`,
-   `copy_default_configs`, `secure_existing_configs`, `git_hooks`, the
+   `copy_default_configs`, `secure_existing_configs`, the
    host cleanup amendment; the stub-and-namespace harness.
 6. **`sb gha` (S):** the sequence, `SUDO_USER` ownership, the container
    matrix.
