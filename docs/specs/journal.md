@@ -778,7 +778,7 @@ As listed in the host spec's decision 6:
 
 ## Tech Stack
 
-- Rust 1.100.0, edition 2024, `unsafe_code = "forbid"`, the workspace
+- Rust 1.100.1, edition 2024, `unsafe_code = "forbid"`, the workspace
   lints (pedantic).
 - **Libraries:**
   - siphasher;

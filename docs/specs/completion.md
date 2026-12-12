@@ -406,7 +406,7 @@ tests with a temporary root.
 
 ## Tech Stack
 
-Rust 1.100.0 (edition 2024). New crate `sb-completion`
+Rust 1.100.1 (edition 2024). New crate `sb-completion`
 (crates/completion), depending on sb-cli-core, sb-exec, sb-term-ui (the
 refresh step), sb-ansible (the cache reader) and sb-config (the facts
 reader, *amended 2026-11-22*).

@@ -635,7 +635,7 @@ Each command's shape is in its module's spec: `version` above;
 
 ## Tech stack
 
-Rust 1.100.0, edition 2024 (`rust-toolchain.toml`). From the capability
+Rust 1.100.1, edition 2024 (`rust-toolchain.toml`). From the capability
 map's stack: clap 4 (derive), colorchoice-clap, anstream/anstyle, console,
 tokio (signals, cancellation via `tokio-util`'s `CancellationToken`),
 tracing + tracing-subscriber + tracing-appender, rustix (euid), std's

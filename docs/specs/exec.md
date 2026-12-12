@@ -331,7 +331,7 @@ maintainer, 2026-11-14).
 
 ## Tech Stack
 
-Rust 1.100.0 (edition 2024, the workspace pin); tokio with `process`
+Rust 1.100.1 (edition 2024, the workspace pin); tokio with `process`
 (added), rustix (process groups and signals), tokio-util's
 `CancellationToken` (cli-core's), sb-term-ui for `Step`. New crate
 `sb-exec` (crates/exec), depending on sb-cli-core and sb-term-ui.
