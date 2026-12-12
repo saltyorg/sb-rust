@@ -368,8 +368,8 @@ jobs:
             { printf 'assets has:\n%s\nnot the plan'"'"'s:\n%s\n' "$got" "$want" >&2; exit 1; }
           mkdir dist
           mv assets/asset-*/sb_linux_* dist/
-      # The action would create a missing tag on target_commitish; the
-      # release is only ever the built commit's.
+      # A missing tag would be created on target_commitish when the draft
+      # is published; the release is only ever the built commit's.
       - name: The tag still names the built commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -390,23 +390,45 @@ jobs:
       # install.sh's; a prerelease is never latest:
       # https://docs.github.com/en/rest/releases/releases#create-a-release
       # zizmor's superfluous-actions asks for the runner's `gh` instead.
-      # `gh release create --latest` sends make_latest "true" or "false"
-      # only, so `legacy` would take `gh api` to create the release and
-      # `gh release upload` for the assets: a rewrite of this step that
-      # only a real release would test. The action stays, as sb-go
-      # publishes, pinned to its commit.
+      # The action stays for creating the release and uploading the
+      # assets, as sb-go publishes, pinned to its commit; only the
+      # publication below goes through `gh api`.
+      # Created as a draft, so no one sees the release before every asset
+      # is uploaded: v3.0.4 drafts a stable release by itself and publishes
+      # it once the uploads are done, but creates a prerelease published
+      # (`const draft = prerelease === true ? config.input_draft === true : true;`,
+      # https://github.com/softprops/action-gh-release/blob/8a0cd651e5b2365bd640854a3fa5dfc70e4875f3/src/github.ts#L1058), so a
+      # beta self-update could find it without assets. `draft: true` keeps
+      # both kinds a draft, and the next step publishes it. (The step keeps
+      # its name, Publish, with its zizmor line.)
       - name: Publish # zizmor: ignore[superfluous-actions] kept as sb-go publishes, see above
+        id: release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ needs.plan.outputs.version }}
           target_commitish: ${{ github.sha }}
           name: Release ${{ needs.plan.outputs.version }}
           body_path: notes/release-notes.md
-          draft: false
+          draft: true
           prerelease: ${{ needs.plan.outputs.prerelease }}
           make_latest: ${{ needs.plan.outputs.prerelease == 'true' && 'false' || 'legacy' }}
           files: dist/*
           fail_on_unmatched_files: true
+      # The draft holds exactly dist/'s assets; then it is published, with
+      # the same make_latest, as the action's own finalize step sends it
+      # (https://docs.github.com/en/rest/releases/releases#update-a-release).
+      - name: Release the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+          LATEST: ${{ needs.plan.outputs.prerelease == 'true' && 'false' || 'legacy' }}
+        run: |
+          want=$(find dist -type f -printf '%f\n' | sort)
+          got=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.assets[].name' | sort)
+          [[ $got == "$want" ]] ||
+            { printf 'the draft has:\n%s\nnot dist/:\n%s\n' "$got" "$want" >&2; exit 1; }
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false -f make_latest="$LATEST" --jq '"published \(.tag_name), prerelease \(.prerelease)"'
 
   # sb-go's "Notify Discord" step, as its own job: no write token, and a
   # failed post leaves the publication alone (re-run this job only). The

@@ -393,6 +393,12 @@ when `scripts/` or `.github/` changed).
   commit, and steps first check that the tag still names it (the action
   would otherwise create a missing tag elsewhere) and that the downloaded
   assets are exactly the plan's.
+  - The action creates the release as a draft (`draft: true`) and uploads
+    the assets; a following step checks that the draft holds exactly
+    them and publishes it with the same `make_latest`. No one sees a
+    release, stable or prerelease, before its assets are there: the
+    action drafts only stable releases on its own (the maintainer,
+    2026-12-12). Only a real release runs this flow.
   - The security review of 2026-11-20 weighed `gh release create`
     (first-party, as before) against the action, which now holds the
     release job's write token; the action stays because the maintainer
