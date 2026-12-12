@@ -105,6 +105,7 @@ conditions, and **every one must hold**.
 | `folder_match` | a pattern | some path matching the pattern is a directory |
 | `file_match` | a pattern | some path matching the pattern exists and is not a directory |
 | `role` | a role name | `{role:<name>}` (below) is a directory for at least one configured instance |
+| `variable` | a variable name | `localhost.yml` sets the name at its top level, whatever the value (D37) |
 | `any` | a list of conditions | at least one holds |
 | `all` | a list of conditions | every one holds |
 | `not` | one condition | it fails |
@@ -128,7 +129,10 @@ types it, as Ansible's loader does (D27):
 
 A value that isn't a string makes its condition invalid, at run time as
 in `check` (D3). A role name is a lower-case ASCII letter, then
-lower-case letters, digits and `_`, as schema 1 names roles.
+lower-case letters, digits and `_`, as schema 1 names roles. A variable
+name is an ASCII letter or `_`, then ASCII letters, digits, `_` and `-`
+(an instance's key, such as `sonarr-4k_paths_location`), at most 255
+bytes; it is compared with `localhost.yml`'s keys exactly as written.
 
 What Ansible's loader refuses fails the whole file, as it fails
 Saltbox's own load of the file (D31, D33), wherever it is: a plain `<<`
@@ -270,10 +274,24 @@ Each condition answers **holds**, **fails** or **unknown**.
     unknown.
 - **Placeholders and `role`:** a value the resolver answers as unknown
   makes the condition unknown.
+- **`variable`:** sb reads `inventories/host_vars/localhost.yml` once
+  per run, as the resolver reads it (Inputs, below), but without the
+  `all.yml` guard, which concerns only the appdata path:
+  - the name is a top-level key, with any value (null, empty and values
+    sb can't use included): holds;
+  - no such key, or no file: fails;
+  - a file sb can't read exactly (an I/O error, YAML Ansible's loader
+    refuses, a duplicate key, a root that isn't a mapping), or a
+    top-level merge key or key sb can't read as a string, either of
+    which may set the name: unknown.
+  A plain key YAML 1.1 reads as another type (`yes:`) isn't a string key
+  to Ansible, so it sets no variable of that name. Only Ansible's
+  inventory is read: Saltbox's config files, group variables and `-e`
+  are not.
 - **Invalid conditions:**
   - which ones: a malformed structure, an unknown kind, a pattern that
     doesn't compile, an unknown placeholder, a placeholder in the wrong
-    place, or a limit exceeded;
+    place, a variable name that isn't one, or a limit exceeded;
   - the effect: the entry is hidden, and the run log warns with the
     entry's date, title and problem (decision D3);
   - the rest of the file loads as before. A malformed `conditions` is
@@ -305,7 +323,8 @@ Each condition answers **holds**, **fails** or **unknown**.
 - **Run log:** an `announcement conditions` record per decided entry,
   with `repo`, `date`, `title`, the result, and the deciding condition
   (its kind, value and resolved path). Inventory values other than
-  resolved paths are never logged.
+  resolved paths are never logged: for `variable`, the record names the
+  variable and its answer, never what `localhost.yml` sets it to.
 - **`sb announcements preview`:** after each listed entry's heading, one
   line with the result and the deciding condition (its kind, value, own
   answer and the path it checked), so an author can see why it applies on
@@ -603,6 +622,7 @@ Each rule's code:
 | Patterns: doesn't compile; past the size limit; past the nesting limit | `ANN-C030`; `ANN-C031`; `ANN-C032` |
 | The "use `folder`" or "use `file`" hint | `ANN-C040` |
 | Roles | `ANN-C050` |
+| A `variable` value that isn't a variable name (a character outside the set, or longer than 255 bytes) | `ANN-C060` |
 
 ## Differences from sb-go
 
@@ -832,6 +852,13 @@ metadata format:
 | D34 | Schema 1 as Saltbox publishes it (supersedes D16 and D20) | Schema 1 kept, trimmed: `schema`; `instances` (`single` or `multi`); `paths` with both `folder` and `location`, or `shared_with` alone; `renamed_from` with `{name}` entries only (no `instance:`); `retired`. The placeholders are `{appdata}`, `{name}` and `{folder}`, only in a role's paths, and a location starts with `{appdata}/`. Sidecars, their fields and the `{parent.*}` placeholders are dropped, so validate-config's sidecar warning goes. Instance names users set keep Docker's rule; the metadata's own names follow schema 1's pattern. *Amended 2026-12-11: Saltbox's schema 1 adopted Docker's rule for the metadata's names, `^[A-Za-z0-9][A-Za-z0-9_.-]+$`, two characters at least, so both follow the one rule.* A metadata error fails Saltbox's whole run. An old role-level key that is now an instance's own key is a valid override, with no warning or error |
 | D35 | An alias inside its own anchor in an announcements file | Refused, `ANN-F001`, wherever it is: the file is sb's alone (the maintainer, 2026-12-12) |
 | D36 | What defines an announcements file's YAML rules (the yardstick of D27, D31 and D33) | sb's own rules, fixed for contract version 1, as the contract lists them: drawn from ansible-core 2.22.0's loader, which Saltbox's and Sandbox's CI apply to their own files through ansible-lint, with libyaml 0.2.5 as the syntax. A later ansible-core changes them only by a new decision. A condition's value stays typed as YAML 1.1 (D27) (the maintainer, 2026-12-12) |
+
+Amendment 5, the maintainer's decision of 2026-12-12, in contract
+version 1 before any release reads it:
+
+| # | Question | Decision |
+|---|---|---|
+| D37 | An entry for users whose inventory sets a variable, such as an old per-instance key whose meaning changed | A `variable` condition: holds when `localhost.yml` sets the name at its top level, with any value; fails when it doesn't or there is no file; unknown when sb can't read the file exactly. Only `localhost.yml`, the name matched exactly as written, no value match. A name that isn't one is `ANN-C060`; a name no role knows isn't reported. The file stays `schema: 1` |
 
 D7 (whisparr) is superseded too: whisparr gets metadata like any role;
 its `whisparr_paths_folder` is renamed, and `whisparr_paths_location` is
