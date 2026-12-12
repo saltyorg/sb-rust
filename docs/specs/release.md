@@ -30,7 +30,7 @@ the pinned Speedtest. It builds term-ui's prompts, whose first user it is
 2. **Releases come from `saltyorg/sb-rust`** (maintainer, 2026-11-18,
    settling D-Q3), not saltyorg/sb-go. sb's binary names it in one
    constant, and install.sh names the same. sb-go later gets a final
-   release whose self-update fetches sb-rust's newest release, once
+   release whose self-update fetches sb-rust's newest regular release, once
    sb-rust is declared production-ready: that is sb-go's change, not
    this repository's.
 3. **GitHub's per-asset `digest`** (`sha256:<hex>`, published since
@@ -792,7 +792,7 @@ No test reaches the network or replaces an installed sb.
     `--channel` switches once ("Release channels"). Versions start at
     `1.0.0`, with `1.0.0-rc.N` prereleases for testing. sb's self-update
     and install.sh fetch from saltyorg/sb-rust (assumption 2); sb-go
-    gets a final release that fetches sb-rust's newest release once
+    gets a final release that fetches sb-rust's newest regular release once
     sb-rust is declared production-ready (Known limits). CI in
     saltyorg/sb-rust runs `check.sh task` on every push to main and
     every pull request on 22.04, 24.04 and 26.04; a release tag runs `check.sh full` and
@@ -804,7 +804,11 @@ No test reaches the network or replaces an installed sb.
 
 - **The cutover from sb-go (D-Q3):** sb-rust publishes to its own
   repository, so sb-go hosts reach it only through sb-go's final
-  release, which fetches sb-rust's newest release (sb-go's change).
+  release, which fetches sb-rust's newest regular release, not a
+  prerelease, and otherwise updates sb-go as before (sb-go's change; the
+  maintainer, 2026-12-12). It takes the `sb_linux_amd64` asset, checks
+  GitHub's sha256 digest and runs `version --json`, whose `version` must
+  be the tag and `channel` `release`: sb-rust keeps those.
   sb-rust keeps `version --json`'s `uv_version` and bare tags, as
   Saltbox's toolchain workflow reads the latest stable sb's uv that way
   (ADR-031).

@@ -8,9 +8,10 @@ full list of differences is in each module's spec under `docs/specs/`
 ## The upgrade
 
 Once sb is declared ready for production, a final sb-go release will
-update itself to sb's newest release from
+update itself to sb's newest regular release (never a prerelease) from
 [saltyorg/sb-rust](https://github.com/saltyorg/sb-rust), so `sb update`
 moves you across, and replaces sb-go's shell-completion files in place.
+Until sb has a regular release, sb-go keeps updating to sb-go.
 
 To switch before then, run this repository's `install/install.sh` with
 `--repair` (install.saltbox.dev still serves sb-go's installer until the

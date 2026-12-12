@@ -109,14 +109,17 @@ you could trip over.
   a folder or file that exists, a folder or file that matches a pattern,
   a role that is deployed under any instance name and appdata path
   (`role`, and `{role:<name>}` in a path), and `any`, `all` and `not` of
-  those. sb shows an entry when they hold, and when it can't tell.
+  those. sb shows an entry when they hold, and when it can't tell. An
+  entry whose conditions are invalid is hidden, with a warning in the run
+  log, until the file is fixed.
   `sb announcements check` checks them, `sb announcements preview`
   says why each entry applies, and the hidden `sb announcements resolve`
   prints the roles' instances and locations sb finds, for Saltbox's and
   Sandbox's conformance tests.
 - **`sb announcements check` ends each problem with its code,** such as
   `[ANN-C040]`, the stable code the announcements contract
-  (`schema/announcements.v1.md`, drafted for Saltbox) gives the rule, so
+  (`schema/announcements.v1.md`, which Saltbox publishes with its role
+  metadata) gives the rule, so
   CI and other checkers can match problems by code. It also reports an
   entry key it doesn't know, such as the typo `condition:` (sb itself
   still ignores such a key), a merge key (`<<`), which announcements
@@ -144,6 +147,10 @@ you could trip over.
 - **A Saltbox branch that pins a Python sb's uv can't install** stops
   before anything is installed, with `this Saltbox branch needs Python
   X.Y.Z, which this sb's uv (U.V.W) can't install; run sb self-update`.
+- **sb installs uv 0.13.14** where sb-go installs 0.13.10. Each replaces
+  `/usr/local/bin/uv` with its own version when they differ, so a host
+  that runs both swaps uv on each run, which does no harm; it ends once
+  sb-go is gone.
 - **Prompts read the terminal, not stdin.** With no terminal and no
   answering flag, sb stops and names the flag.
 - **validate-config is stricter.** It checks every schema rule
