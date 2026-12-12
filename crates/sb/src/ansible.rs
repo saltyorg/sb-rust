@@ -5,7 +5,8 @@
 use std::io::Write as _;
 
 use sb_ansible::{
-    Ansible, InstallArgs, LazyRunner, ListArgs, Repo, Repos, Routed, RunArgs, TagCache, Tags,
+    Ansible, InstallArgs, LazyRunner, ListArgs, Repo, RepoPaths, Repos, Routed, RunArgs, TagCache,
+    Tags,
 };
 use sb_cli_core::cancel::Shutdown;
 use sb_cli_core::config;
@@ -82,7 +83,11 @@ pub fn install(
     let checkouts = super::checkouts();
     let root = checkouts.root().to_path_buf();
     let appdata = config::appdata_path(&config::inventory_path(&root));
-    let repos = Repos::new(&root, &appdata, checkouts.path(Checkout::Sandbox));
+    let repos = Repos::new(RepoPaths {
+        saltbox: &root,
+        appdata: &appdata,
+        sandbox: checkouts.path(Checkout::Sandbox),
+    });
     let ansible = ansible();
     let _children = sb_exec::on_forced_exit(shutdown);
     super::block_on(async {
@@ -188,7 +193,11 @@ pub fn list(args: &ListArgs, shutdown: &Shutdown, log: Option<&RunLog>) -> anyho
     let checkouts = super::checkouts();
     let root = checkouts.root().to_path_buf();
     let appdata = config::appdata_path(&config::inventory_path(&root));
-    let repos = Repos::new(&root, &appdata, checkouts.path(Checkout::Sandbox));
+    let repos = Repos::new(RepoPaths {
+        saltbox: &root,
+        appdata: &appdata,
+        sandbox: checkouts.path(Checkout::Sandbox),
+    });
     let ansible = ansible();
     let _children = sb_exec::on_forced_exit(shutdown);
     super::block_on(async {

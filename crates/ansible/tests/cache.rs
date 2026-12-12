@@ -411,7 +411,11 @@ fn sandbox_checkout(world: &World, listing: &str) -> PathBuf {
 /// `world`'s repositories: Saltbox at its root, the appdata root beside it.
 fn repos(world: &World) -> sb_ansible::Repos {
     let appdata = world.dir.path().join("appdata");
-    sb_ansible::Repos::new(&world.root(), &appdata, &appdata.join("sandbox"))
+    sb_ansible::Repos::new(sb_ansible::RepoPaths {
+        saltbox: &world.root(),
+        appdata: &appdata,
+        sandbox: &appdata.join("sandbox"),
+    })
 }
 
 /// What a call on a lazy runner left: its result, whether the runner

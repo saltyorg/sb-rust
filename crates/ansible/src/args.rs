@@ -261,7 +261,11 @@ mod tests {
     /// run.
     #[test]
     fn runs_go_saltbox_mod_then_sandbox() {
-        let repos = Repos::new(Path::new("/s"), Path::new("/a"), Path::new("/a/sandbox"));
+        let repos = Repos::new(crate::RepoPaths {
+            saltbox: Path::new("/s"),
+            appdata: Path::new("/a"),
+            sandbox: Path::new("/a/sandbox"),
+        });
         let routed = Routed::route(&strings(&["sandbox-b", "mod-c", "a"]));
         let runs: Vec<_> = routed
             .runs(&repos)

@@ -136,15 +136,27 @@ pub struct Repos {
     pub saltbox_mod: Repo,
 }
 
+/// Where a host's repositories are, by name, so two paths can't be
+/// passed in each other's place.
+#[derive(Clone, Copy, Debug)]
+pub struct RepoPaths<'a> {
+    /// The Saltbox root.
+    pub saltbox: &'a Path,
+    /// The appdata root, which holds `saltbox_mod`.
+    pub appdata: &'a Path,
+    /// Sandbox's checkout.
+    pub sandbox: &'a Path,
+}
+
 impl Repos {
-    /// Saltbox at the Saltbox `root`, Sandbox at its checkout `sandbox`
-    /// and `saltbox_mod` under the `appdata` root (spec, assumption 3).
+    /// Saltbox at its root, Sandbox at its checkout and `saltbox_mod`
+    /// under the appdata root (spec, assumption 3).
     #[must_use]
-    pub fn new(root: &Path, appdata: &Path, sandbox: &Path) -> Self {
+    pub fn new(paths: RepoPaths<'_>) -> Self {
         Self {
-            saltbox: Repo::saltbox(root),
-            sandbox: Repo::sandbox(sandbox),
-            saltbox_mod: Repo::saltbox_mod(appdata),
+            saltbox: Repo::saltbox(paths.saltbox),
+            sandbox: Repo::sandbox(paths.sandbox),
+            saltbox_mod: Repo::saltbox_mod(paths.appdata),
         }
     }
 }
@@ -256,11 +268,11 @@ mod tests {
 
     #[test]
     fn repos_are_found_under_the_root_and_appdata() {
-        let repos = Repos::new(
-            Path::new("/srv/git/saltbox"),
-            Path::new("/data"),
-            Path::new("/work/sandbox"),
-        );
+        let repos = Repos::new(RepoPaths {
+            saltbox: Path::new("/srv/git/saltbox"),
+            appdata: Path::new("/data"),
+            sandbox: Path::new("/work/sandbox"),
+        });
         assert_eq!(repos.saltbox, Repo::saltbox(Path::new("/srv/git/saltbox")));
         assert_eq!(repos.sandbox.dir(), Path::new("/work/sandbox"));
         assert_eq!(repos.saltbox_mod.dir(), Path::new("/data/saltbox_mod"));
