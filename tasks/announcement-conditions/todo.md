@@ -51,16 +51,16 @@ before each commit, Conventional Commits with `Library-check:` and
 
 ## Phase D: before 1.0.0 (the maintainer, 2026-12-12)
 
-- [ ] 14: the inventory condition (`variable: <key>`, holds when
+- [x] 14: the inventory condition (`variable: <key>`, holds when
       `localhost.yml` sets the key) in contract v1: the spec amendment
       for the maintainer's review, then the evaluator, `check`'s code
       and `preview`; Saltbox's contract and corpus follow it.
-- [ ] 15: fixes: validate-config's step names `localhost.yml` alone; the
+- [x] 15: fixes: validate-config's step names `localhost.yml` alone; the
       resolver tells a role folder without metadata from a missing role;
       the rename check reads `resources/roles/` too; `Repos::new` takes
       named fields; Rust 1.100.1; the CHANGELOG's conditions, contract
       and uv lines.
-- [ ] 16: the release workflow drafts every release, uploads, then
+- [x] 16: the release workflow drafts every release, uploads, then
       publishes; rc.5 proves it.
 - [ ] Release order: rc.5; 1.0.0 with CI green against the role metadata
       branches; sb-go's hand-off release (it installs sb-rust's newest
