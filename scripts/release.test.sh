@@ -166,6 +166,29 @@ refused notes 1.0.0 "not a repo"
 refused notes 1.0.0
 refused nonsense
 
+# A failed tag listing fails the notes, before any of them: its partial
+# output, as an empty one, would read as a first release's. A stand-in
+# git first on PATH fails `git tag --merged` and passes the rest on.
+mkdir "$fixture/broken-git"
+cat >"$fixture/broken-git/git" <<EOF
+#!/usr/bin/env bash
+if [[ \$1 == tag && \$2 == --merged ]]; then
+  echo 1.0.0-rc.2
+  echo "fatal: cannot list the tags" >&2
+  exit 128
+fi
+exec $(command -v git) "\$@"
+EOF
+chmod +x "$fixture/broken-git/git"
+for tag in 1.0.1-rc.9 1.0.1; do
+  status=0
+  out=$(PATH="$fixture/broken-git:$PATH" "$script" notes "$tag" "$repo" 2>"$fixture/broken-git.err") || status=$?
+  [[ $status != 0 ]] || fail "notes $tag passed with a failed tag listing:"$'\n'"$out"
+  [[ -z $out ]] || fail "notes $tag printed notes with a failed tag listing:"$'\n'"$out"
+  grep -q "^release: cannot list the tags merged into $tag" "$fixture/broken-git.err" ||
+    fail "notes $tag: no message for the failed tag listing: $(cat "$fixture/broken-git.err")"
+done
+
 # A first release with more commits than its notes list: the newest 100,
 # a heading that says so, and the changelog link for the rest.
 mkdir "$fixture/long"
@@ -232,4 +255,4 @@ refused discord 1.0.1 "$repo" "$fixture/stable.md" "2026-11-20 12:00"
 refused discord 1.0.1 "$repo" "$fixture/missing.md" "$time"
 refused discord 1.0.1 "$repo" "$fixture/stable.md"
 
-echo "PASS: release notes (6 tags, 10 refusals, a first release over the 100-commit cap and one at it) and the Discord payload (2 channels, the 1800-character cut)"
+echo "PASS: release notes (6 tags, 10 refusals, a failed tag listing, a first release over the 100-commit cap and one at it) and the Discord payload (2 channels, the 1800-character cut)"

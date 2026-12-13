@@ -58,8 +58,13 @@ previous_tag() {
   local tag=$1 pattern=$release_re commit
   if [[ $tag =~ $stable_re ]]; then pattern=$stable_re; fi
   commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || die "no tag $tag in this repository"
+  # Listed whole, its status checked, then split: a failed listing (its
+  # partial output, or none, would read as a first release) fails the
+  # notes before any of them. `mapfile < <(...)` never sees the status.
+  local merged
+  merged=$(git tag --merged "$commit") || die "cannot list the tags merged into $tag"
   local -a tags
-  mapfile -t tags < <(git tag --merged "$commit")
+  mapfile -t tags <<<"$merged"
   local -a candidates=()
   local t
   for t in "${tags[@]}"; do
