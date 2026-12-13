@@ -151,6 +151,13 @@ changes and update?`; declined, the phase skips the fetch and reset
 rest of setup runs; without a terminal, refused before any step, naming
 the counts and `--discard-local` (a new setup flag, as on `update`).
 
+*Amended 2026-12-13:* before the branch, a `<root>/.git` whose HEAD has
+no commit yet (repo's `unborn`: what a forced setup that failed before
+its checkout leaves, or the user's own new repository) is refused
+before any step, `--discard-local` or not, with repo spec's Known
+limits text naming `<root>/.git` to remove or move. sb removes and
+reuses nothing there.
+
 **3. The runner tree.** Root step `Installing Saltbox` (success
 `Saltbox installation completed`), then these phases in order, each
 named as in sb-go (`<name>`, success `<name> completed`):

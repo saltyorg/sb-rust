@@ -188,6 +188,19 @@ pub async fn plan(
         });
     }
     let repo = Repo::open(crate::Checkout::Saltbox.name(), root)?;
+    // A `.git` with no commit, as an init that stopped before its branch
+    // leaves it (repo's `init_from_remote`), is no checkout to update; it
+    // may be the user's own new repository, so sb removes nothing and
+    // says what to do (repo spec, Known limits).
+    if repo.unborn(&shutdown.token()).await? {
+        let git = root.join(".git");
+        anyhow::bail!(
+            "Saltbox: {git} is a git repository with no commit yet, as a setup that stopped \
+             before its checkout leaves it; sb removes nothing: remove or move {git} and run sb \
+             setup --force again",
+            git = git.display()
+        );
+    }
     let current = repo.current_branch(&shutdown.token()).await?;
     let branch::Resolved {
         branch,

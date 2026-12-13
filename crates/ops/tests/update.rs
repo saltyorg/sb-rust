@@ -2819,3 +2819,101 @@ async fn ctrl_c_after_saltboxs_pull_still_names_it() {
         ran.screen
     );
 }
+
+/// A staged edit whose file was put back to HEAD's content on disk
+/// (`MM`): without a terminal the update is refused naming
+/// `--discard-local`, and HEAD, the index's version and the worktree stay
+/// as they were; declined at a terminal, the same; `--discard-local`
+/// still resets it.
+#[tokio::test]
+async fn a_staged_edit_the_worktree_undoes_is_kept_without_consent() {
+    use sb_ops::testing::git;
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let checkout = world.sandbox();
+    std::fs::write(checkout.join("branch.txt"), "important edit\n").expect("stage");
+    let _ = git(&checkout, &["add", "branch.txt"]);
+    std::fs::write(checkout.join("branch.txt"), "master\n").expect("undo on disk");
+    assert_eq!(git(&checkout, &["status", "--porcelain"]), "MM branch.txt");
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    let kept = |ran: &Ran| {
+        assert_eq!(
+            git(&checkout, &["show", ":branch.txt"]),
+            "important edit",
+            "{}",
+            ran.screen
+        );
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("branch.txt")).expect("worktree"),
+            "master\n"
+        );
+    };
+    let ran = world
+        .run(
+            &args(&PIPED),
+            Err("no terminal".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    kept(&ran);
+    let error = ran.error.expect("refused");
+    assert!(
+        error.contains(
+            "--discard-local or --skip-git (Sandbox has 1 tracked change that the update would \
+             discard)"
+        ),
+        "{error}"
+    );
+    let ran = world
+        .run(&args(&PIPED), Ok(()), &[false], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    kept(&ran);
+    let mut flags = PIPED.to_vec();
+    flags.push("--discard-local");
+    let ran = world
+        .run(
+            &args(&flags),
+            Err("no terminal".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(git(&checkout, &["show", ":branch.txt"]), "master");
+}
+
+/// Sandbox's branch deleted on its remote and kept (`--keep-branch`):
+/// refused, saying its upstream is gone, never "already up to date".
+#[tokio::test]
+async fn a_kept_branch_deleted_on_the_remote_is_refused() {
+    use sb_ops::testing::git;
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "develop");
+    let _ = git(
+        &world.sb.sandbox_remote.work(),
+        &["push", "--quiet", "origin", "--delete", "develop"],
+    );
+    let flags = args(&[
+        "--keep-branch",
+        "--migrations",
+        "skip",
+        "--skip-self-update",
+    ]);
+    let ran = world
+        .run(&flags, Err("no terminal".to_owned()), &[], None, &roomy())
+        .await;
+    let error = ran.error.expect("refused");
+    assert!(
+        ran.screen.contains(
+            "Sandbox: branch 'develop' tracks origin/develop, which is no longer on the remote"
+        ),
+        "{error}\n{}",
+        ran.screen
+    );
+    assert_eq!(World::branch(&world.sandbox()).0, "develop");
+}

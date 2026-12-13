@@ -89,10 +89,11 @@ you could trip over.
   install saltbox`, or `core` plus your apps). The run log keeps the
   commits and the tag changes.
 - **`sb update` asks before discarding local work** in the Saltbox and
-  Sandbox checkouts: local commits, tracked changes and untracked files.
-  Declining leaves that checkout as it is; without a terminal sb stops
-  and names `--discard-local`. `sb branch`, `sb branch-sandbox` and `sb
-  setup --force` do the same.
+  Sandbox checkouts: local commits, tracked changes (staged ones too,
+  even when the file on disk matches the last commit) and untracked
+  files. Declining leaves that checkout as it is; without a terminal sb
+  stops and names `--discard-local`. `sb branch`, `sb branch-sandbox` and
+  `sb setup --force` do the same.
 - **Flags for every question,** so commands run unattended:
   `update --migrations` and `--discard-local`, `setup --keep-branch` and `--reset-branch`,
   `restore --user` and `--password-file`, `edit --no-edit-again`.
@@ -245,6 +246,24 @@ you could trip over.
   before it replaces sb. There is no total timeout for slow links.
 - **`sb branch` switches without asking** about the branch; it asks
   before discarding local changes.
+- **A branch deleted on GitHub is no longer reported as up to date.**
+  `sb update`, `sb branch`, `sb branch-sandbox` and `sb setup --force`
+  fetch with pruning, so the fetched remote's deleted branches leave its
+  remote-tracking branches (tags are never pruned). Kept on a deleted
+  branch, the update stops before changing that checkout:
+  `<Repo>: branch '<b>' tracks origin/<b>, which is no longer on the
+  remote`. Switch with `--reset-branch`, `sb branch master` or `sb
+  branch-sandbox master`. A switch to a deleted branch stops naming it.
+- **sb changes a checkout only at its top directory:** a Saltbox or
+  Sandbox path that is a directory inside another git checkout, or a
+  repository without a working tree, stops before changing that
+  checkout, where sb-go changed the enclosing repository. `sb update
+  --skip-git` refuses such a Sandbox path too, where it read the
+  enclosing repository's changes.
+- **`sb setup --force` over a root whose `.git` has no commit yet** (a
+  setup that stopped before its checkout leaves one) stops, naming
+  `<root>/.git` to remove before running it again. sb removes nothing
+  there; sb-go's retry deleted the root's untracked files.
 - **Redirects are not followed** by motd's providers, the credential
   checks, the Docker controller or restore.
 - **TLS is rustls on aws-lc** in place of Go's crypto/tls. It verifies

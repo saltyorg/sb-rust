@@ -10,7 +10,8 @@
 //! [`Repo::ensure_fetch_all_branches`] and [`Repo::fetch_and_reset`], then
 //! [`Repo::head`], [`branch_choice`] and [`branch_notices`], and setup's
 //! [`Repo::clone`] and [`Repo::init_from_remote`], then what an update
-//! would discard ([`Repo::discards`], [`Repo::local_changes`]).
+//! would discard ([`Repo::discards`], [`Repo::local_changes`]) and
+//! whether HEAD has a commit yet ([`Repo::unborn`]).
 
 // Output goes through steps; `print!`/`eprint!` panic on a closed pipe.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
@@ -68,6 +69,23 @@ pub enum RepoError {
     /// The branch has no upstream to reset to.
     #[error("{repo}: branch '{branch}' has no upstream to update from")]
     NoUpstream { repo: String, branch: String },
+    /// The branch's upstream is configured but its remote-tracking branch
+    /// is gone: the fetch pruned it, the remote having deleted the branch.
+    #[error("{repo}: branch '{branch}' tracks {upstream}, which is no longer on the remote")]
+    UpstreamGone {
+        repo: String,
+        branch: String,
+        upstream: String,
+    },
+    /// git doesn't see the checkout's path as the top directory of a
+    /// working tree: a directory inside another checkout, or a repository
+    /// without a working tree (repo spec, `require_root`).
+    #[error("{repo}: {} isn't the top directory of a git checkout: {reason}", path.display())]
+    NotCheckoutRoot {
+        repo: String,
+        path: PathBuf,
+        reason: String,
+    },
     /// `git rev-parse HEAD` failed: an unborn branch, no repository, or
     /// no git (sb-go's `GetGitCommitHash`, git/git.go:216-228).
     #[error("error occurred while trying to get the git commit hash: {0}")]

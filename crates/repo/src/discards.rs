@@ -5,6 +5,8 @@
 //! clean -dn` is the dry run of the clean it predicts
 //! (<https://git-scm.com/docs/git-clean#Documentation/git-clean.txt--n>).
 
+use std::collections::BTreeSet;
+
 use sb_exec::Ending;
 use sb_host::child_failure as failure;
 use tokio_util::sync::CancellationToken;
@@ -18,7 +20,8 @@ const WOULD_REMOVE: &str = "Would remove ";
 /// clean -df` would drop.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changes {
-    /// Tracked paths that differ from HEAD, staged or not.
+    /// Tracked paths whose index entry differs from HEAD or whose file
+    /// differs from the index, each once, sorted.
     pub tracked: Vec<String>,
     /// Untracked files and directories (a directory with its `/`), as
     /// `git clean -dn` names them; ignored files never.
@@ -105,33 +108,47 @@ pub fn counted(count: usize, thing: &str) -> String {
 }
 
 impl Repo {
-    /// The working tree's changes (repo spec, `discards`): `git diff
-    /// --name-only -z --no-renames --ignore-submodules=dirty HEAD` for
-    /// the tracked ones, staged or not (git's index refresh leaves out a
-    /// file touched but unchanged), and `git clean -dn`'s `Would remove`
-    /// lines for the untracked ones, exactly what the update's `clean
-    /// -df` removes; ignored files are never among them. Local reads, 10
-    /// s each.
+    /// The working tree's changes (repo spec, `discards`), once the
+    /// checkout is known to be its own working tree's top
+    /// ([`Repo::require_root`]): for the tracked ones, `git diff
+    /// --name-only -z --no-renames --ignore-submodules=dirty` twice, with
+    /// `--cached` (HEAD against the index: a staged edit, even one the
+    /// file on disk has undone) and without (the index against the files:
+    /// git's index refresh leaves out a file touched but unchanged), each
+    /// path once; and `git clean -dn`'s `Would remove` lines for the
+    /// untracked ones, exactly what the update's `clean -df` removes;
+    /// ignored files are never among them. Local reads, 10 s each.
     ///
     /// # Errors
     ///
-    /// [`RepoError::Git`] when git fails or can't run.
+    /// [`RepoError::NotCheckoutRoot`] as above; [`RepoError::Git`] when
+    /// git fails or can't run.
     pub async fn local_changes(&self, token: &CancellationToken) -> Result<Changes, RepoError> {
-        let diff = self
-            .git()
-            .arg("diff")
-            .arg("--name-only")
-            .arg("-z")
-            .arg("--no-renames")
-            .arg("--ignore-submodules=dirty")
-            .arg("HEAD")
-            .arg("--");
-        let tracked = self.checked(diff, token).await?;
-        let tracked = tracked
-            .split('\0')
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect();
+        self.require_root(token).await?;
+        // Both sides of the index, since `reset --hard` replaces both: if
+        // neither differs, HEAD, the index and the files agree. A sorted
+        // set merges a path changed on both sides.
+        let mut tracked = BTreeSet::new();
+        for cached in [true, false] {
+            let mut diff = self.git().arg("diff");
+            if cached {
+                diff = diff.arg("--cached");
+            }
+            let diff = diff
+                .arg("--name-only")
+                .arg("-z")
+                .arg("--no-renames")
+                .arg("--ignore-submodules=dirty")
+                .arg("--");
+            let names = self.checked(diff, token).await?;
+            tracked.extend(
+                names
+                    .split('\0')
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+        let tracked = tracked.into_iter().collect();
         // Names as they are (UTF-8 unescaped, as `diff -z` gives the
         // tracked ones); a control character stays C-quoted by git, and
         // the caller escapes what it shows anyway:
@@ -159,15 +176,16 @@ impl Repo {
     /// remote; and, on a detached HEAD updated to a branch, the commits
     /// only HEAD reaches (`git rev-list --count HEAD --not --branches
     /// --remotes --tags`). A local branch, or the current one, without an
-    /// upstream is the update's own refusal, here before any question
-    /// (decision 12). Nothing changes but git's index stat cache, which
-    /// `git diff` refreshes. `branch` must have passed
-    /// [`Repo::check_branch_name`].
+    /// upstream, or whose upstream is gone, is the update's own refusal,
+    /// here before any question (decision 12). Nothing changes but git's
+    /// index stat cache, which `git diff` refreshes. `branch` must have
+    /// passed [`Repo::check_branch_name`].
     ///
     /// # Errors
     ///
-    /// [`RepoError::NoUpstream`] as above; [`RepoError::Git`] when git
-    /// fails or can't run.
+    /// [`RepoError::NoUpstream`] or [`RepoError::UpstreamGone`] as above,
+    /// [`RepoError::NotCheckoutRoot`] as [`Repo::local_changes`]'s;
+    /// [`RepoError::Git`] when git fails or can't run.
     pub async fn discards(
         &self,
         current: &str,
@@ -177,20 +195,11 @@ impl Repo {
         let changes = self.local_changes(token).await?;
         let local = format!("refs/heads/{branch}");
         let upstream = format!("{branch}@{{u}}");
-        // A ref that isn't there exits 1; 128 is an upstream that can't be
-        // resolved (none configured), as the update's own check reads it
-        // (`require_upstream`, whose rule this is).
+        // A ref that isn't there exits 1; the upstream as the update's own
+        // check reads it (`require_upstream`, whose rule this is).
         let is_local = self.resolves(local.clone(), &[1], token).await?;
         let commits = if is_local || current == branch {
-            if !self
-                .resolves(upstream.clone(), crate::update::UNRESOLVED, token)
-                .await?
-            {
-                return Err(RepoError::NoUpstream {
-                    repo: self.name.clone(),
-                    branch: branch.to_owned(),
-                });
-            }
+            self.require_tracked(branch, token).await?;
             let count = self
                 .git()
                 .arg("rev-list")

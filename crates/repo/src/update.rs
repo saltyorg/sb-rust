@@ -13,12 +13,6 @@ use tokio_util::sync::CancellationToken;
 use crate::{Repo, RepoError};
 use sb_host::child_failure as failure;
 
-/// `git rev-parse --verify --quiet`'s exits for an upstream that names
-/// nothing: 1 when `@{u}` resolves to no commit (its remote branch gone),
-/// 128 when it can't be resolved at all (no upstream configured, no such
-/// branch).
-pub(crate) const UNRESOLVED: &[i32] = &[1, 128];
-
 /// The refspec that fetches every branch.
 const ALL_BRANCHES: &str = "+refs/heads/*:refs/remotes/origin/*";
 
@@ -28,12 +22,16 @@ impl Repo {
     /// `remote.origin.fetch` value contains
     /// `refs/heads/*:refs/remotes/origin/*`, add
     /// `+refs/heads/*:refs/remotes/origin/*`. `git config --get-all` exits
-    /// 1 for an unset key: no values, not an error.
+    /// 1 for an unset key: no values, not an error. Between that read and
+    /// anything else, the checkout must be its own working tree's top
+    /// ([`Repo::require_root`]), since this writes its config and the
+    /// update's fetch follows.
     ///
     /// # Errors
     ///
-    /// [`RepoError::ReadFetch`] or [`RepoError::UpdateFetch`] with git's
-    /// failure.
+    /// [`RepoError::NotCheckoutRoot`]; [`RepoError::ReadFetch`] or
+    /// [`RepoError::UpdateFetch`] with git's failure (the root check's
+    /// own failure, no repository there, as the update's).
     pub async fn ensure_fetch_all_branches(
         &self,
         token: &CancellationToken,
@@ -47,6 +45,12 @@ impl Repo {
             .read(get, token)
             .await
             .map_err(|err| RepoError::ReadFetch(err.to_string()))?;
+        // After the read, which changes nothing, and before the answer is
+        // used: the caller's fetch writes too.
+        self.require_root(token).await.map_err(|err| match err {
+            RepoError::Git(text) => RepoError::UpdateFetch(text),
+            other => other,
+        })?;
         if ran.outcome.ending != Ending::Exited(1) {
             let ran = ran
                 .check()
@@ -83,20 +87,25 @@ impl Repo {
     /// `FetchAndResetBranch`, git/git.go:196-213, with the spec's
     /// differences):
     ///
-    /// 1. the fetch refspec widened ([`Repo::ensure_fetch_all_branches`],
+    /// 1. the checkout must be its own working tree's top
+    ///    ([`Repo::require_root`], decision 15), before anything is
+    ///    written: step 2 checks it first;
+    /// 2. the fetch refspec widened ([`Repo::ensure_fetch_all_branches`],
     ///    decision 6);
-    /// 2. "Fetching repository changes": `git fetch --progress`;
-    /// 3. a branch other than the current one must be on the remote, and
+    /// 3. "Fetching repository changes": `git fetch --progress --prune
+    ///    --no-prune-tags` (decision 14): the fetched remote's deleted
+    ///    branches leave its remote-tracking branches, tags stay;
+    /// 4. a branch other than the current one must be on the remote, and
     ///    `branch`, when it is a local branch (the current one always),
-    ///    must have an upstream, both checked before the worktree changes
-    ///    (decision 8; "Order": a refused run leaves the checkout as it
-    ///    was);
-    /// 4. "Resetting repository to `branch`": clean, reset to `HEAD`
+    ///    must have an upstream that is still there, both checked before
+    ///    the worktree changes (decision 8; "Order": a refused run leaves
+    ///    the checkout as it was);
+    /// 5. "Resetting repository to `branch`": clean, reset to `HEAD`
     ///    (decision 7), `checkout <branch> --`, clean, reset to `@{u}`;
     ///    never `clean -x`, so ignored files (Saltbox's config) stay;
-    /// 5. "Updating git submodules", when the checkout has a
+    /// 6. "Updating git submodules", when the checkout has a
     ///    `.gitmodules` (difference 15);
-    /// 6. "Setting repository ownership": host's
+    /// 7. "Setting repository ownership": host's
     ///    `ensure_owner_recursive(owner, [path])`.
     ///
     /// `branch` must have passed [`Repo::check_branch_name`]; one starting
@@ -121,10 +130,19 @@ impl Repo {
         // safe.directory entry), its error is git's "dubious ownership",
         // where `git config` would only say "not in a git directory".
         let current = self.current_branch(&token).await?;
+        // Checks the root before it writes (step 1).
         self.ensure_fetch_all_branches(&token).await?;
         let fetching = "Fetching repository changes";
         step.step(Labels::new(fetching, fetching), async |step| {
-            self.remote(step, &["fetch", "--progress"]).await
+            // With no remote named, git fetches the current branch's
+            // upstream remote, else origin, and `--prune` prunes that
+            // remote's remote-tracking refs alone
+            // (<https://git-scm.com/docs/git-fetch#Documentation/git-fetch.txt---prune>);
+            // `--no-prune-tags` keeps the local tags even where root's
+            // config sets `fetch.pruneTags`
+            // (<https://git-scm.com/docs/git-fetch#_pruning>).
+            self.remote(step, &["fetch", "--progress", "--prune", "--no-prune-tags"])
+                .await
         })
         .await?;
         if current != branch {
@@ -300,9 +318,11 @@ impl Repo {
     /// origin/<branch>`, `git reset --hard origin/<branch>`, and the
     /// submodule update. The branch name is checked first.
     ///
-    /// A failure leaves what the steps before it made, as sb-go does: a
-    /// rerun of `setup --force` then finds a checkout and fetches and
-    /// resets it (repo spec, Known limits).
+    /// A failure leaves what the steps before it made, as sb-go does. A
+    /// failure before `git branch` leaves `.git` with HEAD on an unborn
+    /// branch, which setup's next run refuses, naming `.git` to remove; a
+    /// later one leaves a checkout, which the next run fetches and resets
+    /// (repo spec, Known limits).
     ///
     /// # Errors
     ///
@@ -420,8 +440,8 @@ impl Repo {
     }
 
     /// `branch`'s upstream, before anything changes (repo spec, "Order"):
-    /// a local branch, and the current one always, must name one (`git
-    /// rev-parse --verify --quiet <branch>@{u}`); a branch only on the
+    /// a local branch, and the current one always, must name one that is
+    /// still there ([`Repo::require_tracked`]); a branch only on the
     /// remote needs none, since the reset's `checkout <branch> --` creates
     /// it tracking `origin/<branch>` (git's guess,
     /// <https://git-scm.com/docs/git-checkout#Documentation/git-checkout.txt-gitcheckoutbranch>).
@@ -439,16 +459,53 @@ impl Repo {
         {
             return Ok(());
         }
-        if self
-            .resolves(format!("{branch}@{{u}}"), UNRESOLVED, token)
-            .await?
-        {
-            Ok(())
-        } else {
+        self.require_tracked(branch, token).await
+    }
+
+    /// `branch` has an upstream that is still there, by git's documented
+    /// tracking state: `git for-each-ref
+    /// --format=%(upstream:short)%00%(upstream:track) refs/heads/<branch>`
+    /// prints the upstream's name (empty when none is configured, or no
+    /// such local branch) and `[gone]` when its remote-tracking branch no
+    /// longer exists, pruned since the remote deleted the branch
+    /// (<https://git-scm.com/docs/git-for-each-ref#Documentation/git-for-each-ref.txt-upstream>,
+    /// the `upstream` atom's `:track`). Why not `git rev-parse --verify
+    /// <branch>@{u}`'s exit code: git documents no code that tells "none
+    /// configured" from "gone".
+    ///
+    /// # Errors
+    ///
+    /// [`RepoError::NoUpstream`], [`RepoError::UpstreamGone`], or
+    /// [`RepoError::Git`] when git fails or can't run.
+    pub(crate) async fn require_tracked(
+        &self,
+        branch: &str,
+        token: &CancellationToken,
+    ) -> Result<(), RepoError> {
+        let cmd = self
+            .git()
+            .arg("for-each-ref")
+            .arg("--format=%(upstream:short)%00%(upstream:track)")
+            .shown_value(format!("refs/heads/{branch}"));
+        let ran = self.read(cmd, token).await?;
+        let ran = ran
+            .check()
+            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        let line = ran.stdout.lines().next().unwrap_or_default();
+        let (upstream, track) = line.split_once('\0').unwrap_or((line, ""));
+        if upstream.is_empty() {
             Err(RepoError::NoUpstream {
                 repo: self.name.clone(),
-                branch: branch.to_string(),
+                branch: branch.to_owned(),
             })
+        } else if track == "[gone]" {
+            Err(RepoError::UpstreamGone {
+                repo: self.name.clone(),
+                branch: branch.to_owned(),
+                upstream: upstream.to_owned(),
+            })
+        } else {
+            Ok(())
         }
     }
 
@@ -498,16 +555,7 @@ impl Repo {
         // here again for the branch now checked out, which git's checkout
         // guess may have left without one (root's `branch.autoSetupMerge`
         // off; repo spec, Known limits).
-        if !self
-            .resolves("@{u}".to_owned(), UNRESOLVED, &step.token())
-            .await?
-        {
-            return Err(RepoError::NoUpstream {
-                repo: self.name.clone(),
-                branch: branch.to_string(),
-            }
-            .into());
-        }
+        self.require_tracked(branch, &step.token()).await?;
         let reset = self
             .git()
             .arg("reset")

@@ -81,19 +81,46 @@ not a directory` (cmd/update.go:391-400).
   `+refs/heads/*:refs/remotes/origin/*`. `git config --get-all` exits 1
   when the key is unset; that counts as "no values", not an error.
   Called by `fetch_and_reset`, so `update` gets it too (decision 6).
+- **`require_root()`** *(added 2026-12-13, decision 15)*: the checkout's
+  path must be the top directory of its own working tree, as git
+  discovers it from there: `git rev-parse --is-inside-work-tree
+  --show-prefix` prints `true` and an empty prefix. A directory inside
+  another checkout (prefix `nested/`) and a repository without a working
+  tree (a bare one, a `.git` directory: `false`) are refused with
+  `<Repo>: <path> isn't the top directory of a git checkout: <why>`; a
+  path in no repository is git's own error. A linked worktree (its `.git`
+  a file) and a symlink to a checkout's top pass. Its git children never
+  get the caller's `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or
+  `GIT_COMMON_DIR`, so git discovers the repository from the path.
+  `ensure_fetch_all_branches` (so `fetch_and_reset`) checks it before
+  anything is written, the refspec included, and
+  `local_changes` (so `discards`) before it reads, so no question is
+  asked about another repository's changes. `clone` and
+  `init_from_remote` make a new checkout and don't use it.
 - **`fetch_and_reset(branch, owner, step)`:** sub-steps with sb-go's
   labels (git/git.go:196-213):
-  1. "Fetching repository changes": `git fetch --progress` (a remote op,
-     below).
+  1. "Fetching repository changes": `git fetch --progress --prune
+     --no-prune-tags` (a remote op, below), after `require_root()`.
+     *Amended 2026-12-13 (decision 14):* with no remote named, git fetches
+     the current branch's upstream remote, else `origin`, and prunes that
+     remote's remote-tracking branches alone; tags and other refs are
+     never pruned, even where root's git config sets `fetch.pruneTags`.
   2. If `branch` isn't the current branch: `git rev-parse --verify
      --quiet refs/remotes/origin/<branch>` must succeed, else
      `branch '<branch>' doesn't exist on <Repo>'s remote` before anything
      in the worktree changes (decision 8).
   3. *Added 2026-11-19 (decision 12):* if `branch` is a local branch
      (`git rev-parse --verify --quiet refs/heads/<branch>`), or is the
-     current branch, `git rev-parse --verify --quiet <branch>@{u}` must
-     succeed, else `<Repo>: branch '<b>' has no upstream to update from`,
-     before anything in the worktree changes. A branch only on the remote
+     current branch, it must have an upstream, else `<Repo>: branch '<b>'
+     has no upstream to update from`, before anything in the worktree
+     changes. *Amended 2026-12-13 (decision 14):* the upstream is read
+     with `git for-each-ref
+     --format=%(upstream:short)%00%(upstream:track) refs/heads/<b>`
+     (git's documented tracking state; until then `git rev-parse --verify
+     --quiet <branch>@{u}`): an empty name is that refusal, and a track
+     of `[gone]` (configured, its remote-tracking branch pruned) is
+     `<Repo>: branch '<b>' tracks <upstream>, which is no longer on the
+     remote`. A branch only on the remote
      needs no check: the reset's `checkout <branch> --` creates it
      tracking `origin/<branch>` (git's checkout guess; Known limits for
      what can defeat it).
@@ -114,10 +141,12 @@ not a directory` (cmd/update.go:391-400).
   **Order** (decision 12): every refusal that can be decided before the
   worktree changes is: an invalid branch name (the callers'
   `check_branch_name`), the branch missing on the remote (step 2), no
-  upstream (step 3). A refused run leaves the working tree, the index,
-  HEAD and the local branches as they were, byte for byte; only the
-  fetch's remote-tracking refs and the widened refspec (decision 6) have
-  changed. What can only fail later (the reset itself, the submodules,
+  upstream, or an upstream the fetch pruned (step 3). A refused run
+  leaves the working tree, the index, HEAD and the local branches as they
+  were, byte for byte; only the fetch's remote-tracking refs (updated and
+  pruned) and the widened refspec (decision 6) have changed. A path that
+  isn't its checkout's top (`require_root()`) is refused before either.
+  What can only fail later (the reset itself, the submodules,
   the ownership, and git's checkout guess for a branch only on the
   remote, Known limits) fails after the reset, as before. `--keep-branch`,
   `--reset-branch` and the default path all reach `fetch_and_reset`, so
@@ -138,16 +167,23 @@ not a directory` (cmd/update.go:391-400).
     `git rev-list --count HEAD --not --branches --remotes --tags`, the
     commits only the detached HEAD reaches, which the checkout leaves
     behind;
-  - **tracked changes:** `git diff --name-only -z --no-renames
-    --ignore-submodules=dirty HEAD`, staged or not, what `reset --hard`
-    puts back (a file touched but unchanged isn't one: git's index
-    refresh);
+  - **tracked changes:** *amended 2026-12-13:* `git diff --cached
+    --name-only -z --no-renames --ignore-submodules=dirty` (HEAD against
+    the index) and the same without `--cached` (the index against the
+    files), each path once, sorted: what `reset --hard` puts back on
+    either side of the index. A staged edit whose file on disk was put
+    back to HEAD's content is one, though HEAD and the files agree; a
+    path changed on both sides counts once; a file touched but unchanged
+    isn't one (git's index refresh). Until 2026-12-13 this was the single
+    `git diff ... HEAD` (HEAD against the files), which missed that
+    staged edit, so the reset dropped it unasked;
   - **untracked files:** `git -c core.quotePath=false clean -dn`'s
     `Would remove <path>` lines (names outside ASCII as they are, as
     `diff -z` gives the tracked ones),
     exactly what the reset's first `clean -df` removes; ignored files
     aren't among them (no `-x`), so Saltbox's config stays out of it.
-  `local_changes()` is the last two alone, for a checkout left as it is.
+  `local_changes()` is the last two alone, for a checkout left as it is,
+  after `require_root()`.
   Nothing changes but git's index stat cache, which `git diff`
   refreshes.
   The texts are `Discards::summary`: `2 local commits on 'master', 1
@@ -236,6 +272,11 @@ Every fetch, clone and submodule update goes through one wrapper
     `init.defaultBranch`), so `-b develop`, or a `main` default, ended on
     that branch at the wanted commit with no upstream, and the next
     `update` asked to switch (found in M8's review, 2026-11-13).
+    *Amended 2026-12-13:* a failed `init_from_remote` that left `.git`
+    with no commit is refused by setup's next run, naming `<root>/.git`
+    to remove (ops, setup's plan); sb-go's next run treated it as a
+    checkout and its `clean -df` deleted the root's untracked files before
+    its reset failed.
 13. A branch without an upstream is refused before the worktree changes
     (decision 12); sb-go ran `clean -df` first, so untracked files were
     lost before its `reset --hard @{u}` failed.
@@ -254,6 +295,16 @@ Every fetch, clone and submodule update goes through one wrapper
     submodule entries in its index but no `.gitmodules`, which git's own
     update fails on, now passes the step unnoticed. `clone` and
     `init_from_remote` (setup) still always run it.
+16. *Added 2026-12-13 (decision 14):* the update's fetch prunes the
+    fetched remote's deleted branches (`--prune --no-prune-tags`), so a
+    current branch whose upstream the remote deleted, or a switch to a
+    deleted branch, is refused before the worktree changes; sb-go's plain
+    `git fetch` kept the stale remote-tracking branch and reset to it,
+    reporting the checkout as up to date. Tags are never pruned.
+17. *Added 2026-12-13 (decision 15):* a checkout path that isn't its
+    working tree's top (`require_root()`) is refused before anything is
+    written or read; sb-go ran git there, which acted on an enclosing
+    repository (its refspec, `clean -df` and resets).
 
 ### Scope
 
@@ -399,7 +450,8 @@ No test touches a Saltbox checkout or the network.
 - **Always:** run git with exec's environment plus `LC_ALL=C`; check a
   branch name before it reaches git; test against temp-dir repositories.
 - **Ask first:** any git option that removes more than sb-go's commands
-  do; any new crate; adding `safe.directory` entries from sb.
+  do (the update fetch's `--prune`: decision 14);
+  any new crate; adding `safe.directory` entries from sb.
 - **Never:** `git clean -x` or `-X` (Saltbox's config files are ignored
   files in the checkout); run git attached to the terminal; touch a real
   Saltbox checkout in tests; read `/srv/git/saltbox` for research.
@@ -465,6 +517,20 @@ No test touches a Saltbox checkout or the network.
     step backwards as a move): `discards` counts it with git's own reads,
     `git clean -dn` the dry run of the clean it predicts. The counts are
     as of the last fetch, before the fetch the update runs (Known limits).
+    *Amended 2026-12-13:* the tracked changes are read on both sides of
+    the index, so a staged edit the file on disk undid is counted
+    (`discards`).
+14. **The update's fetch prunes** (the maintainer, 2026-12-13): `git
+    fetch --progress --prune --no-prune-tags`, only the fetched remote's
+    remote-tracking branches, never tags; a deleted upstream or switch
+    target is refused before the worktree changes, the deleted upstream
+    with its own text rather than "no upstream".
+15. **A checkout is changed only at its working tree's top**
+    (2026-12-13): `require_root()` before any write and before the
+    discards are read, by git's own discovery (`--is-inside-work-tree
+    --show-prefix`) rather than `GIT_CEILING_DIRECTORIES`, which lets a
+    bare repository through, or comparing `--show-toplevel` with the
+    path, which needs symlinks resolved as git resolves them.
 
 ## Known limits
 
@@ -496,8 +562,21 @@ No test touches a Saltbox checkout or the network.
   reset would have done anyway; Saltbox sets none of them (decision 12,
   2026-11-19, weighed after review).
 - A failed `init_from_remote` leaves the `.git` it made (and the remote,
-  and whatever was fetched). sb removes nothing: a rerun of `sb setup
-  --force` finds a checkout and fetches and resets it. sb-go is the same.
+  and whatever was fetched). sb removes nothing. *Corrected 2026-12-13:*
+  a failure before `git branch` (the remote, the fetch, a branch the
+  remote doesn't have) leaves HEAD on an unborn branch, which a rerun
+  can't fetch and reset: setup's plan refuses such a root with
+  `Saltbox: <root>/.git is a git repository with no commit yet, as a
+  setup that stopped before its checkout leaves it; sb removes nothing:
+  remove or move <root>/.git and run sb setup --force again`, before
+  anything changes. An unborn repository may be the user's own, so sb
+  never deletes or reuses it. A failure after `git branch` leaves a
+  checkout, which a rerun fetches and resets, asking first. After a failed
+  `reset --hard` the index is still empty, so the question counts every
+  file of the checkout as a tracked change (staged as deleted against
+  HEAD) as well as the root's own files as untracked, not only the
+  root's other files; after a failed submodule update only what differs
+  counts.
 
 ## Amendments to other specs
 

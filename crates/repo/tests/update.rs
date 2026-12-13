@@ -853,8 +853,8 @@ async fn a_credentials_prompt_is_retried_once_over_http_1_1() {
     assert_eq!(
         calls(bin.path()),
         [
-            "fetch --progress",
-            "-c http.version=HTTP/1.1 fetch --progress"
+            "fetch --progress --prune --no-prune-tags",
+            "-c http.version=HTTP/1.1 fetch --progress --prune --no-prune-tags"
         ]
     );
     assert!(
@@ -908,7 +908,10 @@ async fn another_failure_is_not_retried() {
     let program = flaky_git(bin.path(), "fatal: repository not found", "exit 0");
     let ran = update(&fixture.repo().with_git(program), "master").await;
     assert!(ran.error.is_some());
-    assert_eq!(calls(bin.path()), ["fetch --progress"]);
+    assert_eq!(
+        calls(bin.path()),
+        ["fetch --progress --prune --no-prune-tags"]
+    );
     assert!(
         ran.screen.contains("exited with code 128"),
         "{}",
@@ -967,7 +970,10 @@ async fn a_credentials_line_in_a_run_that_succeeds_is_not_retried() {
     sb_cli_core::testing::write_program(&path, script);
     let ran = update(&fixture.repo().with_git(program), "master").await;
     assert_eq!(ran.error, None, "{}", ran.screen);
-    assert_eq!(calls(bin.path()), ["fetch --progress"]);
+    assert_eq!(
+        calls(bin.path()),
+        ["fetch --progress --prune --no-prune-tags"]
+    );
 }
 
 #[tokio::test]
@@ -1326,8 +1332,8 @@ async fn a_failed_init_fetch_leaves_the_git_directory_it_made() {
         "{}",
         ran.screen
     );
-    // The known limit: a rerun of `setup --force` finds a checkout and
-    // fetches and resets it.
+    // The known limit: `.git` stays, its HEAD unborn, which setup's next
+    // run refuses, naming it (ops' setup tests).
     assert!(root.join(".git").is_dir());
     assert_eq!(git(&root, &["remote", "get-url", "origin"]), url);
 }
@@ -1665,4 +1671,309 @@ async fn an_untracked_name_outside_ascii_is_as_it_is() {
         .await
         .expect("changes");
     assert_eq!(changes.untracked, ["café.txt"]);
+}
+
+/// A staged edit whose file was put back to HEAD's content on disk
+/// (`MM`, the index differing from both): counted, though HEAD and the
+/// worktree agree, since `reset --hard` would drop the index's version;
+/// a path changed in the index and again on disk is counted once.
+#[tokio::test]
+async fn a_staged_edit_the_worktree_undoes_is_counted_once() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.checkout.join("tracked.txt"), "staged\n").expect("write");
+    git(&fixture.checkout, &["add", "tracked.txt"]);
+    std::fs::write(fixture.checkout.join("tracked.txt"), "one\n").expect("write");
+    std::fs::write(fixture.checkout.join(".gitignore"), "staged\n").expect("write");
+    git(&fixture.checkout, &["add", ".gitignore"]);
+    std::fs::write(fixture.checkout.join(".gitignore"), "unstaged\n").expect("write");
+    assert_eq!(
+        git(&fixture.checkout, &["status", "--porcelain"]),
+        "MM .gitignore\nMM tracked.txt"
+    );
+    let changes = fixture
+        .repo()
+        .local_changes(&token())
+        .await
+        .expect("changes");
+    assert_eq!(changes.tracked, [".gitignore", "tracked.txt"]);
+    assert!(changes.untracked.is_empty(), "{changes:?}");
+    let discards = fixture
+        .repo()
+        .discards("master", "master", &token())
+        .await
+        .expect("discards");
+    assert_eq!(discards.summary(), "2 tracked changes");
+    assert_eq!(git(&fixture.checkout, &["show", ":tracked.txt"]), "staged");
+}
+
+/// The error a run refused at the root check gives: the path and why.
+fn not_root(path: &Path, why: &str) -> String {
+    format!(
+        "Sandbox: {} isn't the top directory of a git checkout: {why}",
+        path.display()
+    )
+}
+
+/// A directory inside another checkout (excluded there, so it is clean)
+/// is refused before anything is written, the refspec included: the
+/// parent's branch, worktree, index and remote configuration as they
+/// were, even when no question stands in the way; the reads refuse it
+/// too, so no question is asked about the parent's changes.
+#[tokio::test]
+async fn a_directory_inside_another_checkout_is_refused_before_any_write() {
+    let fixture = Fixture::new();
+    let nested = fixture.checkout.join("nested");
+    std::fs::create_dir(&nested).expect("mkdir");
+    std::fs::write(fixture.checkout.join(".git/info/exclude"), "nested/\n").expect("exclude");
+    std::fs::write(fixture.checkout.join("tracked.txt"), "edited\n").expect("write");
+    let before = snapshot(&fixture.checkout);
+    let fetch = fixture.fetch_values();
+    let repo = Repo::open("Sandbox", &nested)
+        .expect("open")
+        .with_git(&fixture.git);
+    let why = "git found it inside another checkout, as 'nested/'";
+    let ran = update(&repo, "develop").await;
+    assert_eq!(ran.error.as_deref(), Some(not_root(&nested, why).as_str()));
+    assert!(!ran.screen.contains("Fetching"), "{}", ran.screen);
+    assert_eq!(snapshot(&fixture.checkout), before);
+    assert_eq!(fixture.fetch_values(), fetch);
+    let err = repo.local_changes(&token()).await.expect_err("nested");
+    assert_eq!(err.to_string(), not_root(&nested, why));
+    let err = repo
+        .discards("master", "master", &token())
+        .await
+        .expect_err("nested");
+    assert_eq!(err.to_string(), not_root(&nested, why));
+    // A tracked directory of the checkout is inside it too.
+    std::fs::create_dir(fixture.checkout.join("roles")).expect("mkdir");
+    std::fs::write(fixture.checkout.join("roles/main.yml"), "x\n").expect("write");
+    git(&fixture.checkout, &["add", "roles"]);
+    let roles = Repo::open("Sandbox", fixture.checkout.join("roles"))
+        .expect("open")
+        .with_git(&fixture.git);
+    let ran = update(&roles, "master").await;
+    assert_eq!(
+        ran.error.as_deref(),
+        Some(
+            not_root(
+                &fixture.checkout.join("roles"),
+                "git found it inside another checkout, as 'roles/'"
+            )
+            .as_str()
+        )
+    );
+}
+
+/// A bare repository, and a checkout's own `.git`, have no working tree:
+/// refused before any write; a directory that isn't in any repository is
+/// git's own error, before any write too.
+#[tokio::test]
+async fn a_repository_without_a_worktree_and_a_plain_directory_are_refused() {
+    let fixture = Fixture::new();
+    let bare = fixture.dir.path().join("remote.git");
+    let config = std::fs::read(bare.join("config")).expect("config");
+    let why = "git found a repository without a working tree there";
+    for path in [bare.clone(), fixture.checkout.join(".git")] {
+        let repo = Repo::open("Sandbox", &path)
+            .expect("open")
+            .with_git(&fixture.git);
+        let ran = update(&repo, "master").await;
+        assert_eq!(ran.error.as_deref(), Some(not_root(&path, why).as_str()));
+        let err = repo
+            .discards("master", "master", &token())
+            .await
+            .expect_err("no worktree");
+        assert_eq!(err.to_string(), not_root(&path, why));
+    }
+    assert_eq!(std::fs::read(bare.join("config")).expect("config"), config);
+    let plain = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::open("Sandbox", plain.path())
+        .expect("open")
+        .with_git(&fixture.git);
+    let ran = update(&repo, "master").await;
+    assert!(
+        ran.error
+            .as_deref()
+            .is_some_and(|error| error.contains("not a git repository")),
+        "{:?}",
+        ran.error
+    );
+    assert!(!plain.path().join(".git").exists());
+}
+
+/// A linked worktree (its `.git` a file) and a symlink to a checkout's
+/// top are their checkout's root: updated as before.
+#[tokio::test]
+async fn a_linked_worktree_and_a_symlink_to_the_root_are_updated() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.checkout,
+        &["remote", "set-branches", "--add", "origin", "develop"],
+    );
+    let linked = fixture.dir.path().join("linked");
+    git(
+        &fixture.checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            linked.to_str().expect("utf-8"),
+        ],
+    );
+    assert!(linked.join(".git").is_file());
+    let repo = Repo::open("Sandbox", &linked)
+        .expect("open")
+        .with_git(&fixture.git);
+    let ran = update(&repo, "develop").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(
+        git(&linked, &["rev-parse", "HEAD"]),
+        git(&fixture.work, &["rev-parse", "develop"])
+    );
+    let link = fixture.dir.path().join("link");
+    std::os::unix::fs::symlink(&fixture.checkout, &link).expect("symlink");
+    let master = fixture.advance("master", "next.txt");
+    let repo = Repo::open("Sandbox", &link)
+        .expect("open")
+        .with_git(&fixture.git);
+    let ran = update(&repo, "master").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(fixture.head(), master);
+}
+
+/// The checkout fetching every branch, as an update leaves it (its
+/// refspec widened), and on `develop`, tracking `origin/develop`.
+fn on_develop(fixture: &Fixture) {
+    every_branch(fixture);
+    git(&fixture.checkout, &["checkout", "--quiet", "develop"]);
+}
+
+/// The checkout's refspec widened to every branch, as an update leaves
+/// it, and fetched.
+fn every_branch(fixture: &Fixture) {
+    git(
+        &fixture.checkout,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    git(&fixture.checkout, &["fetch", "--quiet"]);
+}
+
+/// The current branch deleted on the remote: the fetch prunes its
+/// remote-tracking branch, and the update is refused before the worktree
+/// changes, saying the upstream is gone; a local tag stays, even where
+/// git's config asks fetches to prune tags.
+#[tokio::test]
+async fn a_deleted_current_upstream_is_refused_before_the_worktree_changes() {
+    let fixture = Fixture::new();
+    on_develop(&fixture);
+    git(&fixture.checkout, &["tag", "mine"]);
+    git(&fixture.checkout, &["config", "fetch.pruneTags", "true"]);
+    git(
+        &fixture.work,
+        &["push", "--quiet", "origin", "--delete", "develop"],
+    );
+    local_changes(&fixture.checkout);
+    let before = snapshot(&fixture.checkout);
+    let ran = update(&fixture.repo(), "develop").await;
+    let gone = "Sandbox: branch 'develop' tracks origin/develop, which is no longer on the remote";
+    assert_eq!(ran.error.as_deref(), Some(gone));
+    assert!(
+        !ran.screen.contains("Resetting repository"),
+        "{}",
+        ran.screen
+    );
+    assert_eq!(snapshot(&fixture.checkout), before);
+    assert_eq!(git(&fixture.checkout, &["tag"]), "mine");
+    assert_eq!(
+        git(
+            &fixture.checkout,
+            &["for-each-ref", "refs/remotes/origin/develop"]
+        ),
+        ""
+    );
+    // The next run's question is refused up front with the same words.
+    let err = fixture
+        .repo()
+        .discards("develop", "develop", &token())
+        .await
+        .expect_err("gone");
+    assert_eq!(err.to_string(), gone);
+}
+
+/// A branch deleted on the remote since the last fetch, as the switch
+/// target: the fetch prunes it, and the switch is refused before the
+/// worktree changes, naming the branch.
+#[tokio::test]
+async fn a_deleted_switch_target_is_refused_before_the_worktree_changes() {
+    let fixture = Fixture::new();
+    every_branch(&fixture);
+    git(
+        &fixture.work,
+        &["push", "--quiet", "origin", "--delete", "develop"],
+    );
+    local_changes(&fixture.checkout);
+    let before = snapshot(&fixture.checkout);
+    let ran = update(&fixture.repo(), "develop").await;
+    assert_eq!(
+        ran.error.as_deref(),
+        Some("branch 'develop' doesn't exist on Sandbox's remote")
+    );
+    assert_eq!(snapshot(&fixture.checkout), before);
+}
+
+/// A current branch tracking another remote than origin: the fetch
+/// updates and prunes that remote alone, and its deleted branch is
+/// refused as origin's would be; origin's remote-tracking branches stay.
+#[tokio::test]
+async fn an_upstream_on_another_remote_is_pruned_there_alone() {
+    let fixture = Fixture::new();
+    on_develop(&fixture);
+    let fork = fixture.dir.path().join("fork.git");
+    git(
+        fixture.dir.path(),
+        &["init", "--quiet", "--bare", fork.to_str().expect("utf-8")],
+    );
+    let fork_url = format!("file://{}", fork.display());
+    git(
+        &fixture.work,
+        &["push", "--quiet", &fork_url, "master:feature"],
+    );
+    git(&fixture.checkout, &["remote", "add", "fork", &fork_url]);
+    git(&fixture.checkout, &["fetch", "--quiet", "fork"]);
+    git(
+        &fixture.checkout,
+        &["checkout", "--quiet", "-b", "feature", "fork/feature"],
+    );
+    git(
+        &fixture.work,
+        &["push", "--quiet", &fork_url, "--delete", "feature"],
+    );
+    git(
+        &fixture.work,
+        &["push", "--quiet", "origin", "--delete", "develop"],
+    );
+    let before = snapshot(&fixture.checkout);
+    let ran = update(&fixture.repo(), "feature").await;
+    assert_eq!(
+        ran.error.as_deref(),
+        Some("Sandbox: branch 'feature' tracks fork/feature, which is no longer on the remote")
+    );
+    assert_eq!(snapshot(&fixture.checkout), before);
+    assert_eq!(
+        git(
+            &fixture.checkout,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/remotes/origin/develop"
+            ]
+        ),
+        "refs/remotes/origin/develop"
+    );
 }

@@ -17,11 +17,21 @@ use crate::{Repo, RepoError};
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Repo {
-    /// `git` in the checkout, with `LC_ALL=C`.
+    /// `git` in the checkout, with `LC_ALL=C`, and without the variables
+    /// that point git at a repository, a working tree or an index other
+    /// than the one it discovers from the checkout (`GIT_DIR`,
+    /// `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`:
+    /// <https://git-scm.com/docs/git#_the_git_repository>), so an inherited
+    /// one can't send a command, or [`Repo::require_root`]'s check, to
+    /// another repository.
     pub(crate) fn git(&self) -> Cmd {
         Cmd::new(self.git.as_os_str())
             .cwd(&self.path)
             .env("LC_ALL", "C")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_COMMON_DIR")
     }
 
     /// `cmd`, a local read, captured within 10 s.
@@ -65,6 +75,68 @@ impl Repo {
             .check()
             .map_err(|failed| RepoError::CurrentBranch(failure(&failed)))?;
         Ok(ran.stdout.trim().to_string())
+    }
+
+    /// Refuse a path git doesn't see as the top directory of a working
+    /// tree (repo spec, `require_root`), before anything reads or writes
+    /// the checkout's changes: `git rev-parse --is-inside-work-tree
+    /// --show-prefix` must print `true` and an empty prefix
+    /// (<https://git-scm.com/docs/git-rev-parse#Documentation/git-rev-parse.txt---show-prefix>).
+    /// git starts in the path and discovers the repository as every other
+    /// command here does, so a directory inside another checkout gets its
+    /// prefix there (`nested/`), and a bare repository or a `.git`
+    /// directory `false`. A linked worktree, whose `.git` is a file, and a
+    /// symlink to a checkout's top pass. Why not compare `--show-toplevel`
+    /// with the path: git prints the top with symlinks resolved, so the
+    /// path would need resolving the same way; the empty prefix is git's
+    /// own answer. Why not `GIT_CEILING_DIRECTORIES`: it stops discovery
+    /// above the path but lets a bare repository through.
+    ///
+    /// # Errors
+    ///
+    /// [`RepoError::NotCheckoutRoot`] as above; [`RepoError::Git`] when git
+    /// fails (no repository there at all) or can't run.
+    pub(crate) async fn require_root(&self, token: &CancellationToken) -> Result<(), RepoError> {
+        let cmd = self
+            .git()
+            .arg("rev-parse")
+            .arg("--is-inside-work-tree")
+            .arg("--show-prefix");
+        let ran = self.read(cmd, token).await?;
+        let ran = ran
+            .check()
+            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        let mut lines = ran.stdout.lines();
+        let reason = match (lines.next(), lines.next()) {
+            (Some("true"), None | Some("")) => return Ok(()),
+            (Some("true"), Some(prefix)) => {
+                format!("git found it inside another checkout, as '{prefix}'")
+            }
+            (Some("false"), _) => "git found a repository without a working tree there".to_owned(),
+            _ => {
+                return Err(RepoError::Git(format!(
+                    "git rev-parse --is-inside-work-tree --show-prefix printed {:?}",
+                    ran.stdout
+                )));
+            }
+        };
+        Err(RepoError::NotCheckoutRoot {
+            repo: self.name.clone(),
+            path: self.path.clone(),
+            reason,
+        })
+    }
+
+    /// Whether HEAD names no commit yet: an unborn branch, as `git init`
+    /// leaves it before the first commit or checkout (`git rev-parse
+    /// --verify --quiet HEAD` exits 1).
+    ///
+    /// # Errors
+    ///
+    /// [`RepoError::Git`] when git fails otherwise (no repository) or
+    /// can't run.
+    pub async fn unborn(&self, token: &CancellationToken) -> Result<bool, RepoError> {
+        Ok(!self.resolves("HEAD".to_owned(), &[1], token).await?)
     }
 
     /// The checked-out commit: `git rev-parse HEAD`, captured within 10 s

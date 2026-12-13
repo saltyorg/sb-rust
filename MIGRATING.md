@@ -53,6 +53,10 @@ completion files call a command sb doesn't have.
   files without a word. sb asks first on a terminal, and without one
   stops before changing anything, naming what it would discard, unless
   `--discard-local` is given. A clean checkout runs as before.
+- **A branch deleted on GitHub stops the update** instead of being
+  reported as up to date. On a merged feature branch, `sb update
+  --keep-branch` stops naming the branch; move back with
+  `--reset-branch`, `sb branch master` or `sb branch-sandbox master`.
 - **`sb edit` exits 1** when the file you edited has issues.
 - **Host-changing commands run one at a time:** `install`, `update`,
   `setup`, `gha`, `branch`, `branch-sandbox`, `self-update`,

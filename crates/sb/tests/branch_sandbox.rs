@@ -289,3 +289,118 @@ fn a_missing_checkout_is_sb_gos_error() {
             checkout.display()
         )));
 }
+
+/// A staged edit whose file was put back to HEAD's content on disk
+/// (`MM`): without a terminal or `--discard-local` the switch is refused,
+/// and the index keeps the staged version.
+#[test]
+fn a_staged_edit_the_worktree_undoes_is_kept() {
+    if !root_gate::requested() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tools = Tools::new(dir.path());
+    let (root, checkout, _) = saltbox(dir.path(), "nobody");
+    std::fs::write(checkout.join("sandbox.yml"), "staged edit\n").expect("stage");
+    git(&checkout, &["add", "sandbox.yml"]);
+    std::fs::write(checkout.join("sandbox.yml"), "master\n").expect("undo on disk");
+    assert_eq!(git(&checkout, &["status", "--porcelain"]), "MM sandbox.yml");
+    let run = tools
+        .sb()
+        .args(["branch-sandbox", "develop", "--color=never"])
+        .env("SB_SALTBOX_DIR", &root)
+        .output()
+        .expect("run sb");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("--discard-local"), "{stderr}");
+    assert_eq!(git(&checkout, &["show", ":sandbox.yml"]), "staged edit");
+    assert_eq!(
+        git(&checkout, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "master"
+    );
+}
+
+/// `SB_SANDBOX_DIR` naming a directory inside another checkout (excluded
+/// there): refused before anything is written, `--discard-local` or not;
+/// the parent's branch, files, index and remote configuration as they
+/// were.
+#[test]
+fn a_sandbox_directory_inside_another_checkout_is_refused() {
+    if !root_gate::requested() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tools = Tools::new(dir.path());
+    let (root, parent, _) = saltbox(dir.path(), "nobody");
+    let nested = parent.join("nested");
+    std::fs::create_dir(&nested).expect("mkdir");
+    std::fs::write(parent.join(".git/info/exclude"), "nested/\n").expect("exclude");
+    std::fs::write(parent.join("sandbox.yml"), "edited\n").expect("edit");
+    let state = || {
+        (
+            git(&parent, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            git(&parent, &["status", "--porcelain"]),
+            std::fs::read(parent.join(".git/config")).expect("config"),
+            std::fs::read(parent.join(".git/index")).expect("index"),
+        )
+    };
+    let before = state();
+    for extra in [None, Some("--discard-local")] {
+        let run = tools
+            .sb()
+            .args(["branch-sandbox", "develop", "--color=never"])
+            .args(extra)
+            .env("SB_SALTBOX_DIR", &root)
+            .env("SB_SANDBOX_DIR", &nested)
+            .output()
+            .expect("run sb");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "Sandbox: {} isn't the top directory of a git checkout",
+                nested.display()
+            )),
+            "{stderr}"
+        );
+        assert_eq!(state(), before, "{stderr}");
+    }
+}
+
+/// An inherited `GIT_DIR` naming another repository (and its work tree
+/// and index variables): sb's git ignores them, so the switch changes
+/// the Sandbox checkout and leaves the other repository as it was.
+#[test]
+fn an_inherited_git_dir_is_not_followed() {
+    if !root_gate::requested() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tools = Tools::new(dir.path());
+    let (root, checkout, develop) = saltbox(dir.path(), "nobody");
+    let other = dir.path().join("work");
+    let state = || {
+        (
+            git(&other, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            git(&other, &["rev-parse", "HEAD"]),
+            std::fs::read(other.join(".git/config")).expect("config"),
+            std::fs::read(other.join(".git/index")).expect("index"),
+        )
+    };
+    let before = state();
+    let run = tools
+        .sb()
+        .args(["branch-sandbox", "develop", "--color=never"])
+        .env("SB_SALTBOX_DIR", &root)
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .env("GIT_INDEX_FILE", other.join(".git/index"))
+        .env("GIT_COMMON_DIR", other.join(".git"))
+        .output()
+        .expect("run sb");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), develop, "{stderr}");
+    assert_eq!(state(), before, "{stderr}");
+}

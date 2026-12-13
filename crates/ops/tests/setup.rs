@@ -773,3 +773,82 @@ async fn a_declined_checkout_isnt_noted_as_reset() {
         ["Saltbox: Left as is, keeping 1 untracked file (your answer)"]
     );
 }
+
+/// The refusal over a root whose `.git` has no commit yet.
+fn unborn_refusal(root: &Path) -> String {
+    format!(
+        "Saltbox: {root}/.git is a git repository with no commit yet, as a setup that stopped \
+         before its checkout leaves it; sb removes nothing: remove or move {root}/.git and run \
+         sb setup --force again",
+        root = root.display()
+    )
+}
+
+/// A forced setup over a directory that failed before its checkout (a
+/// branch the remote doesn't have) leaves `.git` with no commit: the
+/// retry is refused with what to do, nothing removed or changed; once
+/// `.git` is removed, the corrected retry makes the checkout.
+#[tokio::test]
+async fn a_retry_over_a_setup_that_stopped_before_checkout_is_refused() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new();
+    std::fs::create_dir_all(world.root()).expect("root");
+    std::fs::write(
+        world.root().join("accounts.yml"),
+        format!("user:\n  name: {USER}\n"),
+    )
+    .expect("accounts");
+    let (plan, _) = plan_for(world.root(), "missing", None, None).await;
+    let (ok, screen) = world.run(&plan.expect("plan"), supported).await;
+    assert!(!ok && world.root().join(".git").is_dir(), "{screen}");
+    let (retry, asked) = plan_for(world.root(), "master", Some(Answer::Reset), None).await;
+    assert_eq!(
+        format!("{:#}", retry.expect_err("refused")),
+        unborn_refusal(world.root())
+    );
+    assert!(asked.is_none(), "{asked:?}");
+    assert!(world.root().join(".git").is_dir());
+    assert_eq!(
+        git(world.root(), &["remote", "get-url", "origin"]),
+        world.remote.url
+    );
+    assert!(world.root().join("accounts.yml").exists());
+    std::fs::remove_dir_all(world.root().join(".git")).expect("remove .git");
+    let (retry, _) = plan_for(world.root(), "master", None, None).await;
+    let (ok, screen) = world.run(&retry.expect("plan"), supported).await;
+    assert!(ok, "{screen}");
+    assert_eq!(world.branch(), ("master".to_owned(), "master".to_owned()));
+}
+
+/// A user's own repository with no commit yet, another remote and files
+/// of its own: refused the same way, with `--discard-local` too, every
+/// file and its configuration as they were.
+#[tokio::test]
+async fn a_users_own_unborn_repository_is_refused_untouched() {
+    let world = World::new();
+    let root = world.root();
+    std::fs::create_dir_all(root).expect("root");
+    let _ = git(root, &["init", "--quiet", "-b", "main"]);
+    let _ = git(
+        root,
+        &["remote", "add", "origin", "file:///nonexistent/project.git"],
+    );
+    std::fs::write(root.join("notes.txt"), "mine\n").expect("file");
+    let _ = git(root, &["add", "notes.txt"]);
+    let config = std::fs::read(root.join(".git/config")).expect("config");
+    let (plan, asked) = plan_asking(root, "master", Some(Answer::Reset), true, &[]).await;
+    assert_eq!(
+        format!("{:#}", plan.expect_err("refused")),
+        unborn_refusal(root)
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(
+        std::fs::read(root.join(".git/config")).expect("config"),
+        config
+    );
+    assert_eq!(git(root, &["status", "--porcelain"]), "A  notes.txt");
+    assert_eq!(
+        std::fs::read_to_string(root.join("notes.txt")).expect("file"),
+        "mine\n"
+    );
+}
