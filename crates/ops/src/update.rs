@@ -29,7 +29,7 @@ pub use crate::branch::{BRANCH_FLAGS, BranchFlags};
 use crate::completions::{self, Refresh};
 use crate::discard::{self, Decision, DiscardFlag, Purpose};
 use crate::moved::{self, Left, Moved, TagDiff};
-use crate::{Checkout, Checkouts, configs};
+use crate::{Checkout, Checkouts, configs, hooks};
 
 /// The branch `update` resets to, unless the user keeps another (sb-go's
 /// `"master"`).
@@ -1163,6 +1163,9 @@ async fn checkouts_step(
                 .context("error getting saltbox user")?;
             let [saltbox, sandbox] =
                 git_phases(step, saltbox, sandbox, update, &user, cache).await?;
+            // After the git phases, so the run that pulls Saltbox's
+            // removal cleans too; under `--skip-git` as well (decision 53).
+            hooks::clean_under(step, update.checkouts.path(Checkout::Saltbox));
             // Decided before the runtime, so an entry a discard made stale
             // is gone even if the runtime fails.
             let dues = [

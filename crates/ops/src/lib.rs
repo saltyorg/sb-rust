@@ -24,6 +24,7 @@ pub mod completions;
 pub mod configs;
 pub mod discard;
 pub mod gha;
+mod hooks;
 pub mod locale;
 mod moved;
 pub mod prereq;

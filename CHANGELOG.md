@@ -141,6 +141,10 @@ you could trip over.
 
 ### Changed
 
+- **`sb update` and `sb setup --force` clean up the old Git hooks:** they
+  remove the links Saltbox's hooks script left in the Saltbox
+  checkout's `.git/hooks` and put back a hook of yours it had moved to
+  `<name>.local`, one line for each change. sb-go left them.
 - **For release-candidate testers: `sb docker ps --json` and `sb fact
   list --json` changed shape.** Both printed a bare JSON array up to
   1.0.0-rc.3; they now print an object: `{"schema":1,"containers":[…],
@@ -310,9 +314,7 @@ you could trip over.
 ### Removed
 
 - **`sb setup` and `sb gha` don't run Saltbox's Git hooks script**
-  (`bin/git/init-hooks`), which Saltbox drops. Links an earlier run left
-  in `.git/hooks` point at a missing file once it's gone, and Git skips
-  them.
+  (`bin/git/init-hooks`), which Saltbox drops.
 - **`sb docker logs`.** `sb logs` shows Saltbox's services and Docker
   containers in one picker; `sb docker logs` is an error that names it.
 - **`sb announcements`' `-b`, `-a` and `-r`.**

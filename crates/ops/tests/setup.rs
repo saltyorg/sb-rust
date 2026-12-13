@@ -754,6 +754,41 @@ async fn local_changes_over_a_checkout_are_asked_about() {
     assert_eq!(world.branch(), ("master".to_owned(), "master".to_owned()));
 }
 
+/// Over an existing checkout, setup removes the links sb-go's run of
+/// Saltbox's `bin/git/init-hooks` left (invented, to the root's
+/// `bin/git/hooks-wrapper`) after its git step, each a notice under
+/// "Preparing Saltbox repository" (ops decision 53); a link elsewhere
+/// stays; the next run says nothing.
+#[tokio::test]
+async fn setup_over_a_checkout_removes_the_old_hook_links() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new();
+    world.checkout("master");
+    let root = world.root();
+    let hooks = root.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).expect("hooks");
+    std::os::unix::fs::symlink(root.join("bin/git/hooks-wrapper"), hooks.join("pre-push"))
+        .expect("link");
+    std::os::unix::fs::symlink("invented-hook", hooks.join("post-merge")).expect("link");
+    let (plan, _) = plan_asking(root, "master", None, true, &[]).await;
+    let plan = plan.expect("plan");
+    let (ok, screen) = world.run(&plan, supported).await;
+    assert!(ok, "{screen}");
+    in_order(
+        &screen,
+        &[
+            "Preparing Saltbox repository",
+            "› Saltbox: Removed old Git hook link .git/hooks/pre-push",
+            "saltbox.fact is ready",
+        ],
+    );
+    assert!(std::fs::symlink_metadata(hooks.join("pre-push")).is_err());
+    assert!(std::fs::symlink_metadata(hooks.join("post-merge")).is_ok());
+    let (ok, screen) = world.run(&plan, supported).await;
+    assert!(ok, "{screen}");
+    assert!(!screen.contains("Git hook"), "{screen}");
+}
+
 /// Declined after the branch question's reset, the checkout stays on its
 /// branch: only the answer is noted, not the reset it didn't get.
 #[tokio::test]

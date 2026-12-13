@@ -24,7 +24,7 @@ use crate::completions::{self, Refresh};
 use crate::discard::{self, DiscardFlag, Purpose};
 use crate::locale::Locale;
 use crate::prereq::Dirs;
-use crate::{branch, configs, locale, prereq};
+use crate::{branch, configs, hooks, locale, prereq};
 
 /// Saltbox's repository (sb-go's `layout.SaltboxRepoURL`).
 pub const SALTBOX_URL: &str = "https://github.com/saltyorg/saltbox.git";
@@ -363,7 +363,9 @@ async fn checks(step: &mut Step, setup: &Setup<'_>) -> anyhow::Result<()> {
 
 /// The checkout as `plan` found it (sb-go's `SaltboxRepo`): cloned at the
 /// branch, made a checkout of it, or fetched and reset to it, owned by
-/// root as sb-go's; then saltbox.fact and the default configs.
+/// root as sb-go's, and an existing checkout, reset or not, rid of the
+/// old hooks script's links (decision 53); then saltbox.fact and the
+/// default configs.
 async fn saltbox_repo(step: &mut Step, setup: &Setup<'_>, plan: &Plan) -> anyhow::Result<()> {
     match plan.found {
         Found::Nothing => {
@@ -384,11 +386,13 @@ async fn saltbox_repo(step: &mut Step, setup: &Setup<'_>, plan: &Plan) -> anyhow
         Found::Checkout if plan.reset => {
             let repo = Repo::open(crate::Checkout::Saltbox.name(), setup.root)?;
             branch::update(step, &repo, &plan.branch, "root").await?;
+            hooks::clean_under(step, setup.root);
         }
         // Its local changes question declined (decision 42): left as it
         // is, the rest of the phase runs.
         Found::Checkout => {
             tracing::info!(repo = "Saltbox", reason = "declined", "git skipped");
+            hooks::clean_under(step, setup.root);
         }
     }
     let fact = Labels::new("Checking saltbox.fact", "saltbox.fact is ready")

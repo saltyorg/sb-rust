@@ -207,6 +207,9 @@ named as in sb-go (`<name>`, success `<name> completed`):
    - then `install_fact(Update)` (python-env);
    - then `copy_default_configs` (below). Saltbox's
      `bin/git/init-hooks` isn't run (decision 53).
+   *Amended 2026-12-13 (decision 53):* over a checkout, after its git
+   step (reset, or left as it is when its local changes question was
+   declined), the old hooks' cleanup (below), before `install_fact`.
 5. **Installing Python runtime:** the Saltbox user from accounts.yml
    (`get Saltbox user: <cause>` on failure; on a fresh host this is the
    default just copied), then `reconcile_venv` with that user.
@@ -283,6 +286,43 @@ not in config.
 sb-go's `InitializeGitHooks` (saltbox/setup.go:314-341), shared by setup
 and gha, has no counterpart: neither runs `bin/git/init-hooks`
 (decision 53).
+
+**The old hooks' cleanup** (*added 2026-12-13, decision 53*), `update`'s
+and `setup`'s, on the Saltbox checkout only (never Sandbox's): sb-go's
+run of Saltbox's `bin/git/init-hooks` linked each of its 16 hook names
+in `<root>/.git/hooks` to `<root>/bin/git/hooks-wrapper` (the root as
+`git rev-parse --show-toplevel` printed it), after moving a regular
+file already there to `<name>.local`.
+- **On directory handles,** as the sources.list.d cleanup works: root
+  runs it in a checkout the Saltbox user owns. `.git`, then `hooks`, is
+  opened with `O_DIRECTORY | O_NOFOLLOW`; either missing, or `.git` a
+  file (a linked worktree's), is nothing to clean; either a symlink is
+  one warning (`Saltbox: Couldn't clean up .git/hooks: a symlink, left
+  alone`, or `.git`), and nothing behind it is touched. Every step
+  below works through the hooks handle (`statat` with
+  `AT_SYMLINK_NOFOLLOW`, `readlinkat`, `unlinkat`, `linkat`), never by
+  path.
+- Each entry of `<root>/.git/hooks` that is a symlink whose target is
+  exactly `<root>/bin/git/hooks-wrapper`, the root as configured or
+  canonicalised, is removed, in name order: `Saltbox: Removed old Git
+  hook link .git/hooks/<name>` (info). Other links, other targets and
+  regular files are never touched.
+- Only when a link was removed, each of the script's names whose
+  `<name>.local` is a regular file is moved back: linked to `<name>`,
+  which never replaces an entry there, then unlinked (`Saltbox:
+  Restored .git/hooks/<name> from <name>.local`, info); `<name>`
+  present, both stay (`Saltbox: Kept .git/hooks/<name>.local:
+  .git/hooks/<name> exists`, warning). `linkat`, not a rename with
+  `RENAME_NOREPLACE`, as config's default copy decides (ZFS before 2.2
+  lacks the flag).
+- A removal, move or read that fails is a warning (`Saltbox: Couldn't
+  clean up <path>: <cause>`); the command goes on.
+- Each line is a notice of the step it runs under, so also a run-log
+  line. Nothing to clean (no link of the script's, no `.git/hooks`):
+  no line, so a second run is silent.
+
+`gha` doesn't run it: its CI checkout is fresh, so the script never ran
+there.
 
 ### `sb gha` (hidden)
 
@@ -808,6 +848,11 @@ migrations question) and below for the migrations' playbooks.
      `reconcile_runtime`: deadsnakes, venv, fact), its steps under this
      one; and the old cache entries read before step 9a writes over
      them.
+   - *Added 2026-12-13 (decision 53):* between the git phases and the
+     runtime, the old hooks' cleanup of Saltbox's checkout (`sb setup`,
+     above), its lines notices under this step; under `--skip-git` too,
+     so the run that pulls Saltbox's removal of its hooks cleans as
+     well.
 8. **"Securing Saltbox configuration permissions"** / "Saltbox
    configuration permissions secured": `secure_existing_configs`
    (`sb setup`, above), now after both checkouts.
@@ -1704,6 +1749,9 @@ decision 51):
 Git hooks (the maintainer, 2026-12-12; decision 53):
 82. `setup` and `gha` don't run Saltbox's `bin/git/init-hooks`; sb-go
     runs it after the default configs (setup) or the ownership (gha).
+    *Amended 2026-12-13:* `update` and `setup` remove the links it left
+    in the Saltbox checkout and put back the hooks it moved to
+    `<name>.local` (decision 53); sb-go has no such step.
 
 ## Scope
 
@@ -1711,7 +1759,7 @@ Git hooks (the maintainer, 2026-12-12; decision 53):
 - `setup`, `gha`, `restore`, `bench`, `update`, `branch`,
   `branch-sandbox` and `announcements` as above;
 - the shared pieces: `prerequisites`, `locale`, `copy_default_configs`,
-  `secure_existing_configs`;
+  `secure_existing_configs`, the old hooks' cleanup;
 - the install script in this repository (below) and its tests.
 
 **Update and branches** are in this spec: "`update`, `branch`,
@@ -1821,6 +1869,7 @@ crates/ops/                 sb-ops
   src/prereq.rs             prerequisites (apt sequence)
   src/locale.rs             locale-gen, update-locale, dpkg-reconfigure
   src/configs.rs            copy_default_configs, secure_existing_configs
+  src/hooks.rs              the old hooks' cleanup
   src/update.rs             update: the up-front flag check and its steps
   src/branch.rs             branch, branch-sandbox
   src/announcements.rs      load, diff, gate, sort, the migration list (pure
@@ -2199,6 +2248,11 @@ the real services.
    listed again once; a failed listing then leaves no valid entry; a
    discard with a pull that moves HEAD compares no old tags; a clean
    unmoved checkout isn't listed.
+26. *(Added 2026-12-13.)* The old hooks' cleanup removes only the
+   script's links, restores a moved hook, keeps one whose name is taken
+   with a warning, leaves a symlinked `.git` or `.git/hooks` alone with
+   a warning, says nothing when there is nothing to clean or on a
+   second run, and never touches Sandbox's checkout.
 
 Announcement conditions (the maintainer, 2026-12-08; decision 52):
 78. Entries are gated by `conditions` (the announcement-conditions spec);
@@ -2696,6 +2750,14 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     hooks in the same release window. Links an earlier run left point
     at a missing file once Saltbox's `bin/git` is gone, and Git skips a
     hook it can't run. Difference 82.
+    *Amended 2026-12-13 (the maintainer):* the links are no longer left:
+    `update` and `setup` (over a checkout) remove each `.git/hooks`
+    link whose target is exactly `<root>/bin/git/hooks-wrapper`, rename
+    `<name>.local` back to `<name>` when `<name>` is gone and the
+    `.local` is a regular file, and leave both with a warning when
+    `<name>` exists ("The old hooks' cleanup", `sb setup`). A dangling
+    link is harmless to Git, but it and a hook stranded as `.local`
+    were left for each operator to find.
 
 ## Known limits
 

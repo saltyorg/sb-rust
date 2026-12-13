@@ -2209,6 +2209,87 @@ async fn a_failure_after_saltboxs_pull_points_to_its_announcements() {
     );
 }
 
+/// The links sb-go's run of Saltbox's `bin/git/init-hooks` left in
+/// `checkout`'s `.git/hooks`, each to `target`'s `bin/git/hooks-wrapper`
+/// (invented: nothing there runs).
+fn old_hook_links(checkout: &Path, target: &Path, names: &[&str]) {
+    let hooks = checkout.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).expect("hooks");
+    for name in names {
+        std::os::unix::fs::symlink(target.join("bin/git/hooks-wrapper"), hooks.join(name))
+            .expect("link");
+    }
+}
+
+/// Whether `checkout`'s `.git/hooks` has an entry `name` (a dangling link
+/// included).
+fn has_hook(checkout: &Path, name: &str) -> bool {
+    std::fs::symlink_metadata(checkout.join(".git/hooks").join(name)).is_ok()
+}
+
+/// update removes the old hooks script's links from the Saltbox checkout
+/// after the git phases and puts a moved hook back, each change a notice
+/// under the checkouts' step (ops decision 53); Sandbox's checkout is
+/// never touched, even a link to Saltbox's wrapper; the next run has
+/// nothing to clean and says nothing; under `--skip-git` it cleans too.
+#[tokio::test]
+async fn update_removes_the_old_hook_links_from_saltboxs_checkout() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let (saltbox, sandbox) = (world.saltbox(), world.sandbox());
+    old_hook_links(&saltbox, &saltbox, &["post-merge", "pre-commit"]);
+    std::fs::write(saltbox.join(".git/hooks/pre-commit.local"), "#!/bin/sh\n").expect("moved");
+    old_hook_links(&sandbox, &sandbox, &["post-merge"]);
+    old_hook_links(&sandbox, &saltbox, &["pre-commit"]);
+    let ran = world
+        .run(&args(&PIPED), Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    in_order(
+        &ran.screen,
+        &[
+            "Saltbox and Sandbox updated",
+            "› Saltbox: Removed old Git hook link .git/hooks/post-merge",
+            "› Saltbox: Removed old Git hook link .git/hooks/pre-commit",
+            "› Saltbox: Restored .git/hooks/pre-commit from pre-commit.local",
+            "Saltbox configuration permissions secured",
+        ],
+    );
+    assert!(!has_hook(&saltbox, "post-merge"));
+    assert!(!has_hook(&saltbox, "pre-commit.local"));
+    assert!(
+        std::fs::symlink_metadata(saltbox.join(".git/hooks/pre-commit"))
+            .expect("restored")
+            .is_file()
+    );
+    assert!(has_hook(&sandbox, "post-merge") && has_hook(&sandbox, "pre-commit"));
+
+    let ran = world
+        .run(&args(&PIPED), Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert!(!ran.screen.contains("Git hook"), "{}", ran.screen);
+
+    old_hook_links(&saltbox, &saltbox, &["pre-push"]);
+    let ran = world
+        .run(
+            &args(&["--skip-git", "--skip-self-update"]),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert!(
+        ran.screen
+            .contains("› Saltbox: Removed old Git hook link .git/hooks/pre-push"),
+        "{}",
+        ran.screen
+    );
+    assert!(!has_hook(&saltbox, "pre-push"));
+}
+
 /// A path in a checkout and a file's bytes (none for a directory).
 type Entry = (PathBuf, Option<Vec<u8>>);
 

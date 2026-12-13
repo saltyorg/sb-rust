@@ -76,9 +76,11 @@ completion files call a command sb doesn't have.
   or an update that runs migrations.
   An apt source that fails no longer fails `sb update`.
 - **`sb setup` and `sb gha` don't run Saltbox's `bin/git/init-hooks`,**
-  which Saltbox drops. If you rely on a hook of your own in the
-  Saltbox checkout, the script kept it as `.git/hooks/<name>.local`:
-  move it back to `.git/hooks/<name>`.
+  which Saltbox drops. `sb update` and `sb setup --force` remove the
+  links it made in the Saltbox checkout's `.git/hooks` and move a hook
+  of your own it kept as `.git/hooks/<name>.local` back to `<name>`. If
+  a `<name>` of yours is already there again, both stay, and a warning
+  names them: keep the one you want.
 
 ### Stricter checks
 
