@@ -11,7 +11,8 @@
 #     with wget (without): the latest release found through the svm proxy
 #     or GitHub, downloaded from GitHub's releases path, verified and
 #     installed root:root 0755, and the lines piped after the script
-#     still run (nothing read stdin);
+#     still run (nothing read stdin); skipped with SBI_RELEASED=no, before
+#     a first stable release, and every result line then says so;
 #   - on a release setup supports, a fresh install of the sb under test,
 #     piped into bash as documented with `-b master` and no terminal (so
 #     sb's own output is plain): the script as it is, but for one line
@@ -24,9 +25,13 @@
 #     and the `&& ...` after it not run;
 #   - on 22.04, the documented fresh form refused (setup's list).
 #
-#   SBI_SB=sb [SBI_PREFIX=name] [SBI_DOCKER_OPTS=options] \
+#   SBI_SB=sb [SBI_RELEASED=yes|no] [SBI_PREFIX=name] [SBI_DOCKER_OPTS=options] \
 #     install/tests/containers.sh [RELEASE]...
 #
+# SBI_RELEASED (yes by default) says whether saltyorg/sb-rust has a
+# stable release for the live --repair cases to fetch; release.yml asks
+# GitHub (scripts/release.sh released). Only those cases need one: with
+# `no` the rest runs as with `yes`.
 # Default releases: 22.04 24.04 26.04. SBI_SB is an sb built without the
 # `testing` feature and with SB_VERSION, SB_GIT_COMMIT and SB_CHANNEL=release
 # set (the script checks `sb version` against the tag and the channel), on a glibc no newer than 24.04's
@@ -48,6 +53,8 @@
 set -euo pipefail
 [ -x "${SBI_SB:-}" ] || { echo "containers.sh: SBI_SB must name an executable" >&2; exit 2; }
 sb=$(realpath "$SBI_SB")
+has_release=${SBI_RELEASED:-yes}
+[[ $has_release == yes || $has_release == no ]] || { echo "containers.sh: SBI_RELEASED must be yes or no, not $has_release" >&2; exit 2; }
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$here/../.."
 prefix=${SBI_PREFIX:-sbinstall}
@@ -72,12 +79,13 @@ not_removable() { # dir
 }
 
 # Runs inside the container, as root, from /sbtest/out/inner.sh with no
-# stdin: $1 the release. The script is /sbtest/install/install.sh, the sb
+# stdin: $1 the release, $2 SBI_RELEASED. The script is /sbtest/install/install.sh, the sb
 # under test /sbtest/sb. Its last line is `RESULT: <release> ...: passed`.
 inner() {
   cat <<'EOS'
 set -euo pipefail
 rel=$1
+has_release=$2
 export DEBIAN_FRONTEND=noninteractive
 logs=/sbtest/out
 script=/sbtest/install/install.sh
@@ -103,22 +111,29 @@ grep -q "must be run as root" "$logs/not-root.log" || fail "as nobody: $(cat "$l
 pass "refused as a user other than root"
 
 # --repair piped into bash, with each download tool, the lines after the
-# script still run: the real latest release, from GitHub.
-for tool in curl wget; do
-  verbose=()
-  [ "$tool" = wget ] || verbose=(-v)
-  rm -f /usr/local/bin/sb
-  status=0
-  { cat "$script"; echo 'echo "TRAILER RAN"'; } \
-    | bash -s -- --repair --force-$tool "${verbose[@]}" >"$logs/repair-$tool.log" 2>&1 || status=$?
-  [ "$status" = 0 ] || { tail -n 30 "$logs/repair-$tool.log" >&2; fail "repair with $tool exited $status"; }
-  grep -q '^TRAILER RAN$' "$logs/repair-$tool.log" || fail "repair with $tool: the piped lines after the script didn't run"
-  [ "$(stat -c '%U:%G %a' /usr/local/bin/sb)" = "root:root 755" ] || fail "repair with $tool: $(stat -c '%U:%G %a' /usr/local/bin/sb)"
-  /usr/local/bin/sb version </dev/null | grep -q '^Saltbox CLI version: ' || fail "repair with $tool: sb version"
-  ! ls /usr/local/bin/sb.install.* >/dev/null 2>&1 || fail "repair with $tool left a staged file"
-done
-released=$(/usr/local/bin/sb version </dev/null)
-pass "--repair piped, with curl and wget ($released)"
+# script still run: the real latest release, from GitHub. Before a first
+# stable release there is none to fetch: skipped, and every line below
+# that names the release says so.
+if [ "$has_release" = no ]; then
+  released="no stable release: live --repair skipped"
+  echo "SKIP: --repair piped, with curl and wget ($released)"
+else
+  for tool in curl wget; do
+    verbose=()
+    [ "$tool" = wget ] || verbose=(-v)
+    rm -f /usr/local/bin/sb
+    status=0
+    { cat "$script"; echo 'echo "TRAILER RAN"'; } \
+      | bash -s -- --repair --force-$tool "${verbose[@]}" >"$logs/repair-$tool.log" 2>&1 || status=$?
+    [ "$status" = 0 ] || { tail -n 30 "$logs/repair-$tool.log" >&2; fail "repair with $tool exited $status"; }
+    grep -q '^TRAILER RAN$' "$logs/repair-$tool.log" || fail "repair with $tool: the piped lines after the script didn't run"
+    [ "$(stat -c '%U:%G %a' /usr/local/bin/sb)" = "root:root 755" ] || fail "repair with $tool: $(stat -c '%U:%G %a' /usr/local/bin/sb)"
+    /usr/local/bin/sb version </dev/null | grep -q '^Saltbox CLI version: ' || fail "repair with $tool: sb version"
+    ! ls /usr/local/bin/sb.install.* >/dev/null 2>&1 || fail "repair with $tool left a staged file"
+  done
+  released=$(/usr/local/bin/sb version </dev/null)
+  pass "--repair piped, with curl and wget ($released)"
+fi
 
 case "$rel" in
   24.04 | 26.04) ;;
@@ -197,7 +212,7 @@ for rel in "${releases[@]}"; do
     "ubuntu:$rel" sleep 3h)
   status=0
   # An hour at most: a hung download ends the run, not only the 3 h sleep.
-  timeout 3600 docker exec "$container" bash /sbtest/out/inner.sh "$rel" </dev/null 2>&1 \
+  timeout 3600 docker exec "$container" bash /sbtest/out/inner.sh "$rel" "$has_release" </dev/null 2>&1 \
     | tee "$out/$rel/summary.log" || status=$?
   # Whatever the run's result: the container's root wrote the logs.
   docker exec "$container" chown -R "$owner" /sbtest/out || status=1
@@ -209,4 +224,8 @@ for rel in "${releases[@]}"; do
   grep -q "^RESULT: $rel .*: passed;" "$out/$rel/summary.log" \
     || { echo "containers.sh: $rel ended without its result line; logs in $out/$rel" >&2; exit 1; }
 done
-echo "containers.sh: every release passed"
+if [[ $has_release == no ]]; then
+  echo "containers.sh: every release passed (live --repair skipped: no stable release)"
+else
+  echo "containers.sh: every release passed"
+fi

@@ -317,7 +317,14 @@ The maintainer's decisions of 2026-11-18.
     - runs `check.sh full` on 26.04, whose runner image has the Docker
       29 the Tools table asks for, and the by-hand container suites
       (completion shells, the install-script containers, the journal
-      matrix);
+      matrix). The install-script containers' live `--repair` cases
+      fetch the latest stable release, so they wait for one: GitHub's
+      answer for it decides (`scripts/release.sh released`: 200 runs
+      them; 404 skips them, with a notice and a line in the run's
+      summary, and the result lines say so; any other answer fails the
+      job). Their other cases (policy.sh, the refusal as a user other
+      than root, the fresh install of the candidate build) always run
+      (the maintainer, 2026-12-13);
     - runs `check.sh task` on the arm runners;
     - builds each asset with cross's production profile, setting
       `SB_VERSION` (the tag), `SB_GIT_COMMIT` and `SB_CHANNEL` per asset

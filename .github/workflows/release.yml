@@ -213,8 +213,9 @@ jobs:
         run: sudo --preserve-env=PATH,HOME,CARGO_HOME,RUSTUP_HOME,SB_TEST_ROOT env "PATH=$PATH" scripts/check.sh task
 
   # The suites CONSTRAINTS.md and the specs run by hand at each checkpoint:
-  # the completion shells, the journal matrix and, once a stable release
-  # exists for its live --repair cases, the install-script containers.
+  # the completion shells, the journal matrix and the install-script
+  # containers, whose live --repair cases wait for a stable release to
+  # fetch (skipped, and the skip labelled, until one exists).
   #
   # The suites run sb as it ships (ADR-020): the production build through
   # cross, in the oldest release's image (Cross.toml), as the build job and
@@ -263,19 +264,24 @@ jobs:
             SBJ_BIN=$bin crates/journal/tests/stress.sh "$release"
           done
       # The token only for the probe, not for the build or the suite.
+      # `yes` or `no` (GitHub's 200 or 404); any other answer fails the
+      # job, so a failed lookup never passes for "not released".
       - name: A stable release exists
         id: released
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh api "repos/${GITHUB_REPOSITORY}/releases/latest" >/dev/null 2>&1; then
-            echo "exists=true" >>"$GITHUB_OUTPUT"
-          else
-            echo "no stable release yet: the --repair cases have nothing to fetch"
-            echo "exists=false" >>"$GITHUB_OUTPUT"
+          released=$(scripts/release.sh released "$GITHUB_REPOSITORY")
+          echo "released=$released" >>"$GITHUB_OUTPUT"
+          if [[ $released == no ]]; then
+            echo "::notice title=No stable release yet::The install-script containers skip their live --repair cases; every other case runs."
+            echo "No stable release yet: the install-script containers skip their live \`--repair\` cases; every other case runs." >>"$GITHUB_STEP_SUMMARY"
           fi
+      # Always: policy.sh, the refusal as a user other than root and the
+      # fresh install of this build need no published release.
       - name: Install-script containers
-        if: steps.released.outputs.exists == 'true'
+        env:
+          SBI_RELEASED: ${{ steps.released.outputs.released }}
         run: SBI_SB=$SB_SHIPPED install/tests/containers.sh
 
   build:

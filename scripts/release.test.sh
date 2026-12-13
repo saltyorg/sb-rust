@@ -4,7 +4,9 @@
 # commit doesn't contain and tags that aren't releases left out), the
 # notes' exact text, the Discord payload (built by jq, so a subject's
 # quotes and backslashes survive; the notes cut at 1800 characters; each
-# channel's assets). check.sh runs it in its release scripts' step.
+# channel's assets), and the stable-release probe's three outcomes (a
+# stand-in curl, no network). check.sh runs it in its release scripts'
+# step.
 #
 #   scripts/release.test.sh
 #
@@ -14,7 +16,12 @@ shopt -s inherit_errexit
 
 script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/release.sh"
 fixture=$(mktemp -d)
-cleanup() { rm -rf "$fixture"; }
+responder=""
+# shellcheck disable=SC2317 # called by the EXIT trap
+cleanup() {
+  [[ -z $responder ]] || kill "$responder" 2>/dev/null || true
+  rm -rf "$fixture"
+}
 trap cleanup EXIT
 
 fail() {
@@ -255,4 +262,101 @@ refused discord 1.0.1 "$repo" "$fixture/stable.md" "2026-11-20 12:00"
 refused discord 1.0.1 "$repo" "$fixture/missing.md" "$time"
 refused discord 1.0.1 "$repo" "$fixture/stable.md"
 
-echo "PASS: release notes (6 tags, 10 refusals, a failed tag listing, a first release over the 100-commit cap and one at it) and the Discord payload (2 channels, the 1800-character cut)"
+# Whether a stable release exists, which decides the install-script
+# containers' live --repair cases: GitHub's 200 is yes, its 404 no, and
+# any other answer (a 502, a rate limit's 403) or none (curl failing)
+# fails, so a failed lookup never passes as "not released". A stand-in
+# curl first on PATH records its arguments and stdin, answers the
+# case's status code and exits with the case's status.
+mkdir "$fixture/curl"
+cat >"$fixture/curl/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >'$fixture/curl/argv'
+cat >'$fixture/curl/stdin'
+printf %s "\$STUB_CODE"
+exit "\$STUB_STATUS"
+EOF
+chmod +x "$fixture/curl/curl"
+# probe CODE STATUS [TOKEN]: release.sh released's stdout, then its status.
+probe() {
+  local out status=0
+  out=$(PATH="$fixture/curl:$PATH" STUB_CODE=$1 STUB_STATUS=$2 GH_TOKEN=${3:-} \
+    "$script" released "$repo" 2>"$fixture/curl/stderr") || status=$?
+  echo "$out $status"
+}
+[[ $(probe 200 0 a-token) == "yes 0" ]] || fail "released, 200: $(probe 200 0 a-token)"
+grep -Fxq "https://api.github.com/repos/$repo/releases/latest" "$fixture/curl/argv" ||
+  fail "released asked another URL: $(cat "$fixture/curl/argv")"
+# The token reaches curl on stdin, never in its arguments.
+grep -Fxq "Authorization: Bearer a-token" "$fixture/curl/stdin" || fail "released: no token header on stdin"
+! grep -Fq a-token "$fixture/curl/argv" || fail "released: the token is in curl's arguments"
+[[ $(probe 404 0 a-token) == "no 0" ]] || fail "released, 404: $(probe 404 0 a-token)"
+# Without a token (the CI rehearsal's), the request is anonymous.
+[[ $(probe 404 0) == "no 0" ]] || fail "released, 404 without a token: $(probe 404 0)"
+[[ ! -s $fixture/curl/stdin ]] || fail "released sent a token it doesn't have: $(cat "$fixture/curl/stdin")"
+for answer in "502 0" "403 0" "500 0" "000 7" "200 28"; do
+  read -r code curl_status <<<"$answer"
+  got=$(probe "$code" "$curl_status" a-token)
+  [[ $got == " 1" ]] || fail "released, $answer: '$got'"
+  grep -q '^release: ' "$fixture/curl/stderr" || fail "released, $answer: no message: $(cat "$fixture/curl/stderr")"
+done
+refused released "not a repo"
+refused released
+
+# The real curl, retrying: a responder on the sandbox's loopback answers
+# 503 twice, then 404. Three requests, each with the token, then `no`.
+# A stand-in curl first on PATH points GitHub's URL at the responder and
+# runs the real curl with release.sh's own options.
+cat >"$fixture/responder.py" <<'EOF'
+import http.server
+import os
+import sys
+
+port_file, hits_file, *codes = sys.argv[1:]
+
+
+class Responder(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        code = int(codes.pop(0) if len(codes) > 1 else codes[0])
+        body = b'{"message": "an invented answer"}'
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        with open(hits_file, "a", encoding="utf-8") as hits:
+            hits.write(f"{code} {self.headers.get('Authorization')}\n")
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Responder)
+with open(port_file + ".tmp", "w", encoding="utf-8") as port:
+    port.write(str(server.server_address[1]))
+os.rename(port_file + ".tmp", port_file)
+server.serve_forever()
+EOF
+python3 -I "$fixture/responder.py" "$fixture/port" "$fixture/hits" 503 503 404 &
+responder=$!
+for _ in $(seq 100); do [[ -s $fixture/port ]] && break; sleep 0.1; done
+[[ -s $fixture/port ]] || fail "the local responder didn't start"
+mkdir "$fixture/local-curl"
+cat >"$fixture/local-curl/curl" <<EOF
+#!/usr/bin/env bash
+args=()
+for arg in "\$@"; do args+=("\${arg/https:\/\/api.github.com/http://127.0.0.1:$(cat "$fixture/port")}"); done
+exec $(command -v curl) "\${args[@]}"
+EOF
+chmod +x "$fixture/local-curl/curl"
+status=0
+got=$(PATH="$fixture/local-curl:$PATH" GH_TOKEN=a-token "$script" released "$repo" 2>"$fixture/local-curl/stderr") ||
+  status=$?
+kill "$responder"
+wait "$responder" 2>/dev/null || true
+responder=""
+[[ $got == no && $status == 0 ]] ||
+  fail "released over retries: '$got', status $status: $(cat "$fixture/local-curl/stderr")"
+[[ $(cat "$fixture/hits") == $'503 Bearer a-token\n503 Bearer a-token\n404 Bearer a-token' ]] ||
+  fail "released over retries asked: $(cat "$fixture/hits")"
+
+echo "PASS: release notes (6 tags, 10 refusals, a failed tag listing, a first release over the 100-commit cap and one at it), the Discord payload (2 channels, the 1800-character cut) and the stable-release probe (200, 404, 5 failures, retries through the real curl)"

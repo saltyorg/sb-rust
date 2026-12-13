@@ -20,12 +20,13 @@
 # mount the job makes names the same files in the daemon; the runner gets
 # the sidecar's docker CLI and plugins, and DOCKER_HOST naming it. The
 # push is a tag push (--tag, 1.0.0-rc.1 by default): `github.ref_name` is
-# the tag, as SB_VERSION is built from it. What it can't reproduce, on top
-# of the list below: the GitHub token, so the job's "A stable release
-# exists" probe finds none and the install-script containers are skipped,
-# as before a first stable release (install/tests/containers.sh runs by
-# hand); a runner's own daemon (the sidecar's storage and network are its
-# own, its images pulled cold each run).
+# the tag, as SB_VERSION is built from it. The job's "A stable release
+# exists" probe asks GitHub without a token (scripts/release.sh released),
+# so the install-script containers run as on the tag, their live --repair
+# cases only once saltyorg/sb-rust has a stable release. What it can't
+# reproduce, on top of the list below: a runner's own daemon (the
+# sidecar's storage and network are its own, its images pulled cold each
+# run).
 #
 # RUNNER: a runner label of the job's matrix (ubuntu-24.04, ...); by
 # default its amd64 runners, which check.sh full runs too. arm64 is an

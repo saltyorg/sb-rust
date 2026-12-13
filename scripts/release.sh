@@ -10,6 +10,9 @@
 #       current directory, which must have TAG and the earlier tags.
 #   scripts/release.sh discord TAG REPOSITORY NOTES_FILE TIMESTAMP
 #       The Discord webhook's JSON payload, on stdout.
+#   scripts/release.sh released REPOSITORY
+#       `yes` when REPOSITORY has a stable release, `no` when GitHub says
+#       it has none; anything else fails. GH_TOKEN, if set, authenticates.
 #
 # TAG is a release tag (`1.0.0`, `1.0.0-rc.1`), REPOSITORY `owner/name`
 # (GITHUB_REPOSITORY), TIMESTAMP UTC (`2026-11-20T12:00:00.000Z`).
@@ -40,7 +43,7 @@ die() {
 }
 
 usage() {
-  die "usage: release.sh notes TAG REPOSITORY | discord TAG REPOSITORY NOTES_FILE TIMESTAMP"
+  die "usage: release.sh notes TAG REPOSITORY | discord TAG REPOSITORY NOTES_FILE TIMESTAMP | released REPOSITORY"
 }
 
 check_args() {
@@ -155,11 +158,48 @@ discord() {
       }'
 }
 
+# released REPOSITORY: whether REPOSITORY has a latest (stable) release,
+# which decides the install-script containers' live --repair cases
+# (release spec, CI). GitHub answers 200 with it and 404 without one
+# (https://docs.github.com/en/rest/releases/releases#get-the-latest-release);
+# any other answer, after curl's retries of a transient one (408, 429,
+# 5xx: https://curl.se/docs/manpage.html#--retry), or none fails, so a
+# failed lookup never reads as "not released". The body goes to a
+# temporary file, not /dev/null: curl truncates its output file before a
+# retry, which /dev/null refuses (curl exits 23 after one request,
+# 7.81.0 and 8.5.0). curl, not gh: gh has no
+# anonymous mode, and the CI rehearsal has no token. The token goes in
+# as a header read from stdin (https://curl.se/docs/manpage.html#-H), so
+# it never shows in the process list.
+released() {
+  (($# == 1)) || usage
+  local repo=$1 code
+  [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "not owner/name: $repo"
+  local url="https://api.github.com/repos/$repo/releases/latest"
+  released_body=$(mktemp) || die "cannot make a temporary file"
+  trap 'rm -f -- "$released_body"' EXIT
+  local -a curl=(curl --silent --show-error --output "$released_body" --write-out '%{http_code}'
+    --retry 3 --connect-timeout 10 --max-time 60
+    --header "Accept: application/vnd.github+json" --header "X-GitHub-Api-Version: 2022-11-28")
+  if [[ -n ${GH_TOKEN:-} ]]; then
+    code=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" | "${curl[@]}" --header @- "$url") ||
+      die "cannot ask GitHub whether $repo has a stable release"
+  else
+    code=$("${curl[@]}" "$url" </dev/null) || die "cannot ask GitHub whether $repo has a stable release"
+  fi
+  case $code in
+  200) echo yes ;;
+  404) echo no ;;
+  *) die "GitHub answered HTTP $code when asked whether $repo has a stable release" ;;
+  esac
+}
+
 (($# >= 1)) || usage
 command=$1
 shift
 case $command in
 notes) notes "$@" ;;
 discord) discord "$@" ;;
+released) released "$@" ;;
 *) usage ;;
 esac
