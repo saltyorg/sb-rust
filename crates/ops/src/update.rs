@@ -234,7 +234,9 @@ struct Opened {
 /// 8. the tree printed, then what moved, on `lines` (ops spec, "What
 ///    moved, and the closing hint"): each checkout whose pull finished,
 ///    and the closing hint when the run ended well; after a failure from
-///    step 5 on too, without the hint (decision 38).
+///    step 5 on too, without the hint (decision 38), and, when it came
+///    before the announcements were compared, the command that shows a
+///    moved checkout's changed announcements ([`uncompared`]).
 ///
 /// # Errors
 ///
@@ -446,22 +448,25 @@ async fn checkouts_onward(
     pulled: &mut Vec<Moved>,
 ) -> anyhow::Result<()> {
     let skip_git = update.args.skip_git;
+    // No `apt-get update` here (ops decision 49): nothing in update
+    // installs with apt; the deadsnakes cleanup refreshes for itself.
+    // Each checkout's announcements before its pull (sb-go reads both
+    // here, after its apt refresh); none under `--skip-git`, which
+    // compares none.
+    let before: Vec<(Checkout, announcements::Before)> = if skip_git {
+        Vec::new()
+    } else {
+        [Checkout::Saltbox, Checkout::Sandbox]
+            .into_iter()
+            .map(|checkout| {
+                let file = announcements::own_file(checkout, update.checkouts);
+                (checkout, announcements::load(&file))
+            })
+            .collect()
+    };
+    // What was read, kept for a run that ends before the comparison.
+    let kept = before.clone();
     let found = async {
-        // No `apt-get update` here (ops decision 49): nothing in update
-        // installs with apt; the deadsnakes cleanup refreshes for itself.
-        // Each checkout's announcements before its pull (sb-go reads both
-        // here, after its apt refresh); none under `--skip-git`, which
-        // compares none.
-        let before: Vec<_> = if skip_git {
-            Vec::new()
-        } else {
-            [Checkout::Saltbox, Checkout::Sandbox]
-                .into_iter()
-                .map(|checkout| {
-                    announcements::load(&announcements::own_file(checkout, update.checkouts))
-                })
-                .collect()
-        };
         let mut tags = TagCache::load(update.checkouts.root());
         let mut cache = Cache {
             tags: &mut tags,
@@ -490,16 +495,18 @@ async fn checkouts_onward(
                 listed: Vec::new(),
             });
         }
-        let before = [Checkout::Saltbox, Checkout::Sandbox]
-            .into_iter()
-            .zip(before)
-            .collect();
         // One run's context: the resolver's inputs are read once, if at all.
         let context = announcements::conditions::Context::new(update.checkouts);
         announcements::compare(steps, update.checkouts, &context, before, None).await
     }
     .await;
-    let announcements::Found { shown, listed } = found?;
+    let announcements::Found { shown, listed } = match found {
+        Ok(found) => found,
+        Err(err) => {
+            uncompared(update.checkouts, &kept, pulled);
+            return Err(err.into());
+        }
+    };
     // After the step that found them (ops spec, "Shown"): on stdout's
     // terminal the viewer, on the alternate screen over the paused tree
     // (decision 39), its every entry that applies, the new ones marked
@@ -528,6 +535,47 @@ async fn checkouts_onward(
     };
     validated.context("error validating Saltbox configuration")?;
     Ok(refreshed?)
+}
+
+/// The run ended before the announcements were compared (ops spec,
+/// "What moved, and the closing hint"): each checkout whose pull moved
+/// it and whose announcements file now differs from what was read before
+/// it (`before`; one that couldn't be read, then or now, may differ) is
+/// marked in `pulled`, so the block names the command that shows them,
+/// and the run log records it with the full commit (after a hangup the
+/// log is all that's left). The next update compares the new file with
+/// itself, so it would offer nothing.
+fn uncompared(
+    checkouts: &Checkouts,
+    before: &[(Checkout, announcements::Before)],
+    pulled: &mut [Moved],
+) {
+    // A checkout left as it is has its HEAD as both ids: only the moved.
+    for moved in pulled.iter_mut().filter(|moved| moved.old != moved.new) {
+        let Some((_, before)) = before
+            .iter()
+            .find(|(checkout, _)| *checkout == moved.checkout)
+        else {
+            continue;
+        };
+        let now = announcements::load(&announcements::own_file(moved.checkout, checkouts));
+        let changed = match (before, now) {
+            (Ok(before), Ok(now)) => *before != now,
+            _ => true,
+        };
+        if changed {
+            tracing::warn!(
+                repo = moved.checkout.name(),
+                text = %format!(
+                    "{}; to see them: {}",
+                    moved::UNCOMPARED,
+                    moved::preview_since(moved.checkout, &moved.old)
+                ),
+                "announcements not compared"
+            );
+            moved.uncompared = true;
+        }
+    }
 }
 
 /// The migrations the new announcements `shown` name (ops spec,
@@ -1242,6 +1290,7 @@ async fn phase(
                 new: old.clone(),
                 tags: None,
                 left: Some(left),
+                uncompared: false,
             });
             Ok(Phase {
                 checkout,
@@ -1278,6 +1327,7 @@ fn pulled(cache: &mut Cache<'_>, checkout: Checkout, old: String, new: String) -
         new: new.clone(),
         tags: None,
         left: None,
+        uncompared: false,
     });
     Phase {
         checkout,

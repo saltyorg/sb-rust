@@ -1470,6 +1470,7 @@ async fn an_interrupted_migrations_question_names_every_migration() {
         "{}",
         ran.screen
     );
+    assert!(!ran.lines.contains(NOT_COMPARED), "{}", ran.lines);
 }
 
 /// Ctrl-C during a migration reaches Ansible, which exits 99
@@ -1555,6 +1556,8 @@ async fn a_failing_migration_stops_with_its_words() {
         "{}",
         ran.screen
     );
+    // The announcements were compared before it: no pointer to them.
+    assert!(!ran.lines.contains(NOT_COMPARED), "{}", ran.lines);
 }
 
 /// Saltbox's closing hint (ops spec, "What moved, and the closing hint":
@@ -1879,6 +1882,166 @@ async fn a_failure_after_saltboxs_pull_shows_what_moved_without_the_hint() {
     assert_eq!(
         ran.lines,
         format!("\nSaltbox  {saltbox} → {}\n", short(&world.saltbox()))
+    );
+}
+
+/// The pointer under a moved checkout's range when the run ended before
+/// its announcements were compared (ops spec, "What moved, and the
+/// closing hint").
+const NOT_COMPARED: &str = "Announcements not compared";
+
+/// `checkout`'s pointer line for the commit `old` (its 7 characters).
+fn not_compared(repo: &str, old: &str) -> String {
+    format!(
+        "  Announcements not compared; to see them:\n    sb announcements preview --repo \
+         {repo} --since {old}\n"
+    )
+}
+
+/// Both checkouts move with a new announcement asking for a migration,
+/// and the run fails at the tag listing, before the announcements are
+/// compared: under each range the line that shows them, with that
+/// checkout's own repository and old commit, and no hint; no migration
+/// runs.
+#[tokio::test]
+async fn a_failure_before_the_comparison_points_to_each_checkouts_announcements() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    let (saltbox, sandbox) = (short(&world.saltbox()), short(&world.sandbox()));
+    world.host.fail("ansible-playbook");
+    let flags = args(&[
+        "--reset-branch",
+        "--migrations",
+        "run",
+        "--skip-self-update",
+    ]);
+    let ran = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert!(
+        ran.screen.contains("✗ Updating Saltbox tags cache"),
+        "{}",
+        ran.screen
+    );
+    assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+    assert_eq!(
+        ran.lines,
+        format!(
+            "\nSaltbox  {saltbox} → {}\n{}Sandbox  {sandbox} → {}\n{}",
+            short(&world.saltbox()),
+            not_compared("saltbox", &saltbox),
+            short(&world.sandbox()),
+            not_compared("sandbox", &sandbox),
+        )
+    );
+}
+
+/// Only the checkout whose announcements file changed gets the line:
+/// Saltbox, which has a file already, moves with new tags only, Sandbox
+/// with its first announcement, and the Saltbox listing fails.
+#[tokio::test]
+async fn the_pointer_shows_only_where_the_announcements_changed() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let remote = &world.sb.saltbox_remote;
+    let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
+    remote.commit(
+        "announcements.yml",
+        "announcements:\n- date: '2026-10-01'\n  title: Older\n  message: Read it\n",
+    );
+    let flags = args(&PIPED);
+    let ran = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    let (saltbox, sandbox) = (short(&world.saltbox()), short(&world.sandbox()));
+    retag(&world.sb.saltbox_remote, "plex, sonarr");
+    let remote = &world.sb.sandbox_remote;
+    let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
+    remote.commit(
+        "announcements.yml",
+        "announcements:\n- date: '2026-11-01'\n  title: Invented\n  message: Read it\n",
+    );
+    world.host.fail("ansible-playbook");
+    let ran = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert_eq!(
+        ran.lines,
+        format!(
+            "\nSaltbox  {saltbox} → {}\nSandbox  {sandbox} → {}\n{}",
+            short(&world.saltbox()),
+            short(&world.sandbox()),
+            not_compared("sandbox", &sandbox),
+        )
+    );
+}
+
+/// An announcements file that couldn't be read before the pull may hide
+/// new entries: a run that ends before the comparison points to them.
+#[tokio::test]
+async fn a_file_unreadable_before_the_pull_still_gets_the_pointer() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let flags = args(&PIPED);
+    let ran = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    let saltbox = short(&world.saltbox());
+    // Invented and not YAML; the update discards it with the other local
+    // changes, and the pull brings the remote's file.
+    std::fs::write(world.saltbox().join("announcements.yml"), "{not yaml").expect("broken");
+    let remote = &world.sb.saltbox_remote;
+    let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
+    remote.commit(
+        "announcements.yml",
+        "announcements:\n- date: '2026-11-01'\n  title: Invented\n  message: Read it\n",
+    );
+    world.host.fail("ansible-playbook");
+    let discard = args(&[&PIPED[..], &["--discard-local"]].concat());
+    let ran = world
+        .run(&discard, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert!(
+        ran.lines.contains(&format!(
+            "\nSaltbox  {saltbox} → {}\n{}",
+            short(&world.saltbox()),
+            not_compared("saltbox", &saltbox)
+        )),
+        "{}",
+        ran.lines
+    );
+}
+
+/// Sandbox's step fails after Saltbox's pull brought a new announcement:
+/// Saltbox's range and its line, nothing of Sandbox's.
+#[tokio::test]
+async fn a_failure_after_saltboxs_pull_points_to_its_announcements() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let saltbox = short(&world.saltbox());
+    let remote = &world.sb.saltbox_remote;
+    let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
+    remote.commit(
+        "announcements.yml",
+        "announcements:\n- date: '2026-11-01'\n  title: Invented\n  message: Read it\n",
+    );
+    std::fs::remove_dir_all(world.sandbox()).expect("remove sandbox");
+    let ran = world
+        .run(&args(&PIPED), Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert_eq!(
+        ran.lines,
+        format!(
+            "\nSaltbox  {saltbox} → {}\n{}",
+            short(&world.saltbox()),
+            not_compared("saltbox", &saltbox),
+        )
     );
 }
 

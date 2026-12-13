@@ -1050,6 +1050,40 @@ fn on_a_terminal_ctrl_c_at_the_migrations_question_names_them_in_the_run_log() {
     assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
 }
 
+/// The tag listing failing after both pulls brought announcements with
+/// migrations, before they were compared: each checkout's preview line on
+/// stderr, and the run log's record of each with its full old commit.
+#[test]
+fn a_failure_before_the_comparison_records_each_preview_in_the_run_log() {
+    if !root_gate::requested() {
+        return;
+    }
+    let (world, _) = migrations_world();
+    let olds = [world.saltbox(), world.sandbox()]
+        .map(|checkout| sb_ops::testing::git(&checkout, &["rev-parse", "HEAD"]));
+    let _ = world.host.stand_in(
+        "ansible-playbook",
+        "case \"$*\" in\n*--list-tags*) exit 1 ;;\n*) exit 0 ;;\nesac",
+    );
+    let out = world.update(&["--reset-branch", "--migrations", "run"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Announcements not compared; to see them:"),
+        "{stderr}"
+    );
+    let log = std::fs::read_to_string(world.dir.path().join("logs/sb.log")).expect("run log");
+    for (repo, old) in ["saltbox", "sandbox"].into_iter().zip(&olds) {
+        let command = format!("sb announcements preview --repo {repo} --since {old}");
+        assert!(
+            log.lines()
+                .any(|line| line.contains("announcements not compared") && line.contains(&command)),
+            "{command}\n{log}"
+        );
+    }
+    assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+}
+
 /// The viewer lists every announcement that applies, not only the new
 /// ones (tui spec, "Input"): one seen in an earlier update is listed
 /// beside the new one, which alone is marked (`· 1 new`, its ` NEW `

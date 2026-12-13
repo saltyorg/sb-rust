@@ -44,6 +44,10 @@ pub(crate) struct Moved {
     /// Left as it is (`--skip-git`, or its local changes question
     /// declined; ops decisions 40 and 41): no pull, `old` its HEAD.
     pub left: Option<Left>,
+    /// The run ended before the announcements were compared, and this
+    /// checkout's file changed in the pull: the line that shows them
+    /// goes under its range.
+    pub uncompared: bool,
 }
 
 /// A checkout left as it is: its branch (`HEAD` when detached) and its
@@ -143,11 +147,36 @@ pub(crate) fn render(moved: &[Moved], finished: bool, theme: &Theme) -> String {
             }
             None => out.push('\n'),
         }
+        // The command on a line of its own, inside the block's 80
+        // columns.
+        if one.uncompared {
+            let _ = writeln!(
+                out,
+                "  {UNCOMPARED}; to see them:\n    {code}{}{code:#}",
+                preview_since(one.checkout, &old),
+                code = theme.style(Role::Code)
+            );
+        }
     }
     if finished {
         out.push_str(&hint(moved, theme));
     }
     out
+}
+
+/// The line's start under a moved checkout whose announcements weren't
+/// compared.
+pub(crate) const UNCOMPARED: &str = "Announcements not compared";
+
+/// The command that shows `checkout`'s announcements new since the
+/// commit `since`: `sb announcements preview` for that repository alone,
+/// since the other checkout's commit is another.
+pub(crate) fn preview_since(checkout: Checkout, since: &str) -> String {
+    let repo = match checkout {
+        Checkout::Saltbox => "saltbox",
+        Checkout::Sandbox => "sandbox",
+    };
+    format!("sb announcements preview --repo {repo} --since {since}")
 }
 
 /// A commit's id as the block shows it: its first 7 characters.
@@ -262,6 +291,7 @@ mod tests {
             new: new.repeat(40),
             tags,
             left: None,
+            uncompared: false,
         }
     }
 

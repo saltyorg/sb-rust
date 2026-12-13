@@ -1032,6 +1032,21 @@ the mock-ups; decisions 36 to 38). sb-go printed none of this.
   - *added 2026-11-19:* left as it is (`--skip-git`, or the local
     changes question declined): `Saltbox  left as is (e4f5a6b, master,
     2 local changes)`, the id in Muted ("Local changes", above).
+  - *added 2026-12-13:* moved, and the run ended before the
+    announcements were compared (a failure or an interrupt in step 7,
+    8 or 9a, or in the comparison's own step), when that checkout's
+    `announcements.yml` now differs from the one read before its pull
+    (or either couldn't be read): under its range (and its tags, when
+    they were compared), `  Announcements not compared; to see them:`,
+    then the command on a line of its own, indented four spaces, inside
+    the block's 80 columns: `sb announcements preview --repo
+    <saltbox|sandbox> --since <old>`, each checkout with its own
+    repository and old commit (the command in Code). The next update
+    compares the new file with itself, so it would offer none of them.
+    Not after the comparison ran: the migrations' warnings and errors
+    cover a run that ends later (difference 43). The run log gets
+    `announcements not compared` with `repo` and the same text, the
+    full old commit in it.
 - **The tags** as the user types them: Saltbox's as listed, Sandbox's
   with `sandbox-`; the new ones in the new listing's order, the removed
   ones in the old one's; each escaped (cli-core's `escaped`: a tag is
@@ -1472,8 +1487,13 @@ resolved paths are never logged.
     interrupt (the maintainer, 2026-11-17).
     *Amended 2026-12-13:* the migrations question left without an
     answer (Ctrl-C, a hangup, SIGTERM, no terminal mid-question) names
-    every migration it offered the same way before the run ends. sb-go
-    said nothing: its table stayed in the scrollback.
+    every migration it offered the same way before the run ends; and a
+    run that ends after a checkout moved but before the announcements
+    were compared points, under that checkout's range, to `sb
+    announcements preview --repo <repo> --since <old>` ("What moved,
+    and the closing hint"), since its announcements weren't offered.
+    sb-go said nothing in either case: its table stayed in the
+    scrollback, its comparison was lost.
 
 `restore` (module build M76):
 44. `restore` refuses a decrypted file that isn't UTF-8 text as a wrong
@@ -2160,6 +2180,11 @@ the real services.
 23. *(Added 2026-12-13.)* An interrupted migrations question runs no
    migration, names every one in order in the warning and the run log,
    and ends with its own error; a failed viewer names them too.
+24. *(Added 2026-12-13.)* A run that fails after the pulls and before
+   the comparison prints the preview line under each moved checkout
+   whose announcements changed, with its own repository and commit; none
+   when the file didn't change, the checkout was left as it is, or the
+   comparison ran.
 
 Announcement conditions (the maintainer, 2026-12-08; decision 52):
 78. Entries are gated by `conditions` (the announcement-conditions spec);
@@ -2702,6 +2727,16 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
   (`sb install sandbox-<tag>` for Sandbox's) runs one by hand. sb-go is
   the same. After a failed or interrupted migration, its error or warning
   gives those lines for it and the ones left (difference 43).
+- *Added 2026-12-13:* a run that ends before the announcements are
+  compared doesn't offer them on the next run either: the block points
+  to `sb announcements preview --repo <repo> --since <old>`, which shows
+  them and offers `--run-migrations`. A second failed run before that
+  shows the checkout as already up to date, without the line (the first
+  run's line and the run log's `checkout pulled` keep the commit);
+  SIGKILL or a power loss prints nothing (the run log has `checkout
+  pulled`); and a local edit to `announcements.yml` before the pull
+  can't be shown from a commit. sb-go is the same, without the
+  pointer.
 - A Sandbox checkout that doesn't exist fails `update` with repo's
   `inspect required directory` error, as sb-go.
 - `update --skip-git` compares no announcements: one a developer pulled

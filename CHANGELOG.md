@@ -87,7 +87,10 @@ you could trip over.
 - **`sb update` says what moved:** each checkout's commit range, the
   tags its pull added or removed, and how to apply the update (`sb
   install saltbox`, or `core` plus your apps). The run log keeps the
-  commits and the tag changes.
+  commits and the tag changes. When an update stops after a pull and
+  before it compared the announcements, a checkout whose announcements
+  changed gets the `sb announcements preview` command that shows them,
+  since the next update won't.
 - **Migrations sb didn't run are named:** after a failed or interrupted
   migration, Ctrl-C in the announcement viewer, or the `Run all
   migration tags?` question left without an answer, a warning lists

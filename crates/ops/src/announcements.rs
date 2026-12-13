@@ -85,7 +85,7 @@ pub struct Migration {
 
 /// Why an announcement file wasn't loaded, in sb-go's words
 /// (saltbox/announcements.go, `LoadSingleAnnouncementFile`).
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum LoadError {
     /// The file couldn't be read (cli-core's `read_small`: not a regular
     /// file, over 1 MiB, not UTF-8, or an I/O error).
