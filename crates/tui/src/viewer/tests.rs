@@ -3398,3 +3398,325 @@ fn under_the_keys_the_wheel_and_keys_leave_the_log_alone() {
     assert!(h.header().contains("following"), "{}", h.header());
     assert!(!h.header().contains("paused"), "{}", h.header());
 }
+
+/// Whether a source follows after `requests`, from `on`, as both
+/// adapters handle them: a page that starts a new buffer (`Tail`, `Head`,
+/// `Around`) ends the follow, and `Follow` starts or stops it.
+fn source_follows(mut on: bool, requests: &[Request]) -> bool {
+    for request in requests {
+        match request {
+            Request::Tail | Request::Head | Request::Around(_) => on = false,
+            Request::Follow(follow) => on = *follow,
+            _ => {}
+        }
+    }
+    on
+}
+
+/// The requests a viewer sends from its opening, through Home's page, to
+/// End pressed twice before the tail comes (a slow tail read, a held
+/// key): the adapters' tests send them to a real source.
+pub(crate) fn requests_of_end_twice() -> Vec<Request> {
+    let mut h = open(90, 8, Limits::default());
+    let mut sent = h.requests();
+    h.send(tail(1000..1500, true));
+    h.key(KeyCode::Home);
+    h.send(head_page(0..500, true));
+    h.key(KeyCode::End);
+    h.key(KeyCode::End);
+    sent.extend(h.requests());
+    sent
+}
+
+/// End twice before the tail comes: the source follows after the last
+/// request, as the header says; the second tail replaces the first, with
+/// the lines followed between them once.
+#[test]
+fn end_twice_before_the_tail_keeps_the_source_following() {
+    let requests = requests_of_end_twice();
+    assert_eq!(
+        requests,
+        [
+            Request::Tail,
+            Request::Follow(true),
+            Request::Head,
+            Request::Tail,
+            Request::Follow(true),
+            Request::Tail,
+            Request::Follow(true),
+        ]
+    );
+    assert!(source_follows(false, &requests), "{requests:?}");
+    let mut h = open(90, 8, Limits::default());
+    h.send(tail(1000..1500, true));
+    h.key(KeyCode::Home);
+    h.send(head_page(0..500, true));
+    h.key(KeyCode::End);
+    h.key(KeyCode::End);
+    h.send(tail(1000..1500, true));
+    h.send(Event::Followed(lines(1500..1502)));
+    h.send(tail(1002..1502, true));
+    assert!(h.viewer.following());
+    assert!(h.header().contains("following"), "{}", h.header());
+    let log = h.log();
+    assert_eq!(
+        log[log.len() - 3..],
+        ["m1500", "m1501", "--- following ---"]
+    );
+    assert_eq!(h.viewer.entries.len(), 500);
+}
+
+/// End, a scroll up that pauses the view before the tail comes, End
+/// again: the source still follows.
+#[test]
+fn end_a_pause_and_end_keep_the_source_following() {
+    let mut h = open(90, 8, Limits::default());
+    h.send(tail(1000..1500, true));
+    h.key(KeyCode::Home);
+    h.send(head_page(0..500, true));
+    let mut requests = h.requests();
+    h.key(KeyCode::End);
+    h.key(KeyCode::Char('k'));
+    assert!(h.header().contains("following, paused"), "{}", h.header());
+    h.key(KeyCode::End);
+    requests.extend(h.requests());
+    assert!(source_follows(false, &requests), "{requests:?}");
+    h.send(tail(1000..1500, true));
+    assert!(h.viewer.stuck());
+}
+
+/// Home then `n` with the log's start loaded goes to the log's first
+/// match, not on from the match the search picked while following; a
+/// second `n` goes to the second.
+#[test]
+fn home_then_n_with_the_start_loaded_goes_to_the_first_match() {
+    let mut h = open(90, 8, Limits::default());
+    h.send(tail(0..100, false));
+    h.search("m9");
+    assert!(h.header().contains("11/11"), "{}", h.header());
+    h.key(KeyCode::Home);
+    assert!(h.header().contains("-/11"), "{}", h.header());
+    h.key(KeyCode::Char('n'));
+    assert_eq!(h.log()[0], "m9", "{}", h.header());
+    assert!(h.header().contains("1/11"), "{}", h.header());
+    h.key(KeyCode::Char('n'));
+    assert_eq!(h.log()[0], "m90", "{}", h.header());
+    assert!(h.header().contains("2/11"), "{}", h.header());
+}
+
+/// Home then `n` with Home's page read: the page doesn't pick a match,
+/// so `n` goes to the log's first, then the second.
+#[test]
+fn home_then_n_from_the_head_page_goes_to_the_first_match() {
+    let mut h = open(90, 8, Limits::default());
+    h.send(tail(100..200, true));
+    h.search("m9");
+    h.search_answered(&[99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 9]);
+    h.key(KeyCode::Home);
+    h.send(head_page(0..100, true));
+    assert!(h.header().contains(" -/"), "{}", h.header());
+    h.key(KeyCode::Char('n'));
+    assert_eq!(h.log()[0], "m9", "{}", h.header());
+    h.key(KeyCode::Char('n'));
+    assert_eq!(h.log()[0], "m90", "{}", h.header());
+}
+
+/// End after Home, before Home's page comes, gives Home up: the head
+/// page is dropped, and `N` goes to the match nearest the tail.
+#[test]
+fn end_after_home_gives_up_its_page_with_a_search() {
+    let mut h = open(90, 8, Limits::default());
+    h.send(tail(100..200, true));
+    h.search("m9");
+    h.search_answered(&[99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 9]);
+    h.key(KeyCode::Home);
+    h.key(KeyCode::End);
+    h.send(tail(100..200, true));
+    h.send(head_page(0..100, true));
+    assert!(h.viewer.stuck());
+    assert_eq!(h.log()[0], "m194");
+    h.requests();
+    h.key(KeyCode::Char('N'));
+    assert_eq!(jumps(&h.requests()), [Request::Around(position(99))]);
+}
+
+/// A search that stays on while the follow brings matches for a long
+/// time keeps at most 10,000 matches a side of the buffer (tui spec,
+/// "Matches kept"): those whose lines the buffer drops count toward the
+/// older side, its farthest dropped past the cap, the header's count
+/// and the limit's indicator with them; `N` and `n` step across the
+/// matches the buffer dropped.
+#[test]
+fn a_followed_search_keeps_at_most_its_cap_a_side() {
+    let limits = Limits {
+        entries: 50,
+        bytes: 1 << 20,
+    };
+    let mut h = open(90, 8, limits);
+    h.send(tail(0..20, false));
+    h.search("m");
+    let cap = crate::source::MATCHES;
+    let mut next = 20;
+    while next < 2 * cap as u64 {
+        h.send(Event::Followed(lines(next..next + 500)));
+        next += 500;
+    }
+    let whole = h.viewer.whole.as_ref().expect("a search");
+    assert_eq!(whole.len(), cap + limits.entries, "{}", h.header());
+    assert_eq!(whole.total(), whole.len());
+    assert!(
+        h.header().contains("stopped at 10,000 matches"),
+        "{}",
+        h.header()
+    );
+    let total = format!("/{}", whole.total());
+    assert!(h.header().contains(&total), "{}", h.header());
+    let oldest_held = next - limits.entries as u64;
+    // The farthest kept is the cap's.
+    assert_eq!(
+        whole.get(0).map(|hit| hit.position.clone()),
+        Some(position(oldest_held - cap as u64))
+    );
+    // `N` from the buffer's first match goes to the newest the buffer
+    // dropped.
+    for _ in 0..limits.entries {
+        h.key(KeyCode::Char('N'));
+    }
+    assert_eq!(
+        jumps(&h.requests()),
+        [Request::Around(position(oldest_held - 1))]
+    );
+}
+
+/// A sparse match the follow brings is kept until the cap's matches are
+/// newer than it, however many lines came between.
+#[test]
+fn a_sparse_followed_match_stays_until_the_cap_passes_it() {
+    let limits = Limits {
+        entries: 50,
+        bytes: 1 << 20,
+    };
+    let mut h = open(90, 8, limits);
+    h.send(tail(0..20, false));
+    h.search("m7");
+    for start in (20..20_000).step_by(500) {
+        h.send(Event::Followed(lines(start..start + 500)));
+    }
+    let whole = h.viewer.whole.as_ref().expect("a search");
+    // m7, m70 to m79, m700 to m799 and m7000 to m7999: all kept.
+    assert_eq!(whole.total(), 1 + 10 + 100 + 1_000, "{}", h.header());
+    assert_eq!(
+        whole.get(0).map(|hit| hit.position.clone()),
+        Some(position(7))
+    );
+    assert!(!h.header().contains("stopped at"), "{}", h.header());
+}
+
+/// Following again from a search that read the newer side, with the
+/// newest line loaded (no tail to read), starts the search again as one
+/// while following: older only, the follow's matches at its newest end.
+#[test]
+fn following_again_after_a_search_that_read_the_newer_side_starts_it_again() {
+    let mut h = open(90, 8, Limits::default());
+    h.send(tail(1000..1100, true));
+    h.key(KeyCode::Home);
+    h.send(head_page(0..100, true));
+    h.search("m5");
+    let first = searches(&h.requests()).0;
+    assert!(first[0].newer.is_some(), "{:?}", first[0].newer);
+    let id = first[0].id;
+    h.send(step(
+        id,
+        Side::Newer,
+        Order::NearestFirst,
+        &[150],
+        Some(SearchEnd::Done),
+    ));
+    h.send(newer(100..200, false));
+    h.requests();
+    h.key(KeyCode::Char('f'));
+    let requests = h.requests();
+    assert!(requests.contains(&Request::Follow(true)), "{requests:?}");
+    assert!(!requests.contains(&Request::Tail), "{requests:?}");
+    let (again, _) = searches(&requests);
+    assert_eq!(again.len(), 1, "{requests:?}");
+    assert!(again[0].newer.is_none());
+    h.send(Event::Followed(lines(200..201)));
+    h.send(Event::Followed(vec![line(201, "m5 again")]));
+    let whole = h.viewer.whole.as_ref().expect("a search");
+    assert_eq!(
+        whole.get(whole.len() - 1).map(|hit| hit.position.clone()),
+        Some(position(201))
+    );
+}
+
+/// The search's matches outside the buffer follow it: lines the buffer
+/// drops at either end are on that side, an older page and a newer one
+/// give theirs back, and a tail or Home's page splits the matches at the
+/// buffer's.
+#[test]
+fn the_searchs_sides_follow_the_buffer() {
+    let limits = Limits {
+        entries: 10,
+        bytes: 1 << 20,
+    };
+    let mut h = open(90, 8, limits);
+    let sides = |h: &Harness| h.viewer.whole.as_ref().expect("a search").sides();
+    h.send(tail(0..10, false));
+    h.search("m");
+    assert_eq!(sides(&h), (0, 0));
+    h.send(Event::Followed(lines(10..15)));
+    assert_eq!(sides(&h), (5, 0), "dropped from the older end");
+    h.key(KeyCode::PageUp);
+    h.key(KeyCode::PageUp);
+    h.send(older(2..5, true));
+    assert_eq!(sides(&h), (2, 3), "2 to 4 back, 12 to 14 dropped");
+    assert!(!h.viewer.following(), "dropping the newest end stops it");
+    h.key(KeyCode::End);
+    h.send(tail(10..20, true));
+    assert_eq!(sides(&h), (10, 0), "0 to 9 older than the tail");
+    h.key(KeyCode::Home);
+    h.send(head_page(0..5, true));
+    assert_eq!(sides(&h), (0, 15), "5 to 19 newer than the head");
+    h.send(newer(5..8, true));
+    assert_eq!(sides(&h), (0, 12));
+}
+
+/// `f` off and on again with the newest line loaded, a search while
+/// following in effect: the follow's matches join it, so it isn't read
+/// again.
+#[test]
+fn following_again_after_a_search_while_following_keeps_it() {
+    let mut h = open(90, 8, Limits::default());
+    h.send(tail(0..100, false));
+    // Its newest match in sight: the view stays at the bottom.
+    h.search("m9");
+    assert!(h.viewer.stuck());
+    h.requests();
+    h.key(KeyCode::Char('f'));
+    h.key(KeyCode::Char('f'));
+    let requests = h.requests();
+    assert_eq!(requests, [Request::Follow(false), Request::Follow(true)]);
+}
+
+/// Home away from a buffer holding more matches than the cap: they are
+/// on the newer side of Home's page now, so its cap holds there, as the
+/// header's count and indicator say.
+#[test]
+fn home_away_from_more_than_the_caps_matches_keeps_the_cap() {
+    let mut h = open(120, 8, Limits::default());
+    let cap = crate::source::MATCHES;
+    h.send(tail(100..100 + cap as u64 + 500, true));
+    h.search("m");
+    h.key(KeyCode::Home);
+    h.send(head_page(0..5, true));
+    let whole = h.viewer.whole.as_ref().expect("a search");
+    assert_eq!(whole.sides(), (0, cap));
+    assert_eq!(whole.total(), cap);
+    assert!(h.header().contains(&format!("/{cap}")), "{}", h.header());
+    assert!(
+        h.header().contains("stopped at 10,000 matches"),
+        "{}",
+        h.header()
+    );
+}

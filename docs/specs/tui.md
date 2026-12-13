@@ -840,6 +840,11 @@ no real systemctl.
   refresh (no D-Bus dependency, proto-logs). *Amended 2026-11-28: the
   list itself now comes over D-Bus (ADR-032); the picker still reads it
   every 5 s and subscribes to no signal.*
+- **Matches the search's cap dropped** that come back with an older
+  page are highlighted but not counted; it takes more than 10,000
+  matches dense enough to fit the buffer.
+- **Lines written while the follow was off** are not searched when End
+  rejoins it.
 
 ## Whole-log search, save and print (the log viewer)
 
@@ -1018,7 +1023,13 @@ screen runs between them.
   about 2 MiB a side), with the buffer's own. They are the 10,000
   nearest the buffer: a side whose matches come nearest first stops at
   10,000; one whose matches come farthest first keeps the last 10,000
-  as it goes. The header then shows `stopped at 10,000 matches`.
+  as it goes. The header then shows `stopped at 10,000 matches`. The
+  follow's matches join the buffer's; once the buffer drops their lines
+  they are on its older side, under the same cap, so a search left on
+  while following keeps the 10,000 nearest there too (the maintainer,
+  2026-12-13). They move to the newer side when the buffer drops its
+  newest lines (an older page, Home), and once that side's cap has
+  dropped one, End starts the search again.
 - **Frame budget:** the 5 ms per frame at 240×70 holds while a search
   runs. A frame draws only the window, as today, and the count and
   progress are a few header cells. The screen's per-step work is

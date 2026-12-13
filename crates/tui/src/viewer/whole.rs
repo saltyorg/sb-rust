@@ -12,10 +12,18 @@
 //!   farthest first the farthest are dropped, so the nearest are kept.
 //! - **Known:** a side that sends farthest first doesn't know its nearest
 //!   match until it ends, so a jump into it waits for its end (`known`).
+//! - **The follow's matches** join the middle. Only the middle's matches
+//!   move between the buffer and a side: when the buffer drops a line of
+//!   the middle's, the match counts toward that side (`before`, `after`:
+//!   the middle's ends outside the buffer), and the side's cap holds: its
+//!   farthest match goes. The older and newer parts stay counted as their
+//!   sides, whatever the buffer holds. Each is O(1) a line: a middle match
+//!   is found by its serial (`Part::Middle`), not by a walk.
 //! - **Positions** are the source's, compared by equality: a journal
 //!   cursor has no order of its own outside sb-journal.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::hash_map::Entry as Slot;
+use std::collections::{HashMap, VecDeque};
 
 use jiff::Timestamp;
 
@@ -55,6 +63,15 @@ impl SideState {
     }
 }
 
+/// Which part a match is in; a middle match with its serial, which
+/// gives its index from the middle's first (`Whole::middle_base`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Older,
+    Middle(u64),
+    Newer,
+}
+
 /// The matches of one whole-log search.
 #[derive(Debug)]
 pub(crate) struct Whole {
@@ -63,10 +80,21 @@ pub(crate) struct Whole {
     /// When it started: the progress's ages are from here.
     pub(crate) started: Timestamp,
     older: VecDeque<Hit>,
-    middle: Vec<Hit>,
+    middle: VecDeque<Hit>,
     newer: VecDeque<Hit>,
-    /// Every position held, so none is held twice.
-    known: HashSet<Position>,
+    /// Every position held, so none is held twice, and its part.
+    known: HashMap<Position, Part>,
+    /// The serial of the middle's first match.
+    middle_base: u64,
+    /// The middle's first `before` and last `after` matches are outside
+    /// the buffer, on its older and its newer side.
+    before: usize,
+    after: usize,
+    /// The cap dropped a match at the newest end: the follow's matches
+    /// can't join there without a gap. With `lost_oldest` (one dropped at
+    /// the oldest end), the limit's indicator stays once shown.
+    lost_newest: bool,
+    lost_oldest: bool,
     /// The sum of the matches' counts.
     total: usize,
     cap: usize,
@@ -91,9 +119,14 @@ impl Whole {
             id,
             started,
             older: VecDeque::new(),
-            middle: Vec::new(),
+            middle: VecDeque::new(),
             newer: VecDeque::new(),
-            known: HashSet::new(),
+            known: HashMap::new(),
+            middle_base: 0,
+            before: 0,
+            after: 0,
+            lost_newest: false,
+            lost_oldest: false,
             total: 0,
             cap,
             older_side: SideState::asked(older),
@@ -101,12 +134,35 @@ impl Whole {
             reached: None,
         };
         for hit in middle {
-            if whole.known.insert(hit.position.clone()) {
-                whole.total += hit.count;
-                whole.middle.push(hit);
-            }
+            whole.push_middle(hit);
         }
         whole
+    }
+
+    /// `hit` at the middle's newest end, unless it is held already.
+    fn push_middle(&mut self, hit: Hit) {
+        let serial = self.middle_base + u64::try_from(self.middle.len()).unwrap_or(u64::MAX);
+        if self.hold(&hit, Part::Middle(serial)) {
+            self.middle.push_back(hit);
+        }
+    }
+
+    /// `hit` known in `part`, counted; `false` if it was held already.
+    fn hold(&mut self, hit: &Hit, part: Part) -> bool {
+        match self.known.entry(hit.position.clone()) {
+            Slot::Occupied(_) => false,
+            Slot::Vacant(vacant) => {
+                vacant.insert(part);
+                self.total += hit.count;
+                true
+            }
+        }
+    }
+
+    /// `hit` no longer held.
+    fn forget(&mut self, hit: &Hit) {
+        self.total -= hit.count;
+        self.known.remove(&hit.position);
     }
 
     /// A step of a side: its matches joined in log order, the cap kept,
@@ -125,14 +181,17 @@ impl Whole {
             self.reached = Some(self.reached.map_or(reached, |old| old.min(reached)));
         }
         for f in found {
-            if !self.known.insert(f.position.clone()) {
-                continue;
-            }
             let hit = Hit {
                 position: f.position,
                 count: f.count,
             };
-            self.total += hit.count;
+            let held = match side {
+                Side::Older => Part::Older,
+                Side::Newer => Part::Newer,
+            };
+            if !self.hold(&hit, held) {
+                continue;
+            }
             let part = match side {
                 Side::Older => &mut self.older,
                 Side::Newer => &mut self.newer,
@@ -148,18 +207,7 @@ impl Whole {
             } else {
                 part.push_back(hit);
             }
-            if part.len() > self.cap {
-                // The farthest goes: the older part's oldest, the newer
-                // part's newest.
-                let gone = match side {
-                    Side::Older => part.pop_front(),
-                    Side::Newer => part.pop_back(),
-                };
-                if let Some(gone) = gone {
-                    self.total -= gone.count;
-                    self.known.remove(&gone.position);
-                }
-            }
+            self.trim(side);
         }
         let state = match side {
             Side::Older => &mut self.older_side,
@@ -174,15 +222,125 @@ impl Whole {
 
     /// A match the follow brought, at the newest end.
     pub(crate) fn followed(&mut self, hit: Hit) {
-        if !self.known.insert(hit.position.clone()) {
-            return;
-        }
-        self.total += hit.count;
         if self.newer.is_empty() {
-            self.middle.push(hit);
-        } else {
+            self.push_middle(hit);
+        } else if self.hold(&hit, Part::Newer) {
             self.newer.push_back(hit);
         }
+    }
+
+    /// The cap on `side`: past it, the side's farthest match goes (the
+    /// older part's oldest, the newer part's newest), from the middle's
+    /// end outside the buffer once the part is empty.
+    fn trim(&mut self, side: Side) {
+        loop {
+            // Past the cap, the part is empty only while the middle has
+            // matches outside the buffer on that side.
+            let gone = match side {
+                Side::Older if self.older.len() + self.before > self.cap => {
+                    self.lost_oldest = true;
+                    self.older.pop_front().or_else(|| {
+                        self.before -= 1;
+                        self.middle_base += 1;
+                        self.middle.pop_front()
+                    })
+                }
+                Side::Newer if self.newer.len() + self.after > self.cap => {
+                    self.lost_newest = true;
+                    self.newer.pop_back().or_else(|| {
+                        self.after -= 1;
+                        self.middle.pop_back()
+                    })
+                }
+                _ => None,
+            };
+            let Some(gone) = gone else {
+                return;
+            };
+            self.forget(&gone);
+        }
+    }
+
+    /// The middle index of `position`, if a middle match.
+    fn middle_index(&self, position: &Position) -> Option<usize> {
+        match self.known.get(position) {
+            Some(Part::Middle(serial)) => usize::try_from(serial - self.middle_base).ok(),
+            _ => None,
+        }
+    }
+
+    /// The buffer dropped the line at `position` from its older end
+    /// (`front`) or its newer end: a middle match there, and every middle
+    /// match beyond it, is outside the buffer on that side, and the side's
+    /// cap holds.
+    pub(crate) fn dropped(&mut self, position: &Position, front: bool) {
+        let len = self.middle.len();
+        if let Some(i) = self.middle_index(position) {
+            if front {
+                self.before = self.before.max(i + 1);
+                self.after = self.after.min(len - self.before);
+            } else {
+                self.after = self.after.max(len - i);
+                self.before = self.before.min(len - self.after);
+            }
+        }
+        self.trim(if front { Side::Older } else { Side::Newer });
+    }
+
+    /// A page put the line at `position` back in the buffer, at its older
+    /// end (`front`) or its newer end: a middle match there, and every one
+    /// between it and the buffer, is the buffer's again.
+    pub(crate) fn loaded(&mut self, position: &Position, front: bool) {
+        if let Some(i) = self.middle_index(position) {
+            if front {
+                self.before = self.before.min(i);
+            } else {
+                self.after = self.after.min(self.middle.len() - 1 - i);
+            }
+        }
+    }
+
+    /// The buffer started again (a tail, Home's page, a jump's page),
+    /// holding the lines at `held`: the middle's matches before the first
+    /// held are on its older side, those after the last on its newer side.
+    /// Holding none, the middle is all on the older side when the buffer
+    /// is past it (`past`), else all on the newer.
+    pub(crate) fn placed<'a>(&mut self, held: impl IntoIterator<Item = &'a Position>, past: bool) {
+        let mut span: Option<(usize, usize)> = None;
+        for i in held.into_iter().filter_map(|p| self.middle_index(p)) {
+            span = Some(span.map_or((i, i), |(first, last)| (first.min(i), last.max(i))));
+        }
+        let len = self.middle.len();
+        (self.before, self.after) = match span {
+            Some((first, last)) => (first, len - 1 - last),
+            None if past => (len, 0),
+            None => (0, len),
+        };
+        self.trim(Side::Older);
+        self.trim(Side::Newer);
+    }
+
+    /// The matches outside the buffer on its older side and on its newer
+    /// side: the parts and the middle's ends.
+    #[cfg(test)]
+    pub(crate) fn sides(&self) -> (usize, usize) {
+        (
+            self.older.len() + self.before,
+            self.newer.len() + self.after,
+        )
+    }
+
+    /// Whether `position` is in the newer part.
+    pub(crate) fn in_newer(&self, position: &Position) -> bool {
+        self.known.get(position) == Some(&Part::Newer)
+    }
+
+    /// Whether the follow's matches can join the newest end: the newer
+    /// side wasn't read (its matches and the follow's can't be put in
+    /// order) and the cap dropped none there (they would join after a
+    /// gap).
+    pub(crate) fn joins_follow(&self) -> bool {
+        !self.read_newer() && !self.lost_newest
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -207,7 +365,7 @@ impl Whole {
 
     /// Where `position` is in log order.
     pub(crate) fn index_of(&self, position: &Position) -> Option<usize> {
-        if !self.known.contains(position) {
+        if !self.known.contains_key(position) {
             return None;
         }
         self.older
@@ -258,13 +416,16 @@ impl Whole {
         self.older_side.running || self.newer_side.running
     }
 
-    /// Whether a side stopped at its cap.
+    /// Whether a side stopped at its cap, holds its cap's matches (the
+    /// middle's outside the buffer included), or the cap has dropped one.
     pub(crate) fn capped(&self) -> bool {
         [&self.older_side, &self.newer_side]
             .iter()
             .any(|s| s.end == Some(SearchEnd::Capped))
-            || self.older.len() >= self.cap
-            || self.newer.len() >= self.cap
+            || self.older.len() + self.before >= self.cap
+            || self.newer.len() + self.after >= self.cap
+            || self.lost_oldest
+            || self.lost_newest
     }
 
     /// Whether a side ended failed.
@@ -540,6 +701,114 @@ mod tests {
         // A step that read nothing new leaves it.
         whole.step(Side::Newer, Order::FarthestFirst, Vec::new(), None, None);
         assert_eq!(whole.back().as_deref(), Some("5 h"));
+    }
+
+    /// The buffer's dropped lines put their middle matches on that side,
+    /// under its cap: the farthest goes, the older part's first, then the
+    /// middle's, in log order while the older side still sends farthest
+    /// first; a page that loads one back gives it to the buffer again.
+    #[test]
+    fn dropped_middle_matches_count_toward_their_side() {
+        let mut whole = start(&[50, 51, 52, 53], 3);
+        whole.followed(hit(54));
+        whole.dropped(&position(50), true);
+        whole.step(
+            Side::Older,
+            Order::FarthestFirst,
+            found(&[10, 20]),
+            None,
+            None,
+        );
+        assert!(whole.capped(), "two older and one dropped");
+        whole.dropped(&position(51), true);
+        assert_eq!(order(&whole), positions(&[20, 50, 51, 52, 53, 54]));
+        whole.step(Side::Older, Order::FarthestFirst, found(&[30]), None, None);
+        assert_eq!(order(&whole), positions(&[30, 50, 51, 52, 53, 54]));
+        // A line that isn't the middle's changes nothing; one dropped
+        // beyond the middle's first outside drops those before it too.
+        whole.dropped(&position(30), true);
+        whole.dropped(&position(53), true);
+        assert_eq!(order(&whole), positions(&[51, 52, 53, 54]));
+        assert_eq!(whole.total(), 4);
+        assert_eq!(whole.index_of(&position(50)), None);
+        // An older page loads 53 back: 54 alone is no side's. The cap
+        // has dropped matches, so the indicator stays.
+        assert_eq!(whole.sides(), (3, 0));
+        whole.loaded(&position(53), true);
+        assert_eq!(whole.sides(), (2, 0));
+        assert!(whole.capped());
+        whole.dropped(&position(54), false);
+        assert_eq!(order(&whole), positions(&[51, 52, 53, 54]));
+        assert_eq!(whole.sides(), (2, 1));
+        whole.loaded(&position(54), false);
+        assert_eq!(whole.sides(), (2, 0));
+    }
+
+    /// A line dropped at one end that the other side counted (the buffer
+    /// moved since) leaves the sides counting each middle match once.
+    #[test]
+    fn a_drop_at_one_end_takes_it_from_the_other_side() {
+        let mut whole = start(&[1, 2, 3, 4, 5, 6], 10);
+        whole.dropped(&position(2), false);
+        assert_eq!(whole.sides(), (0, 5));
+        whole.dropped(&position(4), true);
+        assert_eq!(whole.sides(), (4, 2));
+        let mut whole = start(&[1, 2, 3, 4, 5, 6], 10);
+        whole.dropped(&position(4), true);
+        assert_eq!(whole.sides(), (4, 0));
+        whole.dropped(&position(3), false);
+        assert_eq!(whole.sides(), (2, 4));
+    }
+
+    /// The newer side's cap drops the newest: the follow's matches can't
+    /// join after that gap.
+    #[test]
+    fn a_dropped_newest_match_stops_the_follow_joining() {
+        let mut whole = Whole::new(
+            1,
+            Timestamp::UNIX_EPOCH,
+            [1, 2, 3].iter().map(|&n| hit(n)).collect(),
+            false,
+            false,
+            1,
+        );
+        whole.dropped(&position(3), false);
+        assert!(whole.joins_follow());
+        assert_eq!(whole.sides(), (0, 1));
+        whole.dropped(&position(2), false);
+        assert_eq!(order(&whole), positions(&[1, 2]));
+        assert!(!whole.joins_follow());
+    }
+
+    /// A buffer started again holds some of the middle's matches, or none:
+    /// the rest are on the side the buffer isn't.
+    #[test]
+    fn a_placed_buffer_splits_the_middle() {
+        let mut whole = start(&[1, 2, 3, 4, 5], 2);
+        whole.placed([&position(4), &position(3)], false);
+        // Two on the older side, one on the newer: none over the cap.
+        assert_eq!(whole.sides(), (2, 1));
+        whole.dropped(&position(9), true);
+        whole.dropped(&position(9), false);
+        assert_eq!(order(&whole), positions(&[1, 2, 3, 4, 5]));
+        whole.placed([&position(3), &position(2)], false);
+        assert_eq!(whole.sides(), (1, 2));
+        whole.dropped(&position(3), true);
+        assert_eq!(order(&whole), positions(&[2, 3, 4, 5]));
+        whole.placed([], true);
+        whole.dropped(&position(9), true);
+        assert_eq!(order(&whole), positions(&[4, 5]));
+        whole.placed([], false);
+        whole.dropped(&position(9), false);
+        assert_eq!(order(&whole), positions(&[4, 5]));
+        // With both newer, a newer side's match is a third: it goes.
+        whole.step(Side::Newer, Order::NearestFirst, found(&[6]), None, None);
+        assert_eq!(order(&whole), positions(&[4, 5]));
+        whole.placed([&position(4), &position(5)], false);
+        whole.step(Side::Newer, Order::NearestFirst, found(&[7]), None, None);
+        assert_eq!(order(&whole), positions(&[4, 5, 7]));
+        assert!(whole.in_newer(&position(7)));
+        assert!(!whole.in_newer(&position(5)));
     }
 
     #[test]

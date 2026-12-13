@@ -726,6 +726,38 @@ async fn following_with_no_newest_page_reads_the_tail_first() {
     assert_eq!(v.followed(1).await, ["m3"]);
 }
 
+/// End pressed twice before the tail comes: after the viewer's requests
+/// the source follows, and an entry written then comes once.
+#[tokio::test]
+async fn end_twice_before_the_tail_still_follows() {
+    let file = Growing::new();
+    file.grow(4);
+    let mut v = Viewer::on(file.journal(), every_entry(), small(2));
+    for request in crate::viewer::tests::requests_of_end_twice() {
+        v.handle.send(request);
+    }
+    let mut pages = Vec::new();
+    while pages.len() < 4 {
+        match v.next().await {
+            Event::Page { kind, .. } => pages.push(kind),
+            other => panic!("not a page: {other:?}"),
+        }
+    }
+    assert_eq!(
+        pages,
+        [
+            PageKind::Tail,
+            PageKind::Head,
+            PageKind::Tail,
+            PageKind::Tail
+        ]
+    );
+    v.quiet().await;
+    file.grow(5);
+    assert_eq!(v.followed(1).await, ["m4"]);
+    v.quiet().await;
+}
+
 /// A stopped follow is freed; the next starts from the end of the
 /// newest page since, here a forward page with nothing newer, so nothing
 /// is shown twice.

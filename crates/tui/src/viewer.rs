@@ -818,16 +818,18 @@ impl Viewer {
                         // Started again from this page's edges, with its
                         // matches as the middle.
                         self.start_whole();
-                    } else if self.whole.as_ref().is_some_and(Whole::read_newer) {
+                    } else if self.whole.as_ref().is_some_and(|w| !w.joins_follow()) {
                         // Back at the end from a search that read the newer
                         // side: its matches and the tail's can't be put in
-                        // order, so the search starts again as a search
+                        // order (nor after a gap, where the cap dropped the
+                        // newest), so the search starts again as a search
                         // while following, which reads older only.
                         self.start_whole();
                     } else {
                         // The newest lines: any match new since the search
                         // goes at its newest end.
                         self.follow_matches(0);
+                        self.place_whole(true);
                     }
                 } else if kind == PageKind::Head {
                     // Home's page: the start marker at the window's top,
@@ -835,18 +837,21 @@ impl Viewer {
                     // match from there.
                     self.heading = false;
                     self.column = 0;
+                    // No match is picked: `n` goes to the first from the
+                    // log's start (tui spec, "Home and End").
+                    self.current = None;
                     self.anchor = Anchor {
                         item: self.first_item(),
                         skip: 0,
                     };
-                    if !self.query.is_empty() {
-                        self.current = self.hit_from(0);
-                    }
+                    self.place_whole(false);
                 } else if let Some((position, k)) = self.around.take() {
                     self.current = self
                         .entry_at(&position)
                         .map(|entry| (entry, k.min(self.hits_in(entry).saturating_sub(1))));
                     self.show_current(true);
+                    let past = self.whole.as_ref().is_some_and(|w| w.in_newer(&position));
+                    self.place_whole(past);
                 }
             }
             PageKind::Older => {
@@ -863,6 +868,7 @@ impl Viewer {
                 }
                 self.anchor.item += isize::try_from(k).unwrap_or(isize::MAX);
                 self.shift_current(k);
+                self.whole_loaded(0..k, true);
             }
             PageKind::Newer => {
                 self.newer.asked = false;
@@ -870,9 +876,39 @@ impl Viewer {
                 if newest.is_some() {
                     self.newer.position = newest;
                 }
+                let from = self.entries.len();
                 self.append(lines);
+                self.whole_loaded(from..self.entries.len(), false);
             }
         }
+    }
+
+    /// The whole-log search's matches of entries `range`, which a page
+    /// put back in the buffer at its older end (`front`) or its newer end.
+    fn whole_loaded(&mut self, range: std::ops::Range<usize>, front: bool) {
+        let Some(whole) = self.whole.as_mut() else {
+            return;
+        };
+        // A line with no match isn't the search's: `loaded` passes it by.
+        for entry in self.entries.range(range) {
+            if let Entry::Line(line, _, _) = entry {
+                whole.loaded(&line.position, front);
+            }
+        }
+    }
+
+    /// The buffer started again: the whole-log search learns which of its
+    /// matches it holds, and on which side the rest are (`past`: the
+    /// buffer is past the search's middle when it holds none of it).
+    fn place_whole(&mut self, past: bool) {
+        let Some(whole) = self.whole.as_mut() else {
+            return;
+        };
+        let held = self.entries.iter().filter_map(|entry| match entry {
+            Entry::Line(line, _, _) => Some(&line.position),
+            Entry::Notice(_) => None,
+        });
+        whole.placed(held, past);
     }
 
     fn append(&mut self, lines: Vec<Line>) {
@@ -925,6 +961,12 @@ impl Viewer {
             if let Some(Entry::Line(line, hits, _)) = &gone {
                 self.bytes -= line.message.len() + line.origin.len();
                 self.total -= hits;
+                // Its matches count toward the search's side there, under
+                // its cap (tui spec, "Matches kept"); a line with none
+                // isn't the search's.
+                if let Some(whole) = self.whole.as_mut() {
+                    whole.dropped(&line.position, drop_front);
+                }
             }
             self.current = match self.current {
                 Some((0, _)) if drop_front => None,
@@ -1342,12 +1384,25 @@ impl Viewer {
         self.heading = false;
         self.around = None;
         if self.newer.more {
+            // A tail ends the source's follow, so `Follow` comes after
+            // every one: End pressed again before the tail comes (a
+            // slow read, a held key) sends both again, and the source
+            // still follows after them (the adapters start a follow
+            // only when none runs).
             self.source.send(Request::Tail);
+            self.source.send(Request::Follow(true));
             self.newer.asked = false;
             self.key_frame = KeyFrame::AfterPage;
-        }
-        if !self.following() {
+        } else if !self.following() {
             self.source.send(Request::Follow(true));
+            if self.whole.as_ref().is_some_and(|w| !w.joins_follow()) {
+                // Back at the end from a search that read the newer side,
+                // with the newest line loaded: the search starts again as
+                // one while following, as after a tail (tui spec,
+                // "Following").
+                self.follow = Follow::Stuck;
+                self.start_whole();
+            }
         }
         self.follow = Follow::Stuck;
     }
@@ -1727,6 +1782,9 @@ impl Viewer {
     /// log's first page (`Request::Head`), which starts the buffer again,
     /// not following. One ask at a time.
     fn home(&mut self) {
+        // The search's selection goes, its query and matches kept: `n`
+        // then goes to the log's first match (tui spec, "Home and End").
+        self.current = None;
         if !self.loaded || !self.older.more {
             self.move_to(Anchor {
                 item: self.first_item(),
@@ -2344,4 +2402,4 @@ impl App for Viewer {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

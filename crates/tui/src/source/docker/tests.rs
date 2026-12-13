@@ -307,6 +307,36 @@ async fn an_empty_logs_follow_sends_everything() {
     assert_eq!(v.followed().await, ["line 0"]);
 }
 
+/// End pressed twice before the tail comes: after the viewer's requests
+/// the source follows, and a line written then comes once.
+#[tokio::test]
+async fn end_twice_before_the_tail_still_follows() {
+    let engine = engine(HashMap::from([(ID.into(), log_of(300))]));
+    let mut v = Viewer::on(&engine, container(), small(50)).await;
+    for request in crate::viewer::tests::requests_of_end_twice() {
+        v.handle.send(request);
+    }
+    let mut pages = Vec::new();
+    while pages.len() < 4 {
+        match v.next().await {
+            Event::Page { kind, .. } => pages.push(kind),
+            other => panic!("not a page: {other:?}"),
+        }
+    }
+    assert_eq!(
+        pages,
+        [
+            PageKind::Tail,
+            PageKind::Head,
+            PageKind::Tail,
+            PageKind::Tail
+        ]
+    );
+    engine.append(ID, entry(300));
+    assert_eq!(v.followed().await, ["line 300"]);
+    v.quiet().await;
+}
+
 /// The container stops: the follow says so and waits; a `start` event
 /// for its name follows on from where it was.
 #[tokio::test]
