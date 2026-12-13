@@ -4,12 +4,17 @@
 //! <https://github.com/moby/moby/blob/docker-v29.0.0/daemon/events/filter.go>,
 //! `FuzzyMatch` in
 //! <https://github.com/moby/moby/blob/docker-v29.0.0/daemon/internal/filters/parse.go>)
-//! (docs/platform-notes/docker-logs.md, "Container events"). Unlike
-//! dockerd, which sends only what happens after the request, each stream
-//! starts with every event the fake has been given (with
-//! [`FakeEngine::event`](super::FakeEngine::event)), so a test needn't
-//! wait for the request before giving one. It ends once it has sent them
-//! all after [`FakeEngine::end_events`](super::FakeEngine::end_events).
+//! (docs/platform-notes/docker-logs.md, "Container events"). A request
+//! with `since` starts with the events given before it (with
+//! [`FakeEngine::event`](super::FakeEngine::event)) whose `timeNano` is at
+//! or after that time, as dockerd sends those it holds (`SubscribeTopic`
+//! in <https://github.com/moby/moby/blob/docker-v29.0.0/daemon/events/events.go>).
+//! Unlike dockerd, which sends only what happens after a request without
+//! `since`, such a stream starts with every event given before it, so a
+//! test needn't wait for the request before giving one, unless
+//! [`Replay::Since`] asks for dockerd's way. A stream ends
+//! once it has sent them all after
+//! [`FakeEngine::end_events`](super::FakeEngine::end_events).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,20 +26,37 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use super::{Fake, Shared, lock, record, refused};
+use super::{Fake, Replay, Shared, lock, record, refused};
 
 /// A container event as dockerd writes it, for
-/// [`FakeEngine::event`](super::FakeEngine::event).
+/// [`FakeEngine::event`](super::FakeEngine::event), at a fixed time.
 #[must_use]
 pub fn container_event(action: &str, id: &str, name: &str) -> Value {
+    const AT: jiff::Timestamp = jiff::Timestamp::constant(1_768_470_400, 0);
+    container_event_at(action, id, name, AT)
+}
+
+/// [`container_event`] at `time`.
+#[must_use]
+pub fn container_event_at(action: &str, id: &str, name: &str, time: jiff::Timestamp) -> Value {
     json!({
         "Type": "container",
         "Action": action,
         "Actor": { "ID": id, "Attributes": { "name": name } },
         "scope": "local",
-        "time": 1_768_470_400,
-        "timeNano": 1_768_470_400_000_000_000_i64,
+        "time": time.as_second(),
+        "timeNano": time.as_nanosecond(),
     })
+}
+
+/// The request's `since` in nanoseconds, given as dockerd takes it from
+/// bollard: Unix seconds, and a fraction of nanoseconds.
+fn since(uri: &Uri) -> Option<i128> {
+    let query: HashMap<String, String> = uri
+        .query()
+        .map_or_default(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect());
+    let (secs, nanos) = query.get("since")?.split_once('.')?;
+    Some(secs.parse::<i128>().ok()? * 1_000_000_000 + nanos.parse::<i128>().ok()?)
 }
 
 /// The request's `filters` (a JSON object of lists, as bollard sends
@@ -117,11 +139,36 @@ fn events_answer(shared: Arc<Shared>, uri: &Uri, version: Option<&str>) -> Respo
     ];
     let filters = filters(uri);
     let changes = shared.changes.subscribe();
-    let state = (shared, filters, 0_usize, changes);
+    // The events given before the request: those since its `since`, or
+    // all of them or none without one.
+    let (held, sent) = {
+        let events = lock(&shared.events);
+        let held: Vec<Value> = match since(uri) {
+            Some(since) => events
+                .iter()
+                .filter(|e| {
+                    e["timeNano"]
+                        .as_i64()
+                        .is_some_and(|t| i128::from(t) >= since)
+                })
+                .cloned()
+                .collect(),
+            None => match shared.options.replay {
+                Replay::Since => Vec::new(),
+                Replay::Given => events.clone(),
+            },
+        };
+        (encode(&filters, &held), events.len())
+    };
+    let state = (shared, filters, sent, changes, held);
     // As the log follow: futures-util's `unfold` into axum's
     // `Body::from_stream` (<https://docs.rs/axum/0.8.9/axum/body/struct.Body.html#method.from_stream>).
     let body = futures_util::stream::unfold(state, |mut state| async move {
-        let (shared, filters, sent, changes) = &mut state;
+        let (shared, filters, sent, changes, held) = &mut state;
+        if !held.is_empty() {
+            let bytes = std::mem::take(held);
+            return Some((Ok::<_, std::io::Error>(Bytes::from(bytes)), state));
+        }
         loop {
             {
                 let events = lock(&shared.events);

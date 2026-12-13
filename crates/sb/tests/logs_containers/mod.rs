@@ -11,7 +11,9 @@ use std::collections::HashMap;
 
 use crate::logs_pty::{self, Pty, World};
 use crate::root_gate;
-use sb_docker::testing::{FakeEngine, FakeEntry, FakeLog, Options, container_event};
+use sb_docker::testing::{
+    FakeEngine, FakeEntry, FakeLog, Options, container_event, container_event_at,
+};
 use serde_json::{Value, json};
 
 const ID: &str = "c0ffee0000000000000000000000000000000000000000000000000000000001";
@@ -95,7 +97,13 @@ fn a_containers_log_follows_across_a_restart() {
     );
     engine.resume_follows(ID);
     engine.append(ID, entry(4, "after the restart"));
-    engine.event(container_event("start", ID, "web"));
+    // Now: the follow's events stream asks for those since it opened.
+    engine.event(container_event_at(
+        "start",
+        ID,
+        "web",
+        jiff::Timestamp::now(),
+    ));
     assert!(pty.showing("container started"), "{}", pty.contents());
     assert!(
         pty.showing("stdout: after the restart"),
@@ -271,7 +279,13 @@ fn piped_stdout_streams_a_containers_log_across_a_restart() {
     logs_pty::file_holding(&err, "container stopped; waiting for it to start again\n");
     engine.resume_follows(ID);
     engine.append(ID, entry(4, "after the restart"));
-    engine.event(container_event("start", ID, "web"));
+    // Now: the follow's events stream asks for those since it opened.
+    engine.event(container_event_at(
+        "start",
+        ID,
+        "web",
+        jiff::Timestamp::now(),
+    ));
     logs_pty::file_holding(&out, "stdout: after the restart\n");
     logs_pty::file_holding(&err, "container started\n");
     pty.send(b"\x03");

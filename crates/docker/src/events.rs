@@ -15,6 +15,7 @@ use bollard::models::EventMessage;
 use bollard::query_parameters::EventsOptionsBuilder;
 use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt as _};
+use jiff::Timestamp;
 
 use crate::connect::Daemon;
 
@@ -109,15 +110,38 @@ const ROW_ACTIONS: [&str; 13] = [
 /// sb-tui, which polls the events (ADR-026's amendment). Not inlined, so
 /// no caller's crate gets the wrapper, and with it the stream's code,
 /// back.
+///
+/// With `since`, the daemon first sends the events it still holds from
+/// that time on (`EventsOptionsBuilder::since`,
+/// <https://docs.rs/bollard-stubs/1.53.1-rc.29.3.1/bollard_stubs/query_parameters/struct.EventsOptionsBuilder.html#method.since>),
+/// then the new ones: dockerd takes those it holds and subscribes the
+/// stream under one lock (`SubscribeTopic` in
+/// <https://github.com/moby/moby/blob/docker-v29.0.0/daemon/events/events.go>),
+/// so none falls between. It holds the last 256 events only
+/// (`eventsLimit` there), and none from before it started. An event
+/// stored just before the subscription can come twice, held and live
+/// (`PublishMessage` publishes after unlocking): a reader takes that.
 #[inline(never)]
 fn messages<'a>(
     daemon: &Daemon,
     filters: impl IntoIterator<Item = (&'a str, Vec<&'a str>)>,
+    since: Option<Timestamp>,
 ) -> BoxStream<'static, Result<EventMessage, bollard::errors::Error>> {
     let mut all = HashMap::from([("type", vec!["container"])]);
     all.extend(filters);
-    let options = EventsOptionsBuilder::default().filters(&all).build();
-    daemon.docker.events(Some(options)).boxed()
+    let mut options = EventsOptionsBuilder::default().filters(&all);
+    if let Some(since) = since {
+        options = options.since(&api_time(since));
+    }
+    daemon.docker.events(Some(options.build())).boxed()
+}
+
+/// A time as the events API takes it: Unix seconds and nanoseconds,
+/// `1768470400.000000123` (moby's `timetypes.GetTimestamp`, which
+/// `ParseTimestamps` reads as seconds and nanoseconds,
+/// <https://github.com/moby/moby/blob/docker-v29.0.0/api/types/time/timestamp.go>).
+fn api_time(time: Timestamp) -> String {
+    format!("{}.{:09}", time.as_second(), time.subsec_nanosecond())
 }
 
 /// The daemon's container events from now on that can change a picker
@@ -127,11 +151,13 @@ fn messages<'a>(
 pub fn container_events(
     daemon: &Daemon,
 ) -> impl Stream<Item = anyhow::Result<ContainerEvent>> + Send + 'static {
-    events(messages(daemon, [("event", ROW_ACTIONS.to_vec())]))
+    events(messages(daemon, [("event", ROW_ACTIONS.to_vec())], None))
 }
 
-/// The `start` and `die` events from now on of the container named
-/// `name`, for its log viewer, as [`container_events`] ends. dockerd
+/// The `start` and `die` events from `since` on of the container named
+/// `name`, for its log viewer, as [`container_events`] ends: those the
+/// daemon still holds ([`messages`]), then the new ones, so a start
+/// between `since` and the stream's subscription isn't missed. dockerd
 /// matches `name` as a prefix of a container's name or of its ID
 /// (`fuzzyMatchName` in
 /// <https://github.com/moby/moby/blob/docker-v29.0.0/daemon/events/filter.go>), so a reader
@@ -139,10 +165,12 @@ pub fn container_events(
 pub fn starts_and_dies(
     daemon: &Daemon,
     name: &str,
+    since: Timestamp,
 ) -> impl Stream<Item = anyhow::Result<ContainerEvent>> + Send + 'static {
     events(messages(
         daemon,
         [("container", vec![name]), ("event", vec!["start", "die"])],
+        Some(since),
     ))
 }
 
@@ -337,7 +365,9 @@ mod tests {
         engine.event(container_event("die", "d00d", "app2"));
         engine.event(container_event("die", "c0ffee", "app"));
         engine.end_events();
-        let events: Vec<ContainerEvent> = starts_and_dies(&daemon, "app")
+        // Since the events' time: all of them held.
+        let since = Timestamp::from_second(1_768_470_400).expect("a time");
+        let events: Vec<ContainerEvent> = starts_and_dies(&daemon, "app", since)
             .map(|e| e.expect("read"))
             .collect()
             .await;
@@ -363,6 +393,38 @@ mod tests {
         assert_eq!(filters["type"], ["container"]);
         assert_eq!(filters["container"], ["app"]);
         assert_eq!(filters["event"], ["start", "die"]);
+        assert!(query.contains("since=1768470400.000000000"), "{query}");
+    }
+
+    /// With `since`, the events the daemon holds from that time come
+    /// first, those before it don't; without it, none it held (dockerd's
+    /// way, which the fake takes when asked).
+    #[tokio::test]
+    async fn since_sends_the_held_events_from_its_time() {
+        use crate::testing::{Replay, container_event_at};
+        let engine = FakeEngine::start(Options {
+            replay: Replay::Since,
+            ..Options::default()
+        })
+        .expect("fake Engine API");
+        let daemon = connect(&engine.host()).await.expect("connect");
+        let at = |nanos: i128| Timestamp::from_nanosecond(nanos).expect("a time");
+        // A fraction of a second, to read as nanoseconds.
+        let t = 1_768_470_400_000_000_500_i128;
+        engine.event(container_event_at("start", "c0ffee", "app", at(t - 1)));
+        engine.event(container_event_at("die", "c0ffee", "app", at(t)));
+        engine.event(container_event_at("start", "c0ffee", "app", at(t + 1)));
+        engine.end_events();
+        let actions = |events: Vec<anyhow::Result<ContainerEvent>>| {
+            events
+                .into_iter()
+                .map(|e| e.expect("read").action)
+                .collect::<Vec<_>>()
+        };
+        let held = actions(starts_and_dies(&daemon, "app", at(t)).collect().await);
+        assert_eq!(held, [Action::Die, Action::Start]);
+        let none = actions(container_events(&daemon).collect().await);
+        assert_eq!(none, []);
     }
 
     #[tokio::test]

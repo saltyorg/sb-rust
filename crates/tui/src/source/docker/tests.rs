@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use sb_docker::connect::connect;
-use sb_docker::testing::{FakeEngine, FakeEntry, FakeLog, Options, container_event};
+use sb_docker::testing::{FakeEngine, FakeEntry, FakeLog, Options, Replay, container_event_at};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -49,6 +49,12 @@ fn log_of(n: u32) -> FakeLog {
 /// A container's inspect answer.
 fn inspect(id: &str, name: &str, status: &str) -> Value {
     json!({ "Id": id, "Name": format!("/{name}"), "State": { "Status": status } })
+}
+
+/// A container event now: a viewer's events stream asks for those since
+/// it opened, so one given before its request lands is still sent.
+fn container_event(action: &str, id: &str, name: &str) -> Value {
+    container_event_at(action, id, name, jiff::Timestamp::now())
 }
 
 fn engine(logs: HashMap<String, FakeLog>) -> FakeEngine {
@@ -406,6 +412,30 @@ async fn a_start_seen_while_following_resumes_at_the_streams_end() {
     v.quiet().await;
 }
 
+/// A restart quicker than the end of the log stream, after the follow
+/// went on at a start: its `die` and `start` make it a restart, not that
+/// start sent twice, so the follow resumes at the stream's end.
+#[tokio::test]
+async fn a_quick_restart_after_a_resume_is_still_followed() {
+    let engine = engine(HashMap::from([(ID.into(), log_of(3))]));
+    let mut v = Viewer::on(&engine, container(), small(50)).await;
+    v.page(Request::Follow(true)).await;
+    engine.end_follows(ID);
+    assert_eq!(v.notice().await, Notice::Stopped);
+    engine.resume_follows(ID);
+    engine.event(container_event("start", ID, NAME));
+    assert_eq!(v.notice().await, Notice::Started);
+    engine.append(ID, entry(3));
+    assert_eq!(v.followed().await, ["line 3"]);
+    engine.event(container_event("die", ID, NAME));
+    engine.event(container_event("start", ID, NAME));
+    // Taken before the stream's end below.
+    v.quiet().await;
+    engine.end_follows(ID);
+    assert_eq!(v.notice().await, Notice::Stopped);
+    assert_eq!(v.notice().await, Notice::Started);
+}
+
 /// A start missed while the events stream was down (a dockerd restart):
 /// once the stream is open again, the name is resolved, and a running
 /// container is followed on; one still stopped is waited for.
@@ -427,6 +457,216 @@ async fn a_start_missed_while_events_were_down_is_found_by_name() {
     engine.append(NEW_ID, entry(3));
     assert_eq!(v.notice().await, Notice::Started);
     assert_eq!(v.followed().await, ["line 3"]);
+}
+
+/// The paths the source asked the fake for that contain `part`.
+fn asked(engine: &FakeEngine, part: &str) -> usize {
+    engine.paths().iter().filter(|p| p.contains(part)).count()
+}
+
+/// The follows of `id`'s log the source asked for.
+fn follows(engine: &FakeEngine, id: &str) -> usize {
+    engine
+        .paths()
+        .iter()
+        .filter(|p| p.contains(&format!("/{id}/logs")) && p.contains("follow=true"))
+        .count()
+}
+
+/// A start between the events stream's reopening and its subscription
+/// (dockerd subscribes a stream only after it has answered, and the
+/// stream is asked for after the container list): the list still says
+/// stopped, and the daemon sends the start among the events it holds
+/// since the reopening. One follow goes on, in the container's log or in
+/// a container re-created under the name, with no event after it.
+#[tokio::test]
+async fn a_start_before_the_streams_subscription_is_sent_with_its_since() {
+    for id in [ID, NEW_ID] {
+        let engine = FakeEngine::start(Options {
+            inspects: vec![inspect(ID, NAME, "running")],
+            logs: HashMap::from([(ID.into(), log_of(3))]),
+            hold_lists: true,
+            replay: Replay::Since,
+            ..Options::default()
+        })
+        .expect("the fake Engine API");
+        let mut v = Viewer::on(&engine, container(), small(50)).await;
+        v.page(Request::Follow(true)).await;
+        engine.set_inspects(vec![inspect(ID, NAME, "exited")]);
+        engine.end_follows(ID);
+        assert_eq!(v.notice().await, Notice::Stopped);
+        // The stream ends; the reopened one waits for the list.
+        engine.end_events();
+        within(async {
+            while engine.held_lists() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        engine.resume_events();
+        engine.resume_follows(ID);
+        engine.append(id, entry(3));
+        engine.event(container_event("start", id, NAME));
+        let before = follows(&engine, id);
+        engine.release();
+        assert_eq!(v.notice().await, Notice::Started, "{id}");
+        assert_eq!(v.followed().await, ["line 3"]);
+        v.quiet().await;
+        assert_eq!(follows(&engine, id), before + 1);
+        assert_eq!(asked(&engine, "/events"), 2);
+    }
+}
+
+/// A start the list shows and the reopened stream sends again (it fell
+/// between the reopening and the list): followed once, and no restart
+/// is taken from it when the follow ends.
+#[tokio::test]
+async fn a_start_both_listed_and_held_is_followed_once() {
+    let engine = FakeEngine::start(Options {
+        inspects: vec![inspect(ID, NAME, "running")],
+        logs: HashMap::from([(ID.into(), log_of(3))]),
+        hold_lists: true,
+        replay: Replay::Since,
+        ..Options::default()
+    })
+    .expect("the fake Engine API");
+    let mut v = Viewer::on(&engine, container(), small(50)).await;
+    v.page(Request::Follow(true)).await;
+    engine.set_inspects(vec![inspect(ID, NAME, "exited")]);
+    engine.end_follows(ID);
+    assert_eq!(v.notice().await, Notice::Stopped);
+    engine.end_events();
+    within(async {
+        while engine.held_lists() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    engine.resume_events();
+    engine.resume_follows(ID);
+    engine.append(ID, entry(3));
+    engine.set_inspects(vec![inspect(ID, NAME, "running")]);
+    engine.event(container_event("start", ID, NAME));
+    engine.release();
+    assert_eq!(v.notice().await, Notice::Started);
+    assert_eq!(v.followed().await, ["line 3"]);
+    v.quiet().await;
+    // It stops: the follow waits, as no start came since.
+    engine.set_inspects(vec![inspect(ID, NAME, "exited")]);
+    engine.end_follows(ID);
+    assert_eq!(v.notice().await, Notice::Stopped);
+    v.quiet().await;
+    assert_eq!(follows(&engine, ID), 2);
+}
+
+/// Wait until `ready` holds (within the test's limit).
+async fn until(ready: impl Fn() -> bool) {
+    within(async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+/// The fake's events streams end once, and a stream asked for after
+/// that stays open: the follow resolves the name with it.
+async fn events_reopened(engine: &FakeEngine) {
+    let opened = asked(engine, "/events");
+    engine.end_events();
+    until(|| asked(engine, "/events") > opened).await;
+    engine.resume_events();
+    let resumed = asked(engine, "/events");
+    until(|| asked(engine, "/events") > resumed).await;
+}
+
+/// A list that can't be read while waiting is read again after every
+/// retry wait, with the same events stream; that stops when the follow
+/// is turned off, and when the viewer goes. Lists are held, so the one
+/// on its way at the stop is counted.
+#[tokio::test]
+async fn a_failed_resolve_retries_until_the_follow_or_the_viewer_stops() {
+    let engine = FakeEngine::start(Options {
+        inspects: vec![inspect(ID, NAME, "running")],
+        // Not a list: every listing fails.
+        list: Some(json!({ "message": "not a list" })),
+        logs: HashMap::from([(ID.into(), log_of(3))]),
+        hold_lists: true,
+        ..Options::default()
+    })
+    .expect("the fake Engine API");
+    for stop in [Some(Request::Follow(false)), None] {
+        engine.release();
+        let mut v = Viewer::on(&engine, container(), small(50)).await;
+        v.page(Request::Follow(true)).await;
+        engine.end_follows(ID);
+        assert_eq!(v.notice().await, Notice::Stopped);
+        events_reopened(&engine).await;
+        let streams = asked(&engine, "/events");
+        let lists = asked(&engine, "/containers/json");
+        until(|| asked(&engine, "/containers/json") >= lists + 3).await;
+        // The failed lists kept the stream open.
+        assert_eq!(asked(&engine, "/events"), streams);
+        engine.hold_again();
+        until(|| engine.held_lists() == 1).await;
+        let stopped = asked(&engine, "/containers/json");
+        match stop {
+            Some(request) => v.handle.send(request),
+            None => drop(v),
+        }
+        engine.release();
+        // Past three retry waits, nothing more is listed.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(asked(&engine, "/containers/json"), stopped);
+        engine.resume_follows(ID);
+    }
+}
+
+/// While the list can't be read, a start the open stream sends still
+/// resumes the follow.
+#[tokio::test]
+async fn a_start_resumes_the_follow_while_listing_fails() {
+    let engine = FakeEngine::start(Options {
+        inspects: vec![inspect(ID, NAME, "running")],
+        list: Some(json!({ "message": "not a list" })),
+        logs: HashMap::from([(ID.into(), log_of(3))]),
+        ..Options::default()
+    })
+    .expect("the fake Engine API");
+    let mut v = Viewer::on(&engine, container(), small(50)).await;
+    v.page(Request::Follow(true)).await;
+    engine.end_follows(ID);
+    assert_eq!(v.notice().await, Notice::Stopped);
+    events_reopened(&engine).await;
+    let lists = asked(&engine, "/containers/json");
+    until(|| asked(&engine, "/containers/json") >= lists + 2).await;
+    engine.resume_follows(ID);
+    engine.append(ID, entry(3));
+    engine.event(container_event("start", ID, NAME));
+    assert_eq!(v.notice().await, Notice::Started);
+    assert_eq!(v.followed().await, ["line 3"]);
+}
+
+/// An events outage may have swallowed the resumed container's `die`:
+/// its next `start` is a restart again, followed at the stream's end.
+#[tokio::test]
+async fn a_start_after_an_events_outage_is_a_restart() {
+    let engine = engine(HashMap::from([(ID.into(), log_of(3))]));
+    let mut v = Viewer::on(&engine, container(), small(50)).await;
+    v.page(Request::Follow(true)).await;
+    engine.end_follows(ID);
+    assert_eq!(v.notice().await, Notice::Stopped);
+    engine.resume_follows(ID);
+    engine.event(container_event("start", ID, NAME));
+    assert_eq!(v.notice().await, Notice::Started);
+    // The stream goes, its die unseen, and comes back.
+    events_reopened(&engine).await;
+    engine.event(container_event("start", ID, NAME));
+    // Taken before the stream's end below.
+    v.quiet().await;
+    engine.end_follows(ID);
+    assert_eq!(v.notice().await, Notice::Stopped);
+    assert_eq!(v.notice().await, Notice::Started);
 }
 
 /// A container the daemon doesn't know: the tail is an empty page and the
@@ -517,6 +757,7 @@ async fn a_failing_follow_says_why_after_its_lines() {
         tail_failed: false,
         events: None,
         retry: None,
+        resumed: None,
         search: None,
     };
     adapter.follow_at(START);

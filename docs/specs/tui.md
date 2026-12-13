@@ -845,6 +845,12 @@ no real systemctl.
   matches dense enough to fit the buffer.
 - **Lines written while the follow was off** are not searched when End
   rejoins it.
+- **A container that restarts between a docker follow's `since` and its
+  listing** (a crash loop) can leave one spurious `container started`
+  and `stopped` pair, which corrects itself.
+- **`since` is sb's clock against dockerd's:** with a remote TCP
+  `DOCKER_HOST`, clock skew can reopen the gap before the subscription
+  or replay older events.
 
 ## Whole-log search, save and print (the log viewer)
 
@@ -2836,7 +2842,15 @@ fails without clearing when no answer comes.
     follow as soon as the stream ends. When the stream is opened again
     while waiting, the name is resolved through the container list (a
     `start` may have come while it was down, as in a dockerd restart),
-    and a running container of that name is followed on.
+    and a running container of that name is followed on. dockerd
+    subscribes an events stream only after it has answered the request,
+    so each stream asks for the events since a time taken before it is
+    opened (before the list, when opened again): the daemon sends those
+    it holds (its last 256) first, so a `start` just before the
+    subscription isn't lost. One both listed and sent, or sent twice
+    (held and live: dockerd publishes an event after unlocking), is
+    followed once. A listing that fails is tried again after the retry
+    wait, the stream kept open (the maintainer, 2026-12-13).
   - A re-created container's older pages stop at the old container's
     creation when the new ID came from an event (it carries no creation
     time); the old container's log is gone with it, so this costs empty

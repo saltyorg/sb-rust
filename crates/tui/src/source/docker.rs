@@ -21,6 +21,20 @@
 //!   stream isn't missed: a `start` seen while following, with no `die`
 //!   after it, resumes the follow as soon as it ends. A stream that ends
 //!   or fails is opened again after 5 s.
+//! - **No start between:** dockerd subscribes an events stream only after
+//!   it has answered the request (`WriteHeader`, `Flush`, then
+//!   `SubscribeToEvents` in moby's
+//!   <https://github.com/moby/moby/blob/docker-v29.0.0/daemon/server/router/system/system_routes.go>),
+//!   and bollard sends the request only when the stream is first polled.
+//!   So each stream asks `since` a time taken before it is opened (sb-docker's
+//!   `events::starts_and_dies`): the daemon sends the events it holds from
+//!   then first, a `start` before the subscription among them. When a
+//!   stream is opened again while waiting, that time is taken before the
+//!   container list is read, so a start falls in one or the other. A
+//!   start sent twice (seen in the list, then held; or held and live, as
+//!   dockerd publishes an event after unlocking, `PublishMessage` in
+//!   <https://github.com/moby/moby/blob/docker-v29.0.0/daemon/events/events.go>)
+//!   is followed once.
 //!
 //! The run log gets each page (direction, count, `more_*`, time taken),
 //! follow start and stop, and every error; never a log's content (tui
@@ -117,7 +131,13 @@ fn spawn_with(
     outbox: Outbox,
 ) -> SourceHandle {
     SourceHandle::spawn(outbox, move |requests, outbox| {
-        let events = Some(open_starts_and_dies(&daemon, &container.name));
+        // From before the first tail: a container re-created while it is
+        // read has its start held for this stream.
+        let events = Some(open_starts_and_dies(
+            &daemon,
+            &container.name,
+            Timestamp::now(),
+        ));
         Adapter {
             daemon,
             container,
@@ -127,6 +147,7 @@ fn spawn_with(
             pace: None,
             follow: Follow::Off,
             restarted: None,
+            resumed: None,
             tail_failed: false,
             events,
             retry: None,
@@ -145,9 +166,10 @@ fn open_events(daemon: &Daemon) -> Events {
 }
 
 /// A viewer's events: its container's starts and dies, all it acts on
-/// (`Adapter::event`).
-fn open_starts_and_dies(daemon: &Daemon, name: &str) -> Events {
-    Box::pin(events::starts_and_dies(daemon, name))
+/// (`Adapter::event`), from `since` on. The daemon holds its last 256
+/// events (moby's `eventsLimit`), more than a gap of milliseconds sees.
+fn open_starts_and_dies(daemon: &Daemon, name: &str, since: Timestamp) -> Events {
+    Box::pin(events::starts_and_dies(daemon, name, since))
 }
 
 /// The follow: off, reading the log from a position on, or waiting for
@@ -191,6 +213,12 @@ struct Adapter {
     /// A `start` of the container seen while following, with no `die`
     /// after it: the ID to follow on as soon as the log stream ends.
     restarted: Option<String>,
+    /// The ID the follow went on in after the container's start, until a
+    /// `die`, the follow's stop or an events outage (which may have
+    /// swallowed the `die`): a `start` of it again is that start sent
+    /// twice (seen in the list, then among the events held since, or held
+    /// and live), not a restart.
+    resumed: Option<String>,
     /// The last request was a tail that failed.
     tail_failed: bool,
     events: Option<Events>,
@@ -250,7 +278,15 @@ impl Adapter {
                 }
                 Step::Retry => {
                     self.retry = None;
-                    self.events = Some(open_starts_and_dies(&self.daemon, &self.container.name));
+                    // Taken before the list is read: a start after it is
+                    // held for the stream, one before it is in the list.
+                    // A stream still open (only the list failed) already
+                    // covers everything since its own.
+                    if self.events.is_none() {
+                        let since = Timestamp::now();
+                        let name = &self.container.name;
+                        self.events = Some(open_starts_and_dies(&self.daemon, name, since));
+                    }
                     self.resolve().await
                 }
             };
@@ -537,6 +573,7 @@ impl Adapter {
         }
         self.follow = Follow::Off;
         self.restarted = None;
+        self.resumed = None;
     }
 
     /// A batch of the follow: its lines, then its error, which ends the
@@ -593,8 +630,9 @@ impl Adapter {
             recreated = id != self.container.id,
             "container started; following on"
         );
-        self.container.id = id;
+        self.container.id.clone_from(&id);
         self.follow_at(at);
+        self.resumed = Some(id);
         self.outbox.send(Event::Notice(Notice::Started))
     }
 
@@ -604,8 +642,13 @@ impl Adapter {
         }
         match (&event.action, &self.follow) {
             (Action::Start, Follow::Waiting { .. }) => return self.started(event.id),
-            (Action::Start, Follow::On { .. }) => self.restarted = Some(event.id),
-            (Action::Die, _) => self.restarted = None,
+            (Action::Start, Follow::On { .. }) if self.resumed.as_ref() != Some(&event.id) => {
+                self.restarted = Some(event.id);
+            }
+            (Action::Die, _) => {
+                self.restarted = None;
+                self.resumed = None;
+            }
             _ => {}
         }
         true
@@ -613,8 +656,11 @@ impl Adapter {
 
     /// While waiting, with the events stream open again: a `start` may
     /// have been missed while it was down (a dockerd restart starts its
-    /// containers before it serves events), so the name is resolved
-    /// again, and a running container with that name is followed on.
+    /// containers before it serves events, and the restarted daemon holds
+    /// none of the old one's events), so the name is resolved again, and a
+    /// running container with that name is followed on. A listing that
+    /// fails is tried again after the retry wait, the stream kept open, so
+    /// a start it sends meanwhile still resumes the follow.
     async fn resolve(&mut self) -> bool {
         if !matches!(self.follow, Follow::Waiting { .. }) {
             return true;
@@ -625,7 +671,8 @@ impl Adapter {
                 .into_iter()
                 .find(|row| row.name == self.container.name && row.state == "running"),
             Err(err) => {
-                tracing::warn!(error = %format!("{err:#}"), "container not resolved");
+                tracing::warn!(error = %format!("{err:#}"), "container not resolved; retrying");
+                self.retry = Some(Box::pin(tokio::time::sleep(self.settings.retry)));
                 None
             }
         };
@@ -644,6 +691,7 @@ impl Adapter {
     /// is in the workspace's lock.
     fn events_stopped(&mut self) {
         self.events = None;
+        self.resumed = None;
         self.retry = Some(Box::pin(tokio::time::sleep(self.settings.retry)));
     }
 }

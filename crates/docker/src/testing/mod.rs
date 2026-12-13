@@ -12,7 +12,7 @@ pub mod controller;
 mod events;
 mod logs;
 
-pub use events::container_event;
+pub use events::{container_event, container_event_at};
 pub use logs::{FakeEntry, FakeLog};
 
 use std::collections::{HashMap, HashSet};
@@ -189,9 +189,24 @@ pub struct Options {
     pub failing: HashSet<String>,
     /// Hold every inspect open until [`FakeEngine::release`].
     pub hold: bool,
+    /// Hold every container list open until [`FakeEngine::release`].
+    pub hold_lists: bool,
     /// The containers' logs, by ID (`/containers/{id}/logs`; an ID
     /// without one answers 404).
     pub logs: HashMap<String, FakeLog>,
+    /// Which events given before an `/events` request it gets.
+    pub replay: Replay,
+}
+
+/// Which events given before an `/events` request it gets. A request
+/// with `since` gets those at or after that time either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Replay {
+    /// Every one, so a test needn't wait for the request.
+    #[default]
+    Given,
+    /// Only those since its `since`, none without one, as dockerd.
+    Since,
 }
 
 impl Default for Options {
@@ -204,7 +219,9 @@ impl Default for Options {
             vanished: HashSet::new(),
             failing: HashSet::new(),
             hold: false,
+            hold_lists: false,
             logs: HashMap::new(),
+            replay: Replay::Given,
         }
     }
 }
@@ -226,6 +243,7 @@ struct Shared {
     events: Mutex<Vec<Value>>,
     /// Event streams end once they have sent every event.
     events_ended: AtomicBool,
+    held_lists: AtomicUsize,
     /// Sent on every append, event and end, to wake the streams waiting
     /// (`send_replace` notifies whether or not anyone waits,
     /// <https://docs.rs/tokio/1.54.1/tokio/sync/watch/struct.Sender.html#method.send_replace>).
@@ -246,6 +264,7 @@ impl Shared {
             ended: Mutex::new(HashSet::new()),
             events: Mutex::new(Vec::new()),
             events_ended: AtomicBool::new(false),
+            held_lists: AtomicUsize::new(0),
             changes: tokio::sync::watch::channel(()).0,
             panics: Panics::default(),
             options,
@@ -365,13 +384,25 @@ impl FakeEngine {
         self.shared.open.load(Ordering::SeqCst)
     }
 
+    /// How many lists are held open right now (`hold_lists`).
+    #[must_use]
+    pub fn held_lists(&self) -> usize {
+        self.shared.held_lists.load(Ordering::SeqCst)
+    }
+
     /// The most inspects that were open at once.
     #[must_use]
     pub fn peak_inspects(&self) -> usize {
         self.shared.peak.load(Ordering::SeqCst)
     }
 
-    /// Let held inspects answer, now and later ones too. `send_replace`
+    /// Hold inspects and lists again (with `hold` and `hold_lists`) until
+    /// the next [`FakeEngine::release`].
+    pub fn hold_again(&self) {
+        self.shared.release.send_replace(false);
+    }
+
+    /// Let held inspects and lists answer, now and later ones too. `send_replace`
     /// stores the value even while no inspect is waiting (`send` would
     /// drop it, <https://docs.rs/tokio/1.54.1/tokio/sync/watch/struct.Sender.html#method.send>).
     pub fn release(&self) {
@@ -422,6 +453,11 @@ impl FakeEngine {
     pub fn end_events(&self) {
         self.shared.events_ended.store(true, Ordering::SeqCst);
         self.shared.changes.send_replace(());
+    }
+
+    /// Keep later `/events` streams open again (dockerd back up).
+    pub fn resume_events(&self) {
+        self.shared.events_ended.store(false, Ordering::SeqCst);
     }
 }
 
@@ -588,15 +624,29 @@ fn version_answer(shared: &Shared, uri: &Uri, version: Option<&str>) -> Response
 }
 
 async fn list(State(shared): Fake, uri: Uri) -> Response {
+    record(&shared, &uri);
+    held_list(&shared).await;
     list_answer(&shared, &uri, None)
 }
 
 async fn list_at(State(shared): Fake, uri: Uri, Path(v): Path<String>) -> Response {
+    record(&shared, &uri);
+    held_list(&shared).await;
     list_answer(&shared, &uri, Some(&v))
 }
 
+/// A list waits for [`FakeEngine::release`] with `hold_lists`, counted
+/// while it does ([`FakeEngine::held_lists`]); it is recorded before.
+async fn held_list(shared: &Shared) {
+    if shared.options.hold_lists {
+        shared.held_lists.fetch_add(1, Ordering::SeqCst);
+        let mut released = shared.release.subscribe();
+        let _ = released.wait_for(|r| *r).await;
+        shared.held_lists.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn list_answer(shared: &Shared, uri: &Uri, version: Option<&str>) -> Response {
-    record(shared, uri);
     if let Some(refusal) = refused(shared, version) {
         return refusal;
     }
