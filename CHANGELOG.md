@@ -7,7 +7,7 @@ are tagged `X.Y.Z-rc.N`.
 
 ## [Unreleased]
 
-## [1.0.0] - unreleased
+## [1.0.0] - 2026-12-13
 
 The first release of sb in Rust. It replaces [sb-go](https://github.com/saltyorg/sb-go)
 with the same commands. [MIGRATING.md](MIGRATING.md) lists the changes
