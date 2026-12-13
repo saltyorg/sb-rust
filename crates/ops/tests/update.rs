@@ -49,7 +49,7 @@ struct World {
     releases: Releases,
     backups: tempfile::TempDir,
     /// The run is interrupted (a SIGTERM recorded) as the migrations
-    /// question is answered.
+    /// question is answered ([`answered`]).
     interrupt_at_confirm: std::cell::Cell<bool>,
     /// The completion refresh's root (never the host's `/usr` or `/etc`)
     /// and sb's stand-in executable in it.
@@ -290,14 +290,7 @@ impl World {
         let interrupt = self.interrupt_at_confirm.get().then(|| shutdown.clone());
         let confirm = move |question: &str, _table: &str| {
             record.lock().expect("confirmed").push(question.to_owned());
-            if let Some(shutdown) = &interrupt {
-                shutdown.signalled(15);
-            }
-            migrate.ok_or_else(|| PromptError::NoTerminal {
-                question: question.to_owned(),
-                reason: "no terminal".to_owned(),
-                flag: "--migrations",
-            })
+            answered(question, interrupt.as_ref(), migrate)
         };
         let mut lines = Lines {
             kept: Vec::new(),
@@ -326,6 +319,28 @@ impl World {
             lines: String::from_utf8_lossy(&lines.kept).into_owned(),
         }
     }
+}
+
+/// The migrations question's answer in the harness: with `interrupt`, a
+/// SIGTERM recorded as it is answered; then `migrate`, else, with
+/// `interrupt`, interrupted (term-ui's confirm when a signal ends the
+/// wait), else as with no terminal.
+fn answered(
+    question: &str,
+    interrupt: Option<&Shutdown>,
+    migrate: Option<bool>,
+) -> Result<bool, PromptError> {
+    if let Some(shutdown) = interrupt {
+        shutdown.signalled(15);
+        if migrate.is_none() {
+            return Err(PromptError::Interrupted);
+        }
+    }
+    migrate.ok_or_else(|| PromptError::NoTerminal {
+        question: question.to_owned(),
+        reason: "no terminal".to_owned(),
+        flag: "--migrations",
+    })
 }
 
 /// A run's `lines`: every byte kept, and, with `screen`, written on the
@@ -1422,6 +1437,38 @@ async fn an_interrupt_names_what_is_left_in_a_warning() {
         !ran.lines.contains("All migrations completed"),
         "{}",
         ran.lines
+    );
+}
+
+/// The migrations question itself interrupted (Ctrl-C, a hangup, a
+/// SIGTERM while it waits): nothing runs, the run ends with the
+/// question's own error, and a warning notice in the tree names every
+/// migration it offered, in order, as the lines that run them by hand,
+/// since the next update won't offer them (difference 43).
+#[tokio::test]
+async fn an_interrupted_migrations_question_names_every_migration() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    world.interrupt_at_confirm.set(true);
+    let flags = args(&["--reset-branch", "--skip-self-update"]);
+    let ran = world
+        .run_migrating(&flags, Ok(()), &[], None, &roomy(), None)
+        .await;
+    assert_eq!(ran.confirmed, [update::MIGRATIONS_QUESTION]);
+    assert_eq!(ran.error.as_deref(), Some("interrupted"), "{}", ran.screen);
+    in_order(
+        &ran.screen,
+        &[
+            "Checked for new announcements",
+            "! Migrations interrupted; to run by hand: sb install sandbox-migrate-b, sb install \
+             migrate-a",
+        ],
+    );
+    assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+    assert!(
+        !ran.screen.contains("Validating Saltbox configuration"),
+        "{}",
+        ran.screen
     );
 }
 

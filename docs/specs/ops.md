@@ -957,7 +957,9 @@ The maintainer's decisions of 2026-11-19 (decisions 40 and 41).
     migrations; Ctrl-C (130) or a signal ends the run there, after the
     warning `Migrations interrupted; to run by hand: ...` naming any it
     had to offer, since the next update won't (decision 22, difference
-    43; decided 2026-11-17);
+    43; decided 2026-11-17). *Amended 2026-12-13:* a viewer that fails
+    (its screen can't be set up, drawn or read) names them the same way,
+    then ends the run with its error;
   - otherwise: tui's inline Markdown output on stdout, each announcement
     under a heading `<Repo> Announcement - <Month D, YYYY>` (sb-go's
     title; the date as written when it doesn't parse), the message
@@ -976,6 +978,13 @@ The maintainer's decisions of 2026-11-19 (decisions 40 and 41).
   there), and the notice names the tags. The decision is a notice under
   the run's newest step (`Runner::info`, `Runner::warn`): `Migrations
   run: <repo> <tag>, ...` before they run, or the warning below.
+  *Amended 2026-12-13 (difference 43):* the question left without an
+  answer (Ctrl-C, a hangup or SIGTERM while it waits, its terminal
+  gone) runs none, and first names every one it offered, in order, in
+  the warning notice `Migrations interrupted; to run by hand: sb install
+  <tag>, sb install sandbox-<tag>, ...` and the run log, as after the
+  viewer; then the run ends with the question's own error, as before
+  (sb ends by the signal).
   - Run: the runner paused below (the playbooks are attached and write
     on the normal screen), then info `Starting migration execution`, for each `Running migration
     '<tag>' for <Repo> repository` and ansible's `run` (its playbook run
@@ -1461,6 +1470,10 @@ resolved paths are never logged.
     The next update won't offer them again, as their announcements are
     no longer new. sb-go named only the failed one, and nothing after an
     interrupt (the maintainer, 2026-11-17).
+    *Amended 2026-12-13:* the migrations question left without an
+    answer (Ctrl-C, a hangup, SIGTERM, no terminal mid-question) names
+    every migration it offered the same way before the run ends. sb-go
+    said nothing: its table stayed in the scrollback.
 
 `restore` (module build M76):
 44. `restore` refuses a decrypted file that isn't UTF-8 text as a wrong
@@ -2144,6 +2157,9 @@ the real services.
 22. `update` ends with the block and the hint of "What moved, and the
    closing hint", its tags only from an old cache entry valid for the
    commit before the pull, every case of decision 37 tested.
+23. *(Added 2026-12-13.)* An interrupted migrations question runs no
+   migration, names every one in order in the warning and the run log,
+   and ends with its own error; a failed viewer names them too.
 
 Announcement conditions (the maintainer, 2026-12-08; decision 52):
 78. Entries are gated by `conditions` (the announcement-conditions spec);

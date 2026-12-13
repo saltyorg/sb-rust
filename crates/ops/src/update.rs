@@ -509,8 +509,7 @@ async fn checkouts_onward(
     if !shown.is_empty() {
         if update.stdout_terminal {
             steps.pause_over();
-            let ending =
-                announcements::view(announcements::viewer_entries(listed), shutdown).await?;
+            let ending = announcements::view(announcements::viewer_entries(listed), shutdown).await;
             left_viewer(ending, &shown, steps)?;
         } else {
             steps.pause_below();
@@ -548,7 +547,9 @@ async fn checkouts_onward(
 ///
 /// # Errors
 ///
-/// The question unanswered; a migration that fails (`failed to execute
+/// The question unanswered (its own error, after the warning notice
+/// `Migrations interrupted; to run by hand: ...` naming every one); a
+/// migration that fails (`failed to execute
 /// migration '<tag>' for <Repo> repository (to run by hand: ...): ...`,
 /// exit 1, it and the ones after it named as the lines that run them by
 /// hand), or is interrupted (the same lines in a warning, then exec's
@@ -578,7 +579,18 @@ async fn migrations(
             steps.pause_over();
             let colour = sb_term_ui::colour_on(sb_term_ui::Stream::Stderr);
             let context = announcements::migrations_table(&pending, colour, None);
-            confirm(MIGRATIONS_QUESTION, &context)?
+            match confirm(MIGRATIONS_QUESTION, &context) {
+                Ok(approved) => approved,
+                // No answer (Ctrl-C, a hangup, no terminal mid-question):
+                // the alternate screen took the table with it, and the
+                // next update won't offer them again, so they are named
+                // first, as after the viewer (difference 43); the
+                // question's own error ends the run as before.
+                Err(err) => {
+                    warn_interrupted(steps, &pending);
+                    return Err(err.into());
+                }
+            }
         }
     };
     let named = named(&pending);
@@ -731,32 +743,41 @@ pub(crate) async fn run_pending(
 /// run by hand: ...`, decision 22 and difference 43), since the next
 /// update won't offer them again, in a warning notice of `steps`' tree:
 /// Ctrl-C with 130, as the viewer's other callers, a signal with the
-/// quiet exit cli-core ends by.
+/// quiet exit cli-core ends by. A viewer that failed (its screen
+/// couldn't be set up, drawn or read) names them the same way, then
+/// ends the run with its error.
 ///
 /// # Errors
 ///
-/// The ending.
+/// The ending, or the viewer's error.
 fn left_viewer(
-    ending: sb_tui::Ending,
+    ending: anyhow::Result<sb_tui::Ending>,
     shown: &[(Checkout, Vec<Announcement>)],
     steps: &mut Runner,
 ) -> anyhow::Result<()> {
-    if ending == sb_tui::Ending::Quit {
+    if matches!(ending, Ok(sb_tui::Ending::Quit)) {
         return Ok(());
     }
     let pending = announcements::migrations(shown);
     if !pending.is_empty() {
-        // A notice in the tree, printed at the run's end (decision 39).
-        let unrun = by_hand(&pending);
-        tracing::warn!(migrations = %unrun, "migrations interrupted");
-        steps.warn(format!("Migrations interrupted; to run by hand: {unrun}"));
+        warn_interrupted(steps, &pending);
     }
-    let code = if ending == sb_tui::Ending::Interrupted {
-        130
-    } else {
-        1
+    let code = match ending? {
+        sb_tui::Ending::Interrupted => 130,
+        _ => 1,
     };
     Err(Exit(code).into())
+}
+
+/// `pending`, none of them run, named in the warning notice
+/// `Migrations interrupted; to run by hand: ...` of `steps`' tree,
+/// printed at the run's end (decision 39), and in the run log: after the
+/// viewer was left by Ctrl-C or a signal or failed, or the migrations
+/// question was left without an answer.
+fn warn_interrupted(steps: &mut Runner, pending: &[Pending]) {
+    let unrun = by_hand(pending);
+    tracing::warn!(migrations = %unrun, "migrations interrupted");
+    steps.warn(format!("Migrations interrupted; to run by hand: {unrun}"));
 }
 
 /// The warning naming the migrations not run, `unrun` (the `sb install`
@@ -1500,6 +1521,56 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(planned(&checkout, None).await, Vec::<String>::new());
+    }
+
+    /// A viewer that fails names the migrations its new announcements
+    /// offered, in a warning notice of the tree, then ends the run with
+    /// its own error; closed with `q`, nothing is named.
+    #[tokio::test]
+    async fn a_failed_viewer_names_the_pending_migrations() {
+        let announcement = |tag: &str| Announcement {
+            date: "2026-11-01".to_owned(),
+            title: "Invented".to_owned(),
+            migration: announcements::Migration {
+                required: true,
+                tag: tag.to_owned(),
+            },
+            ..Announcement::default()
+        };
+        let shown = [
+            (Checkout::Saltbox, vec![announcement("migrate-a")]),
+            (Checkout::Sandbox, vec![announcement("migrate-b")]),
+        ];
+        let term = indicatif::InMemoryTerm::new(40, 200);
+        let options = sb_term_ui::Options {
+            target: sb_term_ui::Target::InMemory {
+                term: term.clone(),
+                colour: false,
+            },
+        };
+        let shutdown = Shutdown::new();
+        let mut steps = Runner::start("sb update", &shutdown, None, options);
+        steps
+            .step(Labels::new("Checking", "Checked"), async |_| Ok(()))
+            .await
+            .expect("step");
+        left_viewer(Ok(sb_tui::Ending::Quit), &shown, &mut steps).expect("closed");
+        let failed = left_viewer(Err(anyhow::anyhow!("no screen")), &shown, &mut steps);
+        assert_eq!(failed.expect_err("failed").to_string(), "no screen");
+        steps.finish();
+        let screen = term.contents();
+        assert!(
+            screen.contains(
+                "! Migrations interrupted; to run by hand: sb install migrate-a, sb install \
+                 sandbox-migrate-b"
+            ),
+            "{screen}"
+        );
+        assert_eq!(
+            screen.matches("Migrations interrupted").count(),
+            1,
+            "{screen}"
+        );
     }
 
     fn pending(repo: Checkout, tag: &str) -> Pending {

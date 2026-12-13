@@ -1016,6 +1016,40 @@ fn on_a_terminal_ctrl_c_in_the_viewer_ends_with_130() {
     assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
 }
 
+/// Ctrl-C at the migrations question, after `q` closed the viewer: no
+/// migration runs, sb ends by SIGINT, and the screen and the run log
+/// name every migration offered, in order, as the lines that run them by
+/// hand (ops difference 43).
+#[test]
+fn on_a_terminal_ctrl_c_at_the_migrations_question_names_them_in_the_run_log() {
+    if !root_gate::requested() {
+        return;
+    }
+    let (world, _) = migrations_world();
+    let sb = test_build();
+    let cmd = world.namespaced(Path::new(&sb), &["update", "--color=never"], &[]);
+    let mut pty = Pty::spawn(&cmd);
+    assert!(pty.showing(" NEW "), "{}", pty.text());
+    pty.send(b"q");
+    assert!(pty.showing("Run all migration tags?"), "{}", pty.text());
+    pty.send(b"\x03");
+    let status = pty.exit();
+    let text = pty.text();
+    assert_eq!(status.signal(), Some("Interrupt"), "{status:?}: {text:?}");
+    let named = "sb install sandbox-migrate-b, sb install migrate-a";
+    assert!(
+        text.contains(&format!("Migrations interrupted; to run by hand: {named}")),
+        "{text}"
+    );
+    let log = std::fs::read_to_string(world.dir.path().join("logs/sb.log")).expect("run log");
+    assert!(
+        log.lines()
+            .any(|line| line.contains("migrations interrupted") && line.contains(named)),
+        "{log}"
+    );
+    assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+}
+
 /// The viewer lists every announcement that applies, not only the new
 /// ones (tui spec, "Input"): one seen in an earlier update is listed
 /// beside the new one, which alone is marked (`· 1 new`, its ` NEW `

@@ -88,6 +88,11 @@ you could trip over.
   tags its pull added or removed, and how to apply the update (`sb
   install saltbox`, or `core` plus your apps). The run log keeps the
   commits and the tag changes.
+- **Migrations sb didn't run are named:** after a failed or interrupted
+  migration, Ctrl-C in the announcement viewer, or the `Run all
+  migration tags?` question left without an answer, a warning lists
+  each one as the `sb install` line that runs it, since the next update
+  won't offer them again.
 - **`sb update` asks before discarding local work** in the Saltbox and
   Sandbox checkouts: local commits, tracked changes (staged ones too,
   even when the file on disk matches the last commit) and untracked
