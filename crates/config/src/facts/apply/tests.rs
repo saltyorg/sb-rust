@@ -49,7 +49,8 @@ fn edit(role: &str, edit: Edit) -> Change {
 
 /// Answers that keep waiting (another test's child process can hold a
 /// copy of a lock's fd between its fork and exec) and never reload;
-/// `stop_after` stops the save after that many roles.
+/// `stopped` says yes from its call after `stop_after` (a role with a
+/// free lock asks twice: before it, and once its lock is taken).
 #[derive(Default)]
 struct Hooks {
     stop_after: Option<usize>,
@@ -373,8 +374,9 @@ fn a_stop_leaves_the_remaining_roles_unattempted() {
     fixture(&root, "a", "[x]\nk = v\n");
     fixture(&root, "b", "[x]\nk = v\n");
     let mut session = Session::open(&root).expect("open");
+    // Role a's two asks say no; the ask before b says stop.
     let mut hooks = Hooks {
-        stop_after: Some(1),
+        stop_after: Some(2),
         ..Hooks::default()
     };
     let outcomes = session.save(

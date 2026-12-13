@@ -210,12 +210,17 @@ pub struct Drift {
 pub trait SaveHooks {
     /// Called on each try while Saltbox holds `role`'s lock (the "waiting
     /// for Saltbox" dialog), with the time waited so far. A cancel from
-    /// the dialog, Ctrl+C included, is [`Wait::Cancel`].
+    /// the dialog, Ctrl+C included, is [`Wait::Cancel`]. The cancel must
+    /// make [`SaveHooks::stopped`] say yes too: that is what stops a save
+    /// whose next try gets the lock; [`Wait::Cancel`] only covers a
+    /// cancel that lands between the two calls.
     fn waiting(&mut self, role: &str, waited: Duration) -> Wait;
     /// Called when `role` changed on disk; the lock is released by then.
     fn drift(&mut self, role: &str, drift: &Drift) -> DriftChoice;
-    /// Whether to stop (Ctrl+C or SIGTERM): asked before each role and on
-    /// each try at a held lock; the role being committed finishes first.
+    /// Whether to stop (Ctrl+C or SIGTERM, or the waiting dialog's
+    /// cancel): asked before each role, on each try at a held lock and
+    /// once the lock is taken, before anything is written; the role being
+    /// committed finishes first.
     fn stopped(&mut self) -> bool;
 }
 
@@ -277,7 +282,8 @@ impl Session {
     }
 
     /// Takes `role`'s Saltbox lock, trying every 50 ms for up to the lock
-    /// timeout. `None`: the hooks cancelled the wait.
+    /// timeout. `None`: the hooks cancelled the wait, or said stop by the
+    /// time the lock was taken (the lock is released again).
     pub(super) fn lock_role(
         &self,
         role: &str,
@@ -307,6 +313,13 @@ impl Session {
                 return Ok(None);
             }
             std::thread::sleep(LOCK_POLL);
+        }
+        // A stop that came while the lock was being freed (during the
+        // sleep, or before an uncontended try) still stops the save:
+        // the lock is released with `fd`, and nothing is written.
+        if hooks.stopped() {
+            tracing::info!(role, "save stopped as the role lock was taken");
+            return Ok(None);
         }
         // The name must still be the file locked: Saltbox's module locks
         // whatever the name is when it opens it.

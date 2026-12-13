@@ -103,8 +103,10 @@ impl SaveHooks for Hooks {
         answer.recv().unwrap_or(DriftChoice::Cancel)
     }
 
+    /// A stop, or the waiting dialog's cancel: either ends the save before
+    /// the next write, also when the lock comes free in the same try.
     fn stopped(&mut self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        self.stop.load(Ordering::SeqCst) || self.cancel.load(Ordering::SeqCst)
     }
 }
 
@@ -177,7 +179,8 @@ impl Running {
         }
     }
 
-    /// The waiting dialog's Cancel: the wait ends at the next try.
+    /// The waiting dialog's Cancel: the wait ends at the next try, and
+    /// nothing more is written, even if that try gets the lock.
     pub(super) fn cancel_wait(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }

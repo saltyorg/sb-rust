@@ -1494,6 +1494,41 @@ fn a_held_lock_shows_the_waiting_dialog_and_cancels() {
     drop(lock);
 }
 
+/// Esc in the waiting dialog stops the save even when Saltbox frees the
+/// lock before the save's next try: nothing is written, for that role or
+/// a later one whose lock is free, and both keep their changes.
+#[test]
+fn esc_while_the_lock_frees_saves_nothing() {
+    let mut f = Fixture::new(&roles());
+    let lock = std::fs::File::create(f.dir.path().join("homepage.ini.lock")).expect("lock");
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).expect("flock");
+    select(&mut f.page, "theme");
+    press(&mut f.page, KeyCode::Char('d'));
+    select(&mut f.page, "jwt_secret");
+    press(&mut f.page, KeyCode::Char('d'));
+    press(&mut f.page, KeyCode::Char('s'));
+    press(&mut f.page, KeyCode::Enter);
+    f.wait_for_dialog();
+    assert!(matches!(f.page.popup, Popup::Waiting { .. }));
+    press(&mut f.page, KeyCode::Esc);
+    drop(lock);
+    f.settle();
+    assert_eq!(f.page.pending.len(), 2);
+    assert!(f.file("homepage").expect("file").contains("theme = dark\n"));
+    assert!(f.file("komodo").expect("file").contains("jwt_secret"));
+    for role in ["homepage", "komodo"] {
+        assert!(
+            shows(
+                &mut f.page,
+                100,
+                40,
+                &format!("{role}: not saved (the save stopped first); its changes kept")
+            ),
+            "{role}"
+        );
+    }
+}
+
 /// While a save runs, the page's keys do nothing.
 #[test]
 fn the_page_s_keys_wait_while_saving() {

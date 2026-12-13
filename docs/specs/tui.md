@@ -1293,7 +1293,12 @@ command can corrupt a file Saltbox owns or race Saltbox while it writes.
     Saltbox" dialog. It is taken for each role with staged changes when
     the user saves, in sorted role order, and released right after that
     role's commit (or its failure). Staging a change takes no lock, so
-    an open `sb fact` never blocks a Saltbox run.
+    an open `sb fact` never blocks a Saltbox run. A cancel from the
+    dialog, or a stop, that comes as the lock frees still stops the
+    save: both are checked again once the lock is taken, before
+    anything is written or deleted; the lock is then released, and that
+    role and those after it are Unattempted. A commit already started
+    finishes (the maintainer, 2026-12-13).
   - **Drift, checked at Save.** Once the role is locked, its bytes are
     compared with the snapshot taken at open. If they differ, or the
     file is gone, a "Before / On disk" dialog (tui-scrollview) offers

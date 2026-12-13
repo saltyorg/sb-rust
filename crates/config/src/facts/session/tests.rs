@@ -80,6 +80,9 @@ struct Hooks {
     cancel: bool,
     /// `stopped` says yes from its call after this many.
     stop_after: Option<usize>,
+    /// `stopped` says yes once a wait has been asked (a stop or cancel
+    /// that comes while the lock is being freed).
+    stop_on_wait: bool,
     stops_asked: usize,
     drift: DriftChoice,
     drifts: Vec<(String, Drift)>,
@@ -93,6 +96,7 @@ impl Default for Hooks {
             waits: 0,
             cancel: false,
             stop_after: None,
+            stop_on_wait: false,
             stops_asked: 0,
             drift: DriftChoice::Cancel,
             drifts: Vec::new(),
@@ -121,8 +125,10 @@ impl SaveHooks for Hooks {
 
     fn stopped(&mut self) -> bool {
         self.stops_asked += 1;
-        self.stop_after
-            .is_some_and(|after| self.stops_asked > after)
+        (self.stop_on_wait && self.waits > 0)
+            || self
+                .stop_after
+                .is_some_and(|after| self.stops_asked > after)
     }
 }
 
@@ -455,6 +461,130 @@ fn a_stop_ends_the_wait_for_a_held_lock() {
     );
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(hooks.waits, 0, "stopped before the dialog");
+}
+
+/// A stop (or the waiting dialog's cancel, which the screen reports as
+/// a stop too) that comes while Saltbox frees the lock still stops the
+/// save: the lock is taken on the next try, but nothing is written or
+/// deleted, the lock is released, and the role and those after it are
+/// Unattempted; a role saved before the wait stays Applied. The wait's
+/// hook frees the lock itself, so no timing is involved.
+#[test]
+fn a_stop_while_the_lock_frees_writes_and_deletes_nothing() {
+    for delete in [true, false] {
+        let (_dir, root) = temp_root();
+        for role in ["a", "b", "c"] {
+            fixture(&root, role, "[x]\nk = v\n");
+        }
+        let lock = root.join("b.ini.lock");
+        let mut saltbox = Some(saltbox_lock(&lock));
+        let mut session = open(&root);
+        let mut hooks = Hooks {
+            stop_on_wait: true,
+            on_wait: Box::new(move || drop(saltbox.take())),
+            ..Hooks::default()
+        };
+        let b = if delete {
+            Change::DeleteRole {
+                role: "b".to_owned(),
+            }
+        } else {
+            set("b", "x", "k", "w")
+        };
+        let outcomes = session.save(
+            &[set("a", "x", "k", "w"), b, set("c", "x", "k", "w")],
+            &mut hooks,
+        );
+        assert!(
+            matches!(outcomes["a"], RoleOutcome::Applied),
+            "delete {delete}: {outcomes:?}"
+        );
+        for role in ["b", "c"] {
+            assert!(
+                matches!(outcomes[role], RoleOutcome::Unattempted),
+                "delete {delete}, {role}: {outcomes:?}"
+            );
+        }
+        assert_eq!(hooks.waits, 1, "delete {delete}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.ini")).unwrap(),
+            "[x]\nk = w\n"
+        );
+        for role in ["b", "c"] {
+            assert_eq!(
+                std::fs::read_to_string(root.join(format!("{role}.ini"))).unwrap(),
+                "[x]\nk = v\n",
+                "delete {delete}, {role}"
+            );
+        }
+        assert!(!root.join("c.ini.lock").exists(), "c was never locked");
+        assert!(lock_is_free(&lock), "the lock is released");
+    }
+}
+
+/// A stop that comes just after a free lock is taken still stops the
+/// save: nothing is written, and the lock is released.
+#[test]
+fn a_stop_just_after_a_free_lock_is_taken_writes_nothing() {
+    let (_dir, root) = temp_root();
+    fixture(&root, "a", "[x]\nk = v\n");
+    let mut session = open(&root);
+    // The ask before the role says no; the one after its lock, stop.
+    let mut hooks = Hooks {
+        stop_after: Some(1),
+        ..Hooks::default()
+    };
+    let outcomes = session.save(&[set("a", "x", "k", "w")], &mut hooks);
+    assert!(
+        matches!(outcomes["a"], RoleOutcome::Unattempted),
+        "{outcomes:?}"
+    );
+    assert_eq!(hooks.waits, 0, "the lock was free");
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.ini")).unwrap(),
+        "[x]\nk = v\n"
+    );
+    assert!(
+        lock_is_free(&root.join("a.ini.lock")),
+        "the lock is released"
+    );
+}
+
+/// The control: a wait that ends with the lock freed, and no stop, saves
+/// the role, a write or a deletion.
+#[test]
+fn a_wait_that_ends_with_the_lock_freed_saves_the_role() {
+    for delete in [true, false] {
+        let (_dir, root) = temp_root();
+        fixture(&root, "a", "[x]\nk = v\n");
+        let lock = root.join("a.ini.lock");
+        let mut saltbox = Some(saltbox_lock(&lock));
+        let mut session = open(&root);
+        let mut hooks = Hooks {
+            on_wait: Box::new(move || drop(saltbox.take())),
+            ..Hooks::default()
+        };
+        let change = if delete {
+            Change::DeleteRole {
+                role: "a".to_owned(),
+            }
+        } else {
+            set("a", "x", "k", "w")
+        };
+        let outcomes = session.save(&[change], &mut hooks);
+        assert!(
+            matches!(outcomes["a"], RoleOutcome::Applied),
+            "delete {delete}: {outcomes:?}"
+        );
+        assert_eq!(hooks.waits, 1, "delete {delete}");
+        let file = std::fs::read_to_string(root.join("a.ini")).ok();
+        if delete {
+            assert_eq!(file, None);
+        } else {
+            assert_eq!(file.as_deref(), Some("[x]\nk = w\n"));
+        }
+        assert!(lock_is_free(&lock), "the lock is released");
+    }
 }
 
 // sb-go TestRoleLockTimeoutAndSidecarReplacement
