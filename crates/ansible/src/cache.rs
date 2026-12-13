@@ -357,6 +357,22 @@ impl TagCache {
         Ok(entry.tags)
     }
 
+    /// `repo`'s entry dropped and the file written, when it has one;
+    /// nothing written otherwise. `update`'s, before it lists a checkout
+    /// whose local changes it discarded (ops spec, step 9a): the entry
+    /// may hold the tags of local roles under the commit, and a listing
+    /// that then fails mustn't leave it valid.
+    ///
+    /// # Errors
+    ///
+    /// The write's.
+    pub fn forget(&mut self, repo: &Repo) -> anyhow::Result<()> {
+        if self.entries.remove(&key(repo)).is_none() {
+            return Ok(());
+        }
+        Ok(self.write()?)
+    }
+
     /// `repo`'s cached tags if valid for its checkout's HEAD, else that
     /// HEAD, for the rebuild.
     async fn lookup(
@@ -808,6 +824,28 @@ mod tests {
                 "sonarr-config"
             ])
         );
+    }
+
+    /// `forget` drops one repository's entry and writes the file, so a
+    /// later load has no entry for it; the other entries are kept, and
+    /// with no entry nothing is written.
+    #[test]
+    fn forget_drops_one_entry_and_writes_the_file() {
+        let dir = root_with(Some(SB_GO));
+        let mut cache = TagCache::load(dir.path());
+        let saltbox = Repo::saltbox(Path::new("/srv/git/saltbox"));
+        let sandbox = Repo::sandbox(Path::new("/opt/sandbox"));
+        cache.forget(&saltbox).expect("written");
+        assert_eq!(cache.entry(&saltbox), None);
+        let loaded = TagCache::load(dir.path());
+        assert_eq!(loaded.entry(&saltbox), None);
+        assert_eq!(loaded.entry(&sandbox), cache.entry(&sandbox));
+        assert!(loaded.entry(&sandbox).is_some());
+        // Nothing to drop: the file isn't written (here it couldn't be).
+        let gone = tempfile::tempdir().expect("temp dir");
+        let mut empty = TagCache::load(&gone.path().join("missing"));
+        empty.forget(&saltbox).expect("nothing to write");
+        assert!(!gone.path().join("missing").exists());
     }
 
     /// sb-go's file loads unchanged: each repository's entry by its path.

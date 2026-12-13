@@ -839,6 +839,16 @@ migrations question) and below for the migrations' playbooks.
      step).
    - **Ctrl-C** stops both listings (exec's group stop), and sb waits
      for both before it goes on to end.
+   - *Added 2026-12-13:* **local changes discarded** (its local changes
+     question accepted, or `--discard-local`) make the checkout due as
+     one left as it is, whether or not the pull moved it: an earlier
+     run that left it as it is cached the tags of its local roles under
+     its commit. Its entry is dropped from the file right after the git
+     phases (ansible's `forget`), before the runtime and the listing, so
+     a run that fails before the new entry is written leaves none valid;
+     and nothing is compared, so a local tag isn't shown as one the pull
+     removed. A clean checkout that didn't move keeps its entry and
+     isn't listed, as before.
 10. **Announcements after**, the diff, then the announcements shown and
     the migrations (below).
 11. **"Validating Saltbox configuration"**: validate-config's checks, as
@@ -2185,6 +2195,10 @@ the real services.
    whose announcements changed, with its own repository and commit; none
    when the file didn't change, the checkout was left as it is, or the
    comparison ran.
+25. *(Added 2026-12-13.)* Local changes discarded at the same HEAD are
+   listed again once; a failed listing then leaves no valid entry; a
+   discard with a pull that moves HEAD compares no old tags; a clean
+   unmoved checkout isn't listed.
 
 Announcement conditions (the maintainer, 2026-12-08; decision 52):
 78. Entries are gated by `conditions` (the announcement-conditions spec);

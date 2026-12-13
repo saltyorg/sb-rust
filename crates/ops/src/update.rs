@@ -877,6 +877,9 @@ struct Planned {
     notices: Vec<String>,
     /// Its git steps.
     git: Git,
+    /// Its update discards local changes (its local changes question
+    /// accepted, or `--discard-local`, with something to discard).
+    discards: bool,
 }
 
 /// A checkout's git steps.
@@ -916,6 +919,7 @@ async fn plan(
         let planned = Planned {
             notices: Vec::new(),
             git: Git::Left("--skip-git"),
+            discards: false,
         };
         return Ok(Ok((opened.repo, planned)));
     }
@@ -956,7 +960,11 @@ async fn plan(
             .await
         }
     };
-    let Decision { update, notice } = match decided {
+    let Decision {
+        update,
+        discards,
+        notice,
+    } = match decided {
         Ok(decision) => decision,
         // git couldn't read the checkout: its own step fails on it.
         Err(err) if err.downcast_ref::<sb_repo::RepoError>().is_some() => {
@@ -971,11 +979,13 @@ async fn plan(
         Planned {
             notices,
             git: Git::Update(branch),
+            discards,
         }
     } else {
         Planned {
             notices: notice.into_iter().collect(),
             git: Git::Left("declined"),
+            discards: false,
         }
     };
     Ok(Ok((opened.repo, planned)))
@@ -997,8 +1007,10 @@ struct Due {
     /// The HEAD its git phase read after the pull, which the entry
     /// records.
     head: String,
-    /// Left as it is: rebuilt always, nothing compared (decision 41).
-    left: bool,
+    /// Rebuilt always, compared with nothing: left as it is (decision
+    /// 41), or its local changes discarded, whose old entry may hold the
+    /// tags of local roles.
+    rebuild_only: bool,
     /// The old entry, when valid for the commit before the pull
     /// (decision 37), read before any rebuild writes over it.
     before: Option<Vec<String>>,
@@ -1091,7 +1103,7 @@ async fn tag_step(
 /// The step's quiet `Exit`.
 fn compared(cache: &mut Cache<'_>, due: &Due, done: Result<Vec<String>, Exit>) -> Result<(), Exit> {
     let after = done?;
-    if due.left {
+    if due.rebuild_only {
         return Ok(());
     }
     let name = due.checkout.name();
@@ -1149,21 +1161,30 @@ async fn checkouts_step(
             }
             let user = sb_config::user::saltbox_user(update.checkouts.root())
                 .context("error getting saltbox user")?;
-            let phases = git_phases(step, saltbox, sandbox, update, &user, cache).await?;
+            let [saltbox, sandbox] =
+                git_phases(step, saltbox, sandbox, update, &user, cache).await?;
+            // Decided before the runtime, so an entry a discard made stale
+            // is gone even if the runtime fails.
+            let dues = [
+                due(cache, update.checkouts, saltbox)?,
+                due(cache, update.checkouts, sandbox)?,
+            ];
             reconcile_runtime(step, update.python, Some(&user)).await?;
-            Ok(phases.map(|phase| due(cache, update.checkouts, phase)))
+            Ok(dues)
         })
         .await
 }
 
 /// What a checkout's git phase left: its HEAD before and after, whether
-/// it was left as it is, and its place in `pulled`.
+/// it was left as it is or its local changes discarded, and its place in
+/// `pulled`.
 #[derive(Debug)]
 struct Phase {
     checkout: Checkout,
     old: String,
     new: String,
     left: bool,
+    discarded: bool,
     at: usize,
 }
 
@@ -1217,15 +1238,16 @@ async fn git_phases(
         // (why not `collect::<Result<_, _>>`: it would stop at Saltbox's
         // failure, before Sandbox's finished pull).
         let checkouts = [
-            (Checkout::Saltbox, &saltbox.0),
-            (Checkout::Sandbox, &sandbox.0),
+            (Checkout::Saltbox, &saltbox.1),
+            (Checkout::Sandbox, &sandbox.1),
         ];
         let mut phases = Vec::new();
         let mut first = None;
-        for ((checkout, _), (old, ended)) in checkouts.into_iter().zip(olds.into_iter().zip(ended))
+        for ((checkout, planned), (old, ended)) in
+            checkouts.into_iter().zip(olds.into_iter().zip(ended))
         {
             match ended {
-                Ok(new) => phases.push(pulled(cache, checkout, old, new)),
+                Ok(new) => phases.push(pulled(cache, checkout, old, new, planned.discards)),
                 Err(exit) => {
                     first.get_or_insert(exit);
                 }
@@ -1279,7 +1301,7 @@ async fn phase(
                 .head(&step.token())
                 .await
                 .context("error getting new commit hash")?;
-            Ok(pulled(cache, checkout, old, new))
+            Ok(pulled(cache, checkout, old, new, planned.discards))
         }
         Git::Left(reason) => {
             let left = left_as_is(&repo, reason, &old, step).await?;
@@ -1297,6 +1319,7 @@ async fn phase(
                 new: old.clone(),
                 old,
                 left: true,
+                discarded: false,
                 at,
             })
         }
@@ -1317,8 +1340,14 @@ async fn old_head(repo: &Repo, step: &Step) -> anyhow::Result<String> {
 /// A finished pull, its HEAD after it read right after the fetch and
 /// reset (HEAD doesn't move in the runtime, and what moved is then known
 /// if the runtime fails: decision 38), recorded in `cache.pulled` and the
-/// run log.
-fn pulled(cache: &mut Cache<'_>, checkout: Checkout, old: String, new: String) -> Phase {
+/// run log; `discarded`, its local changes were discarded.
+fn pulled(
+    cache: &mut Cache<'_>,
+    checkout: Checkout,
+    old: String,
+    new: String,
+    discarded: bool,
+) -> Phase {
     tracing::info!(repo = checkout.name(), old = %old, new = %new, "checkout pulled");
     let at = cache.pulled.len();
     cache.pulled.push(Moved {
@@ -1334,6 +1363,7 @@ fn pulled(cache: &mut Cache<'_>, checkout: Checkout, old: String, new: String) -
         old,
         new,
         left: false,
+        discarded,
         at,
     }
 }
@@ -1344,28 +1374,44 @@ fn pulled(cache: &mut Cache<'_>, checkout: Checkout, old: String, new: String) -
 /// entry cached at another commit: that isn't sb-go's update rule. A
 /// checkout left as it is is rebuilt always (decision 41): its HEAD can't
 /// move, and its roles may have changed by hand; no tags are compared
-/// then. The old entry only when valid for the commit before the pull
-/// (decision 37), read before the rebuild writes over it.
-fn due(cache: &Cache<'_>, checkouts: &Checkouts, phase: Phase) -> Option<Due> {
+/// then. So is one whose local changes were discarded, moved or not: a
+/// run that left it as it is cached its local roles' tags under its
+/// commit, so its entry is dropped from the file first (a listing that
+/// then fails can't leave it valid) and compared with nothing (its local
+/// tags aren't shown as removed by the pull). Otherwise the old entry
+/// only when valid for the commit before the pull (decision 37), read
+/// before the rebuild writes over it.
+///
+/// # Errors
+///
+/// The tags cache that can't be written without the dropped entry.
+fn due(cache: &mut Cache<'_>, checkouts: &Checkouts, phase: Phase) -> anyhow::Result<Option<Due>> {
     let playbooks = checkouts.playbooks(phase.checkout);
+    let rebuild_only = phase.left || phase.discarded;
+    if phase.discarded {
+        cache
+            .tags
+            .forget(&playbooks)
+            .context("error dropping the tags cache's stale entry")?;
+    }
     let cached = cache
         .tags
         .entry(&playbooks)
         .is_some_and(|entry| !entry.tags.is_empty());
-    if !phase.left && phase.old == phase.new && cached {
-        return None;
+    if !rebuild_only && phase.old == phase.new && cached {
+        return Ok(None);
     }
-    let before = (!phase.left)
+    let before = (!rebuild_only)
         .then(|| cache.tags.fresh(&playbooks, &phase.old))
         .flatten();
-    Some(Due {
+    Ok(Some(Due {
         checkout: phase.checkout,
         playbooks,
         head: phase.new,
-        left: phase.left,
+        rebuild_only,
         before,
         at: phase.at,
-    })
+    }))
 }
 
 /// A checkout left as it is, for what moved (decisions 40 and 41): its

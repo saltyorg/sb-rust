@@ -51,6 +51,9 @@ pub(crate) struct Purpose<'a> {
 pub(crate) struct Decision {
     /// Whether the checkout's git steps run (false: left as it is).
     pub update: bool,
+    /// Whether they discard local changes: there was something to
+    /// discard and the update goes on.
+    pub discards: bool,
     /// The notice for the checkout's step, when there was anything to
     /// discard.
     pub notice: Option<String>,
@@ -100,6 +103,7 @@ pub(crate) fn decide_on(
     if discards.is_empty() {
         return Ok(Decision {
             update: true,
+            discards: false,
             notice: None,
         });
     }
@@ -130,6 +134,7 @@ pub(crate) fn decide_on(
     };
     Ok(Decision {
         update,
+        discards: update,
         notice: Some(notice),
     })
 }

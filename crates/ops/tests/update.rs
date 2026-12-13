@@ -751,6 +751,170 @@ async fn the_tags_are_kept_when_nothing_moved() {
     assert!(!ran.screen.contains("tags cache"), "{}", ran.screen);
 }
 
+/// The tag listings the stand-in saw for `playbook` (`saltbox.yml`).
+fn listings(world: &World, playbook: &str) -> usize {
+    world
+        .host
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with(&format!("ansible-playbook {playbook} ")))
+        .filter(|call| call.contains("--list-tags"))
+        .count()
+}
+
+/// A checkout left as it is (decision 41) is listed on every run, even
+/// with a valid entry for its unmoved HEAD: its roles may have changed
+/// by hand, and the new entry holds the tags of the files now there.
+#[tokio::test]
+async fn a_checkout_left_as_it_is_is_listed_on_every_run() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let head = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
+    let repo = Checkouts::new(&world.saltbox(), None).playbooks(Checkout::Saltbox);
+    let fresh = || TagCache::load(&world.saltbox()).fresh(&repo, &head);
+    let keep = args(&["--skip-git", "--skip-self-update"]);
+    let ran = world
+        .run(&keep, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert!(
+        fresh().is_some_and(|tags| !tags.is_empty()),
+        "{}",
+        ran.screen
+    );
+    let saltbox = listings(&world, "saltbox.yml");
+    std::fs::write(world.saltbox().join("tags.txt"), "edited-by-hand").expect("local tags");
+    let ran = world
+        .run(&keep, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(listings(&world, "saltbox.yml"), saltbox + 1);
+    assert_eq!(fresh().expect("cached"), ["edited-by-hand"]);
+    assert!(!ran.lines.contains("edited-by-hand"), "{}", ran.lines);
+}
+
+/// Local changes discarded at the same HEAD (step 9a): a run that left
+/// the checkout as it is cached the tags of its local files under HEAD's
+/// commit; the discard removes them, so its run lists again, once, and
+/// callers get the tags of the files now there. Sandbox, clean and
+/// unmoved, keeps its entry and isn't listed.
+#[tokio::test]
+async fn local_changes_discarded_at_the_same_head_are_listed_again() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let tags = world.saltbox().join("tags.txt");
+    std::fs::write(&tags, "local-only").expect("local tags");
+    let head = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
+    let repo = Checkouts::new(&world.saltbox(), None).playbooks(Checkout::Saltbox);
+    let fresh = || TagCache::load(&world.saltbox()).fresh(&repo, &head);
+    let keep = args(&["--skip-git", "--skip-self-update"]);
+    let ran = world
+        .run(&keep, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(fresh().expect("cached"), ["local-only"]);
+    let (saltbox, sandbox) = (
+        listings(&world, "saltbox.yml"),
+        listings(&world, "sandbox.yml"),
+    );
+    let reset = args(&[
+        "--discard-local",
+        "--migrations",
+        "skip",
+        "--skip-self-update",
+    ]);
+    let ran = world
+        .run(&reset, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert!(!tags.exists());
+    assert_eq!(
+        sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]),
+        head
+    );
+    assert_eq!(
+        fresh().expect("cached"),
+        DEFAULT_TAGS.split(", ").collect::<Vec<_>>(),
+        "{}",
+        ran.screen
+    );
+    assert_eq!(listings(&world, "saltbox.yml"), saltbox + 1);
+    assert_eq!(listings(&world, "sandbox.yml"), sandbox);
+}
+
+/// Local changes discarded with a pull that moves HEAD: the old entry,
+/// cached from the local files under the old commit, isn't compared, so
+/// its local tag isn't shown as one the pull removed; the range only.
+#[tokio::test]
+async fn a_discard_that_moves_head_compares_no_old_tags() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    std::fs::write(world.saltbox().join("tags.txt"), "local-only").expect("local tags");
+    let keep = args(&["--skip-git", "--skip-self-update"]);
+    let ran = world
+        .run(&keep, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    let old = short(&world.saltbox());
+    let remote = &world.sb.saltbox_remote;
+    let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
+    remote.commit("upstream.txt", "new\n");
+    let reset = args(&[
+        "--discard-local",
+        "--migrations",
+        "skip",
+        "--skip-self-update",
+    ]);
+    let ran = world
+        .run(&reset, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert!(
+        ran.lines.contains(&format!(
+            "\nSaltbox  {old} → {}\nSandbox  ",
+            short(&world.saltbox())
+        )),
+        "{}",
+        ran.lines
+    );
+    assert!(!ran.lines.contains("local-only"), "{}", ran.lines);
+}
+
+/// The same discard, its listing failing: the old entry, the local
+/// files' tags, is no longer offered as valid for HEAD.
+#[tokio::test]
+async fn a_failed_listing_after_a_discard_leaves_no_old_entry() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    std::fs::write(world.saltbox().join("tags.txt"), "local-only").expect("local tags");
+    let head = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
+    let repo = Checkouts::new(&world.saltbox(), None).playbooks(Checkout::Saltbox);
+    let fresh = || TagCache::load(&world.saltbox()).fresh(&repo, &head);
+    let keep = args(&["--skip-git", "--skip-self-update"]);
+    let ran = world
+        .run(&keep, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(fresh().expect("cached"), ["local-only"]);
+    world.host.fail("ansible-playbook");
+    let reset = args(&[
+        "--discard-local",
+        "--migrations",
+        "skip",
+        "--skip-self-update",
+    ]);
+    let ran = world
+        .run(&reset, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert!(
+        ran.screen.contains("✗ Updating Saltbox tags cache"),
+        "{}",
+        ran.screen
+    );
+    assert_eq!(fresh(), None);
+}
+
 /// An announcement the pull brings is new (ops spec, "Announcements"); an
 /// announcements file that can't be loaded is a warning naming it, that
 /// checkout's announcements skipped, the update completing (decision 23).

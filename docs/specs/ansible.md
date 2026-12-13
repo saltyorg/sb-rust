@@ -355,7 +355,9 @@ nothing from ops, so it lands here.
   announcement migrations). `update` reads `fresh(repo, head)` for the
   HEAD before its pull, before `refresh` writes over the entry, to tell
   which tags the pull added or removed (ops spec, "What moved, and the
-  closing hint").
+  closing hint"). *Added 2026-12-13:* `forget(repo)` drops one entry
+  and writes the file, before `update` lists a checkout whose local
+  changes it discarded (ops spec, step 9a).
 - **Both at once** (decision 22, the maintainer, 2026-11-22): when
   Saltbox's and Sandbox's rebuilds are both due and sb may run on 2 or
   more physical cores (host's `cores`, the rule python-env's probes
