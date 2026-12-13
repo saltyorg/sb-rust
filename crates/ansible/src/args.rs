@@ -69,7 +69,9 @@ pub struct InstallArgs {
     // decision 1).
     #[arg(short = 'v', long, action = clap::ArgAction::Count)]
     pub verbose: u8,
-    /// Skip cache validation and always perform tag checks
+    // sb-go's help said the opposite ("Skip cache validation and always
+    // perform tag checks"); the flag skips both (ansible spec, difference 20).
+    /// Skip the tag cache and tag validation
     #[arg(long)]
     pub no_cache: bool,
     /// Force disk space failure (debug)

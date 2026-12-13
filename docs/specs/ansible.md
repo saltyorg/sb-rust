@@ -63,8 +63,8 @@ or logged, and a broken cache rebuilds instead of failing.
 
 ### `sb install <tags>...`
 
-Flags (sb-go's names, short letters and help texts: the contract test
-checks them):
+Flags (sb-go's names, short letters and help texts, `--no-cache`'s
+reworded, difference 20: the contract test checks them):
 
 | Flag | clap | Passed to Ansible |
 |---|---|---|
@@ -449,6 +449,11 @@ nothing from ops, so it lands here.
     `install`'s check, when both are due on 2 or more physical cores.
     sb-go always lists one after the other (cmd/list.go:110-132,
     cmd/install.go:494).
+20. **`--no-cache`'s help reads `Skip the tag cache and tag validation`**
+    (the maintainer, 2026-12-13). sb-go's reads `Skip cache validation
+    and always perform tag checks`, the opposite of what the flag does in
+    both: it skips the cache and the tag checks. The contract test lists
+    the pair in `REWORDED`.
 
 ### Scope
 

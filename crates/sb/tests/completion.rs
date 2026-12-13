@@ -91,7 +91,7 @@ fn sb_gos_protocol_cases() {
             "flags after noun",
             &good,
             &["install", "plex", "--no"],
-            &["--no-cache\tSkip cache validation and always perform tag checks"],
+            &["--no-cache\tSkip the tag cache and tag validation"],
         ),
         (
             "extra variable value",

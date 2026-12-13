@@ -97,9 +97,11 @@ const EXTENSIONS: &[&str] = &[
 /// maintainer, 2026-11-18), and `sb bench`'s help, as bench is rewritten
 /// in Rust (the ops spec lists `command\tsb bench` as an extension; a
 /// rewording is the
-/// stricter check, as only the help text differs). Each is a difference
+/// stricter check, as only the help text differs), and `sb install
+/// --no-cache`'s help, which in sb-go said the opposite of what the flag
+/// does (the maintainer, 2026-12-13). Each is a difference
 /// in the spec that owns the command (python-env difference 15, ops
-/// differences 31, 1 and 15).
+/// differences 31, 1 and 15, ansible difference 20).
 const REWORDED: &[(&str, &str)] = &[
     (
         "command\tsb reinstall-python\tfalse\tReinstall the Python version used by Saltbox and related Ansible virtual environment using uv",
@@ -112,6 +114,10 @@ const REWORDED: &[(&str, &str)] = &[
     (
         "flag\tsb setup\tglobal\tverbose\tv\tswitch\tfalse\tEnable verbose output",
         "flag\tsb setup\tglobal\tverbose\tv\tswitch\ttrue\tEnable verbose output",
+    ),
+    (
+        "flag\tsb install\tlocal\tno-cache\t\tswitch\tfalse\tSkip cache validation and always perform tag checks",
+        "flag\tsb install\tlocal\tno-cache\t\tswitch\tfalse\tSkip the tag cache and tag validation",
     ),
     (
         "command\tsb bench\tfalse\tRuns bench.sh benchmark",

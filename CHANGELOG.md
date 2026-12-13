@@ -171,6 +171,9 @@ you could trip over.
   and update's migrations.
 - **The install script falls back to GitHub** when the release proxy's
   answer fails or is cut off; sb-go's parsed the partial answer.
+- **`sb install --no-cache`'s help says what it does:** "Skip the tag
+  cache and tag validation" (sb-go's said "always perform tag checks",
+  though the flag skipped them, as it still does).
 - **`-v`/`--verbose` no longer changes the output** of the commands that
   had it; it is accepted with a note, and the run log keeps the detail.
   `install` keeps `-v` to `-vvvv` for Ansible.

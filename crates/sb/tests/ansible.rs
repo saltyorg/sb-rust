@@ -932,7 +932,7 @@ fn install_help_lists_sb_gos_flags() {
         "Extra variables to pass to Ansible",
         "Tags to skip during Ansible playbook execution",
         "Increase verbosity level (can be used multiple times, e.g. -vvv)",
-        "Skip cache validation and always perform tag checks",
+        "Skip the tag cache and tag validation",
     ] {
         assert!(text.contains(line), "{text}");
     }
