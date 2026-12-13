@@ -7,7 +7,8 @@
 # release lists (fresh and --repair), an existing Saltbox root, the
 # options (-b as one argument to `sb setup`, -v not passed, a missing -b
 # value, an unknown option, -h), `sb setup`'s stdin and exit code, the
-# tag from the proxy or GitHub (an invalid one refused), the pinned
+# tag from the proxy or GitHub (an invalid one refused, a broken transfer's
+# partial body never parsed), the pinned
 # download URL, curl's https-only flags, and the downloaded file's checks
 # (size, ELF, the version line on stdout matching the tag, stderr aside).
 #
@@ -256,22 +257,35 @@ grep -Fq "Setup command failed" "$d/stderr" || fail "setup-fails: $(cat "$d/stde
 
 # The tag: the proxy's JSON, else GitHub's (spaced) JSON; a tag that
 # isn't a version is refused. Stand-in curl and wget on PATH record
-# their arguments and print what the case gives them.
+# their arguments and print what the case gives them, then exit with the
+# case's status for that source (0 by default; a transfer that breaks
+# after part of the body arrived prints it and exits non-zero, as curl's
+# 18 and wget's 4 do). The bodies are files, $dir/proxy.body and
+# $dir/github.body, which a case can replace.
 stub_fetch() {
-  local dir="$1" proxy="$2" github="$3" name
+  local dir="$1" name
   mkdir -p "$dir/bin"
+  printf '%s' "$2" >"$dir/proxy.body"
+  printf '%s' "$3" >"$dir/github.body"
   for name in curl wget; do
     cat >"$dir/bin/$name" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "$name \$*" >>'$dir/fetches'
 case "\$*" in
-  *svm.saltbox.dev*) printf '%s' '$proxy' ;;
-  *api.github.com*) printf '%s' '$github' ;;
+  *svm.saltbox.dev*) cat '$dir/proxy.body'; exit ${4:-0} ;;
+  *api.github.com*) cat '$dir/github.body'; exit ${5:-0} ;;
   *) exit 22 ;;
 esac
 EOF
     chmod +x "$dir/bin/$name"
   done
+}
+# get_latest_version in the world `$1` with `$2` (curl or wget) and
+# BETA_MODE `$3`: its status, then its stdout and stderr in the world.
+latest_in() {
+  local status=0
+  (PATH="$1/bin:$PATH" DOWNLOAD_TOOL=$2 BETA_MODE=$3 get_latest_version) >"$1/stdout" 2>"$1/stderr" || status=$?
+  echo "$status"
 }
 for tool in curl wget; do
   d=$(world "tag-proxy-$tool" 24.04)
@@ -316,6 +330,65 @@ for tool in curl wget; do
   stub_fetch "$d" '[{"tag_name":"1.0.0"},{"tag_name":"1.0.0-rc.2"}]' ''
   got=$(PATH="$d/bin:$PATH" DOWNLOAD_TOOL=$tool BETA_MODE=true get_latest_version 2>"$d/stderr")
   [[ $got == 1.0.0 ]] || fail "tag-beta-stable-$tool: got '$got'"
+done
+
+# A failed transfer counts as no answer, even when part of the body
+# arrived first: each body is read whole and parsed only when its fetch
+# succeeded, so the partial one is dropped and GitHub is asked, and the
+# lookup fails when GitHub's transfer fails too. A healthy proxy is the
+# only fetch; an empty answer from both fails; a large answer whose
+# picker stops reading early still counts. Each case with curl's and
+# wget's own status for a broken transfer.
+for tool in curl wget; do
+  broke=18
+  [[ $tool == curl ]] || broke=4
+  # Beta: a cut-off list holds the older 1.0.0 only; GitHub's whole list
+  # has 1.1.0-rc.3.
+  d=$(world "tag-partial-beta-$tool" 24.04)
+  stub_fetch "$d" '[{"tag_name":"1.0.0"},' '[{"tag_name":"1.0.0"},{"tag_name":"1.1.0-rc.3"}]' "$broke"
+  [[ $(latest_in "$d" "$tool" true) == 0 ]] || fail "tag-partial-beta-$tool: $(cat "$d/stderr")"
+  [[ $(cat "$d/stdout") == 1.1.0-rc.3 ]] || fail "tag-partial-beta-$tool: got '$(cat "$d/stdout")'"
+  grep -Fq "SVM proxy unavailable" "$d/stderr" || fail "tag-partial-beta-$tool: $(cat "$d/stderr")"
+  # Stable: the tag of a body cut after its tag_name isn't taken either.
+  d=$(world "tag-partial-stable-$tool" 24.04)
+  stub_fetch "$d" '{"tag_name":"v1.0.0","na' '{"tag_name":"v1.0.1","name":"x"}' "$broke"
+  [[ $(latest_in "$d" "$tool" false) == 0 ]] || fail "tag-partial-stable-$tool: $(cat "$d/stderr")"
+  [[ $(cat "$d/stdout") == v1.0.1 ]] || fail "tag-partial-stable-$tool: got '$(cat "$d/stdout")'"
+  # Both cut off after a tag: no tag, exit 1.
+  d=$(world "tag-partial-both-$tool" 24.04)
+  stub_fetch "$d" '[{"tag_name":"1.0.0"},' '[{"tag_name":"1.0.0"},{"tag_name":"1.1.0-rc.3"},' "$broke" "$broke"
+  [[ $(latest_in "$d" "$tool" true) == 1 ]] || fail "tag-partial-both-$tool: stdout '$(cat "$d/stdout")'"
+  [[ ! -s $d/stdout ]] || fail "tag-partial-both-$tool: stdout '$(cat "$d/stdout")'"
+  grep -Fq "Failed to fetch latest release version from both" "$d/stderr" || fail "tag-partial-both-$tool: $(cat "$d/stderr")"
+  # Both failing with no body (an HTTP error under curl -f): exit 1.
+  d=$(world "tag-fail-both-$tool" 24.04)
+  stub_fetch "$d" '' '' 22 22
+  [[ $(latest_in "$d" "$tool" false) == 1 ]] || fail "tag-fail-both-$tool: stdout '$(cat "$d/stdout")'"
+  [[ $(wc -l <"$d/fetches") == 2 ]] || fail "tag-fail-both-$tool: $(cat "$d/fetches")"
+  # Both answering with an empty body: exit 1.
+  d=$(world "tag-empty-both-$tool" 24.04)
+  stub_fetch "$d" '' ''
+  [[ $(latest_in "$d" "$tool" true) == 1 ]] || fail "tag-empty-both-$tool: stdout '$(cat "$d/stdout")'"
+  # A healthy proxy: its tag, GitHub never asked, no warning.
+  d=$(world "tag-healthy-$tool" 24.04)
+  stub_fetch "$d" '[{"tag_name":"1.0.0"},{"tag_name":"1.1.0-rc.3"}]' '[{"tag_name":"9.0.0"}]'
+  [[ $(latest_in "$d" "$tool" true) == 0 ]] || fail "tag-healthy-$tool: $(cat "$d/stderr")"
+  [[ $(cat "$d/stdout") == 1.1.0-rc.3 ]] || fail "tag-healthy-$tool: got '$(cat "$d/stdout")'"
+  [[ $(wc -l <"$d/fetches") == 1 ]] || fail "tag-healthy-$tool: $(cat "$d/fetches")"
+  [[ ! -s $d/stderr ]] || fail "tag-healthy-$tool: $(cat "$d/stderr")"
+  # A large stable answer from the proxy (about 3 MB, with many later
+  # tag_name lines): tag_from_json's `head -n 1` stops reading after the
+  # first, and the answer still counts, GitHub not asked.
+  d=$(world "tag-large-$tool" 24.04)
+  stub_fetch "$d" '' '{"tag_name":"v9.0.0"}'
+  awk 'BEGIN {
+    print "{\"tag_name\":\"v1.2.5\",\"assets\":["
+    for (i = 0; i < 150000; i++) print "{\"tag_name\":\"v0.0.1\"},"
+    print "{}]}"
+  }' >"$d/proxy.body"
+  [[ $(latest_in "$d" "$tool" false) == 0 ]] || fail "tag-large-$tool: $(cat "$d/stderr")"
+  [[ $(cat "$d/stdout") == v1.2.5 ]] || fail "tag-large-$tool: got '$(cat "$d/stdout")'"
+  [[ $(wc -l <"$d/fetches") == 1 ]] || fail "tag-large-$tool: $(cat "$d/fetches")"
 done
 d=$(world beta-option 24.04)
 (

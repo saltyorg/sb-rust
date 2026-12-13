@@ -169,6 +169,8 @@ you could trip over.
 - **A failed playbook exits with Ansible's own code** (sb-go exited 1), and
   Ctrl-C during one exits 99, Ansible's (sb-go exited 130): `sb install`
   and update's migrations.
+- **The install script falls back to GitHub** when the release proxy's
+  answer fails or is cut off; sb-go's parsed the partial answer.
 - **`-v`/`--verbose` no longer changes the output** of the commands that
   had it; it is accepted with a note, and the run log keeps the detail.
   `install` keeps `-v` to `-vvvv` for Ansible.

@@ -1692,7 +1692,10 @@ sb-go's `install.sh` plus `-b` (decided.md G-Q5):
 - sb-go's checks: root, an existing Saltbox root refused (except
   `--repair`), x86_64, setup's release list (24.04, 26.04) or the
   runtime list for `--repair`;
-- the latest tag through the svm proxy, then GitHub; the download from
+- the latest tag through the svm proxy, then GitHub when the proxy's
+  transfer fails or gives no tag (a transfer that breaks after part of
+  the body arrived is a failure, its partial body never parsed), exit 1
+  when neither gives one (the maintainer, 2026-12-13); the download from
   `https://github.com/saltyorg/<repo>/releases/download/<tag>/<asset>`
   only (decided.md D-Q2), retried, then the ELF and size check and `sb
   version` matching the tag; the repository is saltyorg/sb-rust, the

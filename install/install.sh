@@ -260,9 +260,22 @@ highest_tag() {
   done | sort -V -k1,1 | tail -n 1 | cut -d' ' -f2
 }
 
+# The tag `pick` (tag_from_json or highest_tag) finds in `url`'s body, or
+# a failure. The body is read whole and its fetch's status checked before
+# it is parsed: a transfer that breaks after part of the body arrived
+# fails, its partial body dropped (a cut-off release list can hold only
+# older tags). A here-string, not a pipe, feeds the picker, so a picker
+# that stops reading early (tag_from_json's `head`) can't fail the fetch.
+tag_from() { # url pick
+  local body
+  body=$(fetch "$1" 2>/dev/null) || return 1
+  "$2" <<<"${body}"
+}
+
 # The latest release's tag: the svm proxy first (cached, no rate limit),
-# then GitHub's API. With --beta, the highest of the release list,
-# prereleases included; else GitHub's latest stable release.
+# then GitHub's API when the proxy's fetch fails or gives no tag. With
+# --beta, the highest of the release list, prereleases included; else
+# GitHub's latest stable release.
 get_latest_version() {
   local version="" pick=tag_from_json
   local github_api_url="https://api.github.com/repos/${GITHUB_REPO}/releases/latest"
@@ -270,10 +283,10 @@ get_latest_version() {
     github_api_url="https://api.github.com/repos/${GITHUB_REPO}/releases"
     pick=highest_tag
   fi
-  version=$(fetch "https://svm.saltbox.dev/version?url=${github_api_url}" 2>/dev/null | "${pick}" || true)
+  version=$(tag_from "https://svm.saltbox.dev/version?url=${github_api_url}" "${pick}") || version=""
   if [[ -z ${version} ]]; then
     log_warn "SVM proxy unavailable, falling back to GitHub API"
-    version=$(fetch "${github_api_url}" 2>/dev/null | "${pick}" || true)
+    version=$(tag_from "${github_api_url}" "${pick}") || version=""
     if [[ -z ${version} ]]; then
       log_error "Failed to fetch latest release version from both SVM and GitHub API"
       exit 1
