@@ -743,7 +743,15 @@ pub async fn validate_file(
     checks: Checks,
 ) -> anyhow::Result<()> {
     let root = Root::new(&settings.root);
-    validate_checked(step, settings, &root, file, checks, None, None).await
+    validate_checked(step, settings, &root, file, checks, None, Before::default()).await
+}
+
+/// What motd.yml's migration left for the file's check: a current
+/// file's parse, and the notes its step showed, recorded first.
+#[derive(Default)]
+struct Before {
+    parsed: Option<Parsed>,
+    notes: Notes,
 }
 
 /// [`validate_file`], its outcome recorded in `results` when given, a
@@ -755,14 +763,15 @@ async fn validate_checked(
     file: File,
     checks: Checks,
     results: Option<&RefCell<Results>>,
-    parsed: Option<Parsed>,
+    before: Before,
 ) -> anyhow::Result<()> {
     let record = |result: FileResult| {
         if let Some(results) = results {
             results.borrow_mut().files.push(result);
         }
     };
-    let mut notes = Notes::of_copy(step, root, file);
+    let Before { parsed, mut notes } = before;
+    notes.append(Notes::of_copy(step, root, file));
     let ended = |outcome, detail, notes: Notes| FileResult {
         file: file.path,
         outcome,
@@ -863,6 +872,38 @@ struct Notes {
 }
 
 impl Notes {
+    /// `other`'s notices and warnings after these.
+    fn append(&mut self, other: Self) {
+        self.notices.extend(other.notices);
+        self.warnings.extend(other.warnings);
+    }
+
+    /// What motd.yml's migration shows under the file's step, in the
+    /// order shown: the notice naming the backup, a warning when the
+    /// folder couldn't be synced after it, or a warning when it failed.
+    fn of_migration(outcome: Result<Option<crate::migrate::Migrated>, String>) -> Self {
+        let mut notes = Self::default();
+        match outcome {
+            Ok(Some(migrated)) => {
+                notes.notices.push(format!(
+                    "Migrated motd.yml to the current format (backup: {})",
+                    escape_controls(&migrated.backup.display().to_string())
+                ));
+                if let Some(err) = migrated.unsynced {
+                    notes.warnings.push(format!(
+                        "motd.yml migrated, but its folder wasn't synced: {err}"
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "motd.yml not migrated");
+                notes.warnings.push(format!("motd.yml not migrated: {err}"));
+            }
+        }
+        notes
+    }
+
     /// The default copy's note ([`copy_missing`]), if any.
     fn of_copy(step: &mut Step, root: &Root<'_>, file: File) -> Self {
         let mut notes = Self::default();
@@ -920,8 +961,9 @@ fn copy_missing_in(step: &mut Step, root: &Root<'_>, file: File) -> Option<CopyN
 /// when it is in it and both its checks pass (`migrate::motd`), the
 /// original copied into `backups`: validate-config's and `sb update`'s
 /// way (motd spec, decision 4). A migration shows one notice under the
-/// file's step; a failed write a warning, the file then checked as it
-/// is.
+/// file's step, and a warning too when the folder couldn't be synced
+/// after it; a failed write a warning, the file then checked as it is.
+/// The record gets the same notice and warnings.
 ///
 /// # Errors
 ///
@@ -948,21 +990,19 @@ async fn validate_file_into(
     backups: &Path,
     results: Option<&RefCell<Results>>,
 ) -> anyhow::Result<()> {
-    let mut parsed = None;
+    let mut before = Before::default();
     if file.path == crate::migrate::MOTD.path {
-        match crate::migrate::motd(settings, backups, &mut parsed) {
-            Ok(Some(backup)) => step.info(format!(
-                "Migrated motd.yml to the current format (backup: {})",
-                escape_controls(&backup.display().to_string())
-            )),
-            Ok(None) => {}
-            Err(err) => {
-                tracing::warn!(error = %err, "motd.yml not migrated");
-                step.warn(format!("motd.yml not migrated: {err}"));
-            }
+        // The same notes on the screen and in the record (`--json`).
+        let outcome = crate::migrate::motd(settings, backups, &mut before.parsed);
+        before.notes = Notes::of_migration(outcome);
+        for notice in &before.notes.notices {
+            step.info(notice.as_str());
+        }
+        for warning in &before.notes.warnings {
+            step.warn(warning.as_str());
         }
     }
-    validate_checked(step, settings, root, file, checks, results, parsed).await
+    validate_checked(step, settings, root, file, checks, results, before).await
 }
 
 /// A check under `step`, ended early when the step is cancelled (Ctrl-C,
@@ -1548,6 +1588,115 @@ mod tests {
             urlless
         );
         assert!(!root.path().join("backups").exists());
+    }
+
+    /// motd.yml's entry in the `--json` document of a recorded run over
+    /// `root`, parsed back from the serialized line.
+    async fn motd_json(root: &std::path::Path) -> serde_json::Value {
+        let (_, results) = record_on(root, &healthy()).await;
+        let document: serde_json::Value =
+            serde_json::from_str(&render_json(&results)).expect("JSON");
+        document["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .find(|file| file["file"] == "motd.yml")
+            .expect("motd.yml's entry")
+            .clone()
+    }
+
+    /// A migration reaches the `--json` record: one notice naming the
+    /// backup, as its step shows it (config spec, `--json`'s `notices`).
+    /// The next run finds the file current: no notice.
+    #[tokio::test]
+    async fn an_old_motd_yml_s_migration_is_in_the_json_record() {
+        let root = saltbox_root("valid").expect("root");
+        let old = "plex:\n  - name: Plex\n    url: http://plex:32400\n    token: plex-token-zz\n";
+        write(root.path(), "motd.yml", old);
+        let motd = motd_json(root.path()).await;
+        assert_eq!(motd["outcome"], "validated", "{motd}");
+        let backups: Vec<_> = std::fs::read_dir(root.path().join("backups"))
+            .expect("backups")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        let [backup] = backups.as_slice() else {
+            panic!("one backup: {backups:?}");
+        };
+        assert_eq!(std::fs::read_to_string(backup).expect("backup"), old);
+        assert_eq!(
+            motd["notices"],
+            serde_json::json!([format!(
+                "Migrated motd.yml to the current format (backup: {})",
+                backup.display()
+            )]),
+            "{motd}"
+        );
+        assert_eq!(motd["issues"], serde_json::json!([]), "{motd}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("motd.yml")).expect("read"),
+            "plex:\n  instances:\n    - name: Plex\n      url: http://plex:32400\n      token: plex-token-zz\n"
+        );
+        let again = motd_json(root.path()).await;
+        assert_eq!(again["outcome"], "validated", "{again}");
+        assert!(again.get("notices").is_none(), "{again}");
+    }
+
+    /// A migration that fails is a warning in the `--json` record too,
+    /// once, beside the old file's issues.
+    #[tokio::test]
+    async fn a_failed_migration_is_a_warning_in_the_json_record() {
+        let root = saltbox_root("valid").expect("root");
+        let old = "plex:\n  - name: Plex\n    url: http://plex:32400\n    token: plex-token-zz\n";
+        write(root.path(), "motd.yml", old);
+        write(root.path(), "backups", "");
+        let motd = motd_json(root.path()).await;
+        assert_eq!(motd["outcome"], "failed", "{motd}");
+        let warnings: Vec<&str> = motd["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .filter(|issue| issue["severity"] == "warning")
+            .map(|issue| issue["message"].as_str().expect("message"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{motd}");
+        assert!(warnings[0].starts_with("motd.yml not migrated: "), "{motd}");
+        assert!(motd.get("notices").is_none(), "{motd}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("motd.yml")).expect("read"),
+            old
+        );
+    }
+
+    /// A migration whose folder sync failed after the rename is shown and
+    /// recorded as done, with a warning about the sync, never as "not
+    /// migrated"; a failed one is only the warning; none, nothing.
+    #[test]
+    fn a_migration_s_notes_tell_an_unsynced_folder_from_a_failure() {
+        let unsynced = Notes::of_migration(Ok(Some(crate::migrate::Migrated {
+            backup: "/x/backups/motd.yml.s".into(),
+            unsynced: Some("/x: Input/output error (os error 5)".into()),
+        })));
+        assert_eq!(
+            unsynced.notices,
+            ["Migrated motd.yml to the current format (backup: /x/backups/motd.yml.s)"]
+        );
+        assert_eq!(
+            unsynced.warnings,
+            [
+                "motd.yml migrated, but its folder wasn't synced: /x: Input/output error (os error 5)"
+            ]
+        );
+        let failed = Notes::of_migration(Err("/x/motd.yml: refused".into()));
+        assert_eq!(failed.notices, Vec::<String>::new());
+        assert_eq!(
+            failed.warnings,
+            ["motd.yml not migrated: /x/motd.yml: refused"]
+        );
+        let none = Notes::of_migration(Ok(None));
+        assert_eq!(
+            (none.notices, none.warnings),
+            (Vec::<String>::new(), Vec::<String>::new())
+        );
     }
 
     /// A migration that can't write its backup is a warning; the file is

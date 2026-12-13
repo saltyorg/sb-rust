@@ -322,12 +322,22 @@ fn same_values(old: &Node, new: &Node, sections: &[&str]) -> bool {
     true
 }
 
+/// A migration done: motd.yml replaced and its original backed up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Migrated {
+    /// The original's copy.
+    pub(crate) backup: PathBuf,
+    /// Why the Saltbox root's folder couldn't be synced after the rename:
+    /// the new file is in place, but may not survive a crash.
+    pub(crate) unsynced: Option<String>,
+}
+
 /// motd.yml under `settings`' root migrated when its [`plan`] says so:
 /// the original copied into `backups`, then the new text written in its
-/// place atomically, with the original's owner and mode. The backup's
-/// path when it was migrated; none when there is no file, it isn't a
-/// regular file, or the plan keeps it (the reason logged). A file in the
-/// current format leaves its text and parse in `parsed`, for its check.
+/// place atomically, with the original's owner and mode. [`Migrated`]
+/// when it was migrated; none when there is no file, it isn't a regular
+/// file, or the plan keeps it (the reason logged). A file in the current
+/// format leaves its text and parse in `parsed`, for its check.
 ///
 /// # Errors
 ///
@@ -338,7 +348,7 @@ pub(crate) fn motd(
     settings: &Settings,
     backups: &Path,
     parsed: &mut Option<Parsed>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<Migrated>, String> {
     let stamp = jiff::Timestamp::now()
         .strftime("%Y%m%dT%H%M%SZ")
         .to_string();
@@ -351,7 +361,21 @@ fn motd_stamped(
     backups: &Path,
     stamp: &str,
     parsed: &mut Option<Parsed>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<Migrated>, String> {
+    motd_synced(settings, backups, stamp, parsed, |root| {
+        Ok(rustix::fs::fsync(root)?)
+    })
+}
+
+/// [`motd_stamped`] with the Saltbox root's folder synced by `sync` after
+/// the rename (the tests' failing one).
+fn motd_synced(
+    settings: &Settings,
+    backups: &Path,
+    stamp: &str,
+    parsed: &mut Option<Parsed>,
+    sync: impl FnOnce(&OwnedFd) -> std::io::Result<()>,
+) -> Result<Option<Migrated>, String> {
     // The Saltbox root as one handle, not followed through a link: every
     // step on motd.yml goes through it, so the folder can't be swapped
     // for a link meanwhile (its parent may be the Saltbox user's).
@@ -386,7 +410,16 @@ fn motd_stamped(
     write(&root, &new_text, &original, stamp)
         .map_err(|err| format!("{}: {err}", escape_controls(&path.display().to_string())))?;
     tracing::info!(backup = %backup.display(), "motd.yml migrated to the current format");
-    Ok(Some(backup))
+    // The rename is done: a failed sync of the folder is reported as
+    // that, not as a file left unmigrated.
+    let unsynced = sync(&root).err().map(|err| {
+        tracing::warn!(error = %err, "motd.yml's folder not synced after the migration");
+        format!(
+            "{}: {err}",
+            escape_controls(&settings.root.display().to_string())
+        )
+    });
+    Ok(Some(Migrated { backup, unsynced }))
 }
 
 /// motd.yml as it was read: its text, owner and mode, and what tells
@@ -597,8 +630,8 @@ fn parent_folder(folder: &Path) -> std::io::Result<OwnedFd> {
 /// `text` written over motd.yml in `root` atomically: a new temporary
 /// file beside it (`O_EXCL`, never through a link), given the original's
 /// owner and mode and synced, renamed over it only if it is still the
-/// file read, then the folder synced; the temporary file removed on any
-/// failure. Why not tempfile's `NamedTempFile`: it works by path, where
+/// file read; the temporary file removed on any failure. The caller
+/// syncs the folder. Why not tempfile's `NamedTempFile`: it works by path, where
 /// root must stay on the folder's handle (the Saltbox user may own its
 /// parent), and it has no constructor for a folder handle.
 fn write(root: &OwnedFd, text: &str, original: &Original, stamp: &str) -> std::io::Result<()> {
@@ -638,7 +671,7 @@ fn write(root: &OwnedFd, text: &str, original: &Original, stamp: &str) -> std::i
         let _ = rustix::fs::unlinkat(root, temporary.as_str(), AtFlags::empty());
         return Err(err);
     }
-    Ok(rustix::fs::fsync(root)?)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1020,7 +1053,7 @@ mod tests {
         };
         let inode = fs::metadata(&path).expect("meta").ino();
         let backups = root.path().join("opt/saltbox/backups");
-        let backup = motd_stamped(
+        let migrated = motd_stamped(
             &settings(root.path()),
             &backups,
             "20261115T120000Z",
@@ -1028,7 +1061,14 @@ mod tests {
         )
         .expect("migrated")
         .expect("a backup");
-        assert_eq!(backup, backups.join("motd.yml.20261115T120000Z"));
+        assert_eq!(
+            migrated,
+            Migrated {
+                backup: backups.join("motd.yml.20261115T120000Z"),
+                unsynced: None,
+            }
+        );
+        let backup = migrated.backup;
         assert_eq!(fs::read_to_string(&backup).expect("backup"), T1);
         let saltbox = root.path().join("opt/saltbox");
         for (made, mode, by) in [
@@ -1067,6 +1107,32 @@ mod tests {
         assert_eq!(fs::read_dir(&backups).expect("list").count(), 1);
     }
 
+    /// A folder sync that fails after the rename is reported as that:
+    /// the file is migrated and backed up, not "not migrated".
+    #[test]
+    fn a_failed_folder_sync_after_the_rename_still_reports_the_migration() {
+        let root = root(T1);
+        let backups = root.path().join("backups");
+        let migrated = motd_synced(&settings(root.path()), &backups, "s", &mut None, |_| {
+            Err(std::io::Error::from_raw_os_error(Errno::IO.raw_os_error()))
+        })
+        .expect("migrated")
+        .expect("a backup");
+        assert_eq!(migrated.backup, backups.join("motd.yml.s"));
+        assert_eq!(fs::read_to_string(&migrated.backup).expect("backup"), T1);
+        let unsynced = migrated.unsynced.expect("the sync's error");
+        assert!(
+            unsynced.starts_with(&format!("{}: ", root.path().display())),
+            "{unsynced}"
+        );
+        assert!(unsynced.contains("os error 5"), "{unsynced}");
+        let new = fs::read_to_string(root.path().join("motd.yml")).expect("new");
+        assert!(
+            new.contains("plex:\n  instances:\n    - name: Plex\n"),
+            "{new}"
+        );
+    }
+
     /// A set-id or sticky bit isn't carried to the backup or the file.
     #[test]
     fn only_the_permission_bits_are_carried() {
@@ -1077,7 +1143,8 @@ mod tests {
         let backups = root.path().join("backups");
         let backup = motd_stamped(&settings(root.path()), &backups, "s", &mut None)
             .expect("migrated")
-            .expect("a backup");
+            .expect("a backup")
+            .backup;
         for made in [&backup, &path] {
             let meta = fs::metadata(made).expect("meta");
             assert_eq!(meta.mode() & 0o7777, 0o640, "{}", made.display());

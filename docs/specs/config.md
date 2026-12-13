@@ -489,15 +489,18 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   - **A file:** `file` (as the table names it), `outcome`, `issues`,
     and `notices` when it has any (*added 2026-11-20*): the info
     notices its step showed, each a string (a default copied in, a
-    schema the host's Saltbox doesn't have).
+    schema the host's Saltbox doesn't have, motd.yml migrated with its
+    backup's path: one per migration) (the maintainer, 2026-12-13).
     - `outcome` is `validated` (no issue, its checks passed), `skipped`
       (an optional file not there; `reason`, the notice's text) or
       `failed` (an issue, a failed check, or a file or schema that
       couldn't be read: `error`, the block's text).
     - Each issue: `file`, `line`, `column`, `path` (the dotted key, `""`
       for the file itself), `severity` (`error`) and `message`. A
-      warning of the parse is an issue with `severity` `warning`,
-      `line` and `column` `null` and `path` `""`.
+      warning of the parse, or one its step showed (a default not
+      copied, motd.yml not migrated, its folder not synced after the
+      migration), is an issue with `severity` `warning`, `line` and
+      `column` `null` and `path` `""`.
   - **A check:** `check` (`cloudflare`, `dockerhub`), `outcome`
     (`validated`; `skipped`, with `reason`: no credentials set, or a
     value it reads has an issue, `Cloudflare check skipped: fix
