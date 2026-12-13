@@ -15,7 +15,7 @@
 //! (<https://docs.rs/bollard/0.21.1/bollard/struct.Docker.html#method.logs>),
 //! with `timestamps` on; the RFC 3339 prefix is parsed with jiff.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -257,13 +257,17 @@ async fn read(
 /// A tail can begin in the middle of entries sharing one time, and would
 /// count their ordinals from the wrong one; every other read counts them
 /// from the first. So [`TAIL_EXTRA`] entries more are read: when fewer
-/// come back, the read is the whole log, counted from its start. Else,
-/// when the last of them on the first's stream ends a line and none shares
-/// the first's time, nothing cut off shares it either (the daemon sends a
-/// log in time order, but for an entry or two stored out of it, the
-/// platform note). Otherwise that time's second is read again and the
-/// tail's first entries are numbered after the ones it cut off (the
-/// daemon's order is stable across reads, the platform note). The second
+/// come back, the read is the whole log, counted from its start. Else the
+/// page is clean when, on each of its streams, the last of the entries
+/// read before it ends a line, and none of them shares a time with the
+/// page: nothing cut off can then share a page entry's time either (the
+/// daemon sends a log in time order, but for an entry or two stored out of
+/// it, the platform note). Otherwise every time the page may share with
+/// what was cut off ([`cut_times`]) is read again, in one window, and each
+/// such time's entries in the page are numbered after the ones cut off
+/// (the daemon's order is stable across reads, the platform note). A long
+/// line's parts share its time, and the other stream's lines can come
+/// between them, so a cut time need not be the page's first. The second
 /// read is a `since` window, which the daemon answers by passing over the
 /// whole log: 0.56 s of its CPU on a log at Saltbox's cap, before the
 /// first page shows (perf round 5, item 4).
@@ -296,53 +300,70 @@ pub async fn tail(daemon: &Daemon, id: &str, n: usize) -> anyhow::Result<Vec<Log
         let earlier = u32::try_from(earlier).unwrap_or(u32::MAX);
         line.position.ordinal = line.position.ordinal.saturating_sub(earlier);
     }
-    let Some(first) = found.first() else {
+    let cut = cut_times(&extra, &found);
+    let (Some(&from), Some(&to)) = (cut.keys().next(), cut.keys().next_back()) else {
         return Ok(found);
     };
-    if starts_clean(&extra, first) {
-        return Ok(found);
-    }
-    let first = first.position.time_ns;
-    let mut total: u32 = 0;
+    let mut totals = cut;
     let window = options()
-        .since(api_secs(floor_secs(first)))
-        .until(api_secs(ceil_secs(first)))
+        .since(api_secs(floor_secs(from)))
+        .until(api_secs(ceil_secs(to)))
         .build();
     read(daemon, id, window, |line| {
-        if line.position.time_ns == first {
-            total += 1;
+        if let Some(total) = totals.get_mut(&line.position.time_ns) {
+            *total += 1;
         }
         ControlFlow::Continue(())
     })
     .await?;
-    let cut = found
-        .iter()
-        .take_while(|line| line.position.time_ns == first)
-        .count();
-    // Saturating: an entry of a later second stored before the rest of this
-    // time stops the window's read early (`until` is one-sided), and the
-    // count comes short; the tail then keeps its own numbers.
-    let skipped = total.saturating_sub(u32::try_from(cut).unwrap_or(u32::MAX));
-    for line in &mut found[..cut] {
-        line.position.ordinal += skipped;
+    for (time, total) in totals {
+        let held = found
+            .iter()
+            .filter(|line| line.position.time_ns == time)
+            .count();
+        // The page is the log's end, so its entries of this time are the
+        // last `held` of the `total`. Saturating: an entry of a later
+        // second stored before the rest of this time stops the window's
+        // read early (`until` is one-sided), and the count comes short;
+        // the page then keeps its own numbers.
+        let skipped = total.saturating_sub(u32::try_from(held).unwrap_or(u32::MAX));
+        for line in found
+            .iter_mut()
+            .filter(|line| line.position.time_ns == time)
+        {
+            line.position.ordinal += skipped;
+        }
     }
     Ok(found)
 }
 
-/// Whether nothing cut off before `first`, the first of a tail, can share
-/// its time, judged from the entries read before it: the last of them on
-/// its stream ends a line (so `first` starts one, not a later part of a
-/// long line), and none has its time.
-fn starts_clean(before: &[LogLine], first: &LogLine) -> bool {
-    let line_start = before
+/// The times of a tail's `page` that entries cut off before it may share,
+/// judged from the entries read before it (`before`), each with a count
+/// of zero for [`tail`]'s window to fill: every page time one of them has,
+/// and, on each stream whose last entry before the page ends no line (or
+/// that has none there), the time of the page's first entry on it, which
+/// may be a later part of a long line. Empty when the page is clean.
+fn cut_times(before: &[LogLine], page: &[LogLine]) -> BTreeMap<i128, u32> {
+    let mut times: BTreeMap<i128, u32> = page
         .iter()
-        .rev()
-        .find(|line| line.stream == first.stream)
-        .is_some_and(|line| line.bytes.last() == Some(&b'\n'));
-    line_start
-        && !before
+        .map(|line| line.position.time_ns)
+        .filter(|&time| before.iter().any(|b| b.position.time_ns == time))
+        .map(|time| (time, 0))
+        .collect();
+    for stream in [LogStream::Stdout, LogStream::Stderr, LogStream::Tty] {
+        let Some(first) = page.iter().find(|line| line.stream == stream) else {
+            continue;
+        };
+        let line_start = before
             .iter()
-            .any(|line| line.position.time_ns == first.position.time_ns)
+            .rev()
+            .find(|line| line.stream == stream)
+            .is_some_and(|line| line.bytes.last() == Some(&b'\n'));
+        if !line_start {
+            times.insert(first.position.time_ns, 0);
+        }
+    }
+    times
 }
 
 /// The first window for [`older`] just before a page of `lines` (in log
@@ -1695,5 +1716,80 @@ mod tests {
             .await
             .expect("newer");
         assert_eq!(on.lines, all[50..55]);
+    }
+
+    /// A long line's parts share its time, and the other stream's line
+    /// can come between them: a tail whose first entry is such a part
+    /// numbers every entry of that time, not only the first few in a row,
+    /// so each keeps the position a whole read gives it, and the pages
+    /// before and after it repeat none.
+    #[tokio::test]
+    async fn a_tails_positions_are_a_whole_reads_with_a_line_between_parts() {
+        let t = Timestamp::from_nanosecond(second(5).as_nanosecond() + 500_000_000).expect("time");
+        let between = Timestamp::from_nanosecond(t.as_nanosecond() + 1_000_000).expect("time");
+        let mut entries: Vec<_> = (0..5)
+            .map(|i| FakeEntry::new(second(i), "earlier\n").on(LogStream::Stderr))
+            .collect();
+        entries.extend([
+            FakeEntry::new(t, "a".repeat(PART)),
+            FakeEntry::new(t, "b".repeat(PART)),
+            FakeEntry::new(between, "between\n").on(LogStream::Stderr),
+            FakeEntry::new(t, "last part\n"),
+            FakeEntry::new(second(7), "after\n"),
+        ]);
+        let engine = engine(FakeLog {
+            tty: false,
+            entries,
+        });
+        let daemon = connect(&engine.host()).await.expect("connect");
+        let mut all = Vec::new();
+        let _ = scan(&daemon, ID, Range::All, None, |line| {
+            all.push(line);
+            ControlFlow::Continue(())
+        })
+        .await
+        .expect("scan");
+        // Each entry as its position, stream and length: the parts are
+        // 16 KiB.
+        let shown = |lines: &[LogLine]| {
+            lines
+                .iter()
+                .map(|l| (l.position, l.stream, l.bytes.len()))
+                .collect::<Vec<_>>()
+        };
+        let page = tail(&daemon, ID, 5).await.expect("tail");
+        assert_eq!(shown(&page), shown(&all[all.len() - 5..]));
+        let before = older(&daemon, ID, page[0].position, 10, None, None)
+            .await
+            .expect("older");
+        assert_eq!(shown(&before.lines), shown(&all[..all.len() - 5]));
+        let after = newer(&daemon, ID, page[1].position, 10)
+            .await
+            .expect("newer");
+        assert_eq!(shown(&after.lines), shown(&all[all.len() - 3..]));
+        // The same with the tail's first entry the line between the
+        // parts: the last part's time is cut, though the first entry's
+        // isn't.
+        let page = tail(&daemon, ID, 3).await.expect("tail");
+        assert_eq!(shown(&page), shown(&all[all.len() - 3..]));
+        // An older page is in position order: the last part, of the
+        // earlier time, comes before the line between.
+        let before = older(&daemon, ID, page[0].position, 10, None, None)
+            .await
+            .expect("older");
+        let mut earlier: Vec<_> = all
+            .iter()
+            .filter(|l| l.position < page[0].position)
+            .cloned()
+            .collect();
+        earlier.sort_by_key(|l| l.position);
+        assert_eq!(shown(&before.lines), shown(&earlier));
+        // The same with the tail's first entry the time's second part.
+        let page = tail(&daemon, ID, 4).await.expect("tail");
+        assert_eq!(shown(&page), shown(&all[all.len() - 4..]));
+        let before = older(&daemon, ID, page[0].position, 10, None, None)
+            .await
+            .expect("older");
+        assert_eq!(shown(&before.lines), shown(&all[..all.len() - 4]));
     }
 }
