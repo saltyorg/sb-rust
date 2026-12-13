@@ -338,7 +338,12 @@ The maintainer's decisions of 2026-11-18.
     container suite or the job changed (the maintainer, 2026-11-27): a
     suite that fails only on a runner fails there, not on the tag.
   - The release runs only for a commit on `main` whose ci.yml run
-    passed, and for a tag that is semver without leading zeros. A release
+    passed and whose latest conformance.yml run (the one started last)
+    passed, and for a tag that is semver without leading zeros.
+    Conformance reads Saltbox's and Sandbox's branches, which change
+    without a push here, so it is re-run after they change: dispatched
+    by hand (`workflow_dispatch`) while the commit is main's head, or by
+    re-running the commit's run (the maintainer, 2026-12-13). A release
     reaches every host on its channel as root, since `sb update`
     self-updates without asking.
   - ci.yml's `untagged` job mirrors sb-go's build.yml: a build without
@@ -395,10 +400,11 @@ when `scripts/` or `.github/` changed).
   assets are exactly the plan's.
   - The action creates the release as a draft (`draft: true`) and uploads
     the assets; a following step checks that the draft holds exactly
-    them and publishes it with the same `make_latest`. No one sees a
-    release, stable or prerelease, before its assets are there: the
-    action drafts only stable releases on its own (the maintainer,
-    2026-12-12). Only a real release runs this flow.
+    them, by name, size and GitHub's sha256 digest, and publishes it with
+    the same `make_latest`. No one sees a release, stable or prerelease,
+    before its assets are there: the action drafts only stable releases
+    on its own (the maintainer, 2026-12-12). Only a real release runs
+    this flow.
   - The security review of 2026-11-20 weighed `gh release create`
     (first-party, as before) against the action, which now holds the
     release job's write token; the action stays because the maintainer

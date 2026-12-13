@@ -1,6 +1,6 @@
-# Saltbox's conformance corpora against sb on every push to main and every
-# pull request (announcement-conditions spec, D14 and D19): Saltbox's and
-# Sandbox's role metadata cases through Ansible and through
+# Saltbox's conformance corpora against sb on every push to main, every
+# pull request, and by hand (announcement-conditions spec, D14 and D19):
+# Saltbox's and Sandbox's role metadata cases through Ansible and through
 # `sb announcements resolve --json`, and the announcements conditions corpus
 # through `sb announcements check`. The runners and corpora are Saltbox's
 # (schema/conformance/README.md), read from the checkout, never copied.
@@ -20,6 +20,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # By hand after the Saltbox or Sandbox branch changed: a release needs the
+  # latest run on its commit to have passed (release.yml's plan). A dispatch
+  # tests main's head; an older commit is re-tested by re-running its run.
+  workflow_dispatch:
 
 permissions:
   contents: read
