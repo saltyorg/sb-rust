@@ -341,7 +341,7 @@ fn newest_fallback(available: &[String], uv: &str) -> Result<String, ToolchainEr
 /// last lines, uv's own message. Why not uv's own filter (`uv python list
 /// cpython@3.12`, newest patch only): one `--all-versions` list serves both
 /// the pin check, against every patch, and the fallback. uv lists
-/// pre-releases with every download request (uv 0.13.14,
+/// pre-releases with every download request (uv 0.13.15,
 /// `uv-python-commands/src/list.rs`, `with_prereleases(true)`), which sb
 /// drops ([`downloads`]).
 async fn list_downloads(

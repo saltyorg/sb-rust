@@ -149,7 +149,7 @@ you could trip over.
 - **A Saltbox branch that pins a Python sb's uv can't install** stops
   before anything is installed, with `this Saltbox branch needs Python
   X.Y.Z, which this sb's uv (U.V.W) can't install; run sb self-update`.
-- **sb installs uv 0.13.14** where sb-go installs 0.13.10. Each replaces
+- **sb installs uv 0.13.15** where sb-go installs 0.13.10. Each replaces
   `/usr/local/bin/uv` with its own version when they differ, so a host
   that runs both swaps uv on each run, which does no harm; it ends once
   sb-go is gone.
