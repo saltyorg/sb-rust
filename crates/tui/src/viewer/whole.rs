@@ -665,6 +665,26 @@ mod tests {
         assert!(whole.capped());
     }
 
+    /// The middle's matches outside the buffer count toward their side's
+    /// cap with both parts empty: a buffer that holds none of them, and is
+    /// before the middle, has them all on its newer side; one past the
+    /// middle, all on its older side; under the cap, it isn't reached.
+    #[test]
+    fn the_middles_matches_alone_reach_the_cap() {
+        let mut whole = start(&[50, 51], 2);
+        whole.placed([], false);
+        assert_eq!(whole.sides(), (0, 2));
+        assert!(whole.capped(), "two on the newer side");
+        let mut whole = start(&[50, 51], 2);
+        whole.placed([], true);
+        assert_eq!(whole.sides(), (2, 0));
+        assert!(whole.capped(), "two on the older side");
+        let mut whole = start(&[50, 51], 3);
+        whole.placed([], false);
+        assert_eq!(whole.sides(), (0, 2));
+        assert!(!whole.capped(), "two under a cap of three");
+    }
+
     /// The progress is how far back the search has read: the oldest time
     /// either side reached, kept when a later step (the newer side's)
     /// reached a newer one.
