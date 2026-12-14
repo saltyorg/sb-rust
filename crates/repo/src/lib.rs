@@ -105,10 +105,38 @@ pub enum RepoError {
     /// the 10 s read limit (exec's `Interrupted` and `TimedOut`), around
     /// the error it is otherwise, whose words it shows
     /// ([`Repo::commit`], [`Repo::file_at`], [`Repo::head`],
-    /// [`Repo::is_ancestor`]). A caller can tell a read that may answer
-    /// next time from git's own refusal.
+    /// [`Repo::is_ancestor`]). [`RepoError::may_answer_later`] tells it
+    /// from git's own refusal.
     #[error(transparent)]
     Stopped(Box<RepoError>),
+    /// A local read whose git couldn't be run or waited for (exec's spawn
+    /// error: the program missing or not executable, the checkout's
+    /// directory gone),
+    /// around the error it is otherwise, whose words it shows. Like
+    /// [`RepoError::Stopped`], git gave no answer.
+    #[error(transparent)]
+    NotRun(Box<RepoError>),
+}
+
+impl RepoError {
+    /// Whether git gave no answer, so the same read may answer next time:
+    /// it was stopped ([`RepoError::Stopped`]) or git couldn't be run
+    /// ([`RepoError::NotRun`]). git's own refusal is false.
+    #[must_use]
+    pub fn may_answer_later(&self) -> bool {
+        matches!(self, Self::Stopped(_) | Self::NotRun(_))
+    }
+
+    /// `self`'s words given to `wrap`, inside [`RepoError::NotRun`] when it
+    /// was in one, so a caller's own variant keeps
+    /// [`RepoError::may_answer_later`]. Only a read's error comes here,
+    /// before its ending is checked, so never a [`RepoError::Stopped`].
+    pub(crate) fn rewrapped(self, wrap: impl FnOnce(String) -> Self) -> Self {
+        match self {
+            Self::NotRun(inner) => Self::NotRun(Box::new(wrap(inner.to_string()))),
+            other => wrap(other.to_string()),
+        }
+    }
 }
 
 /// The user's answer to "reset to the wanted branch?", from a flag or the

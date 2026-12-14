@@ -31,7 +31,8 @@ impl Repo {
     ///
     /// [`RepoError::NotCheckoutRoot`]; [`RepoError::ReadFetch`] or
     /// [`RepoError::UpdateFetch`] with git's failure (the root check's
-    /// own failure, no repository there, as the update's).
+    /// own failure, no repository there, as the update's), inside
+    /// [`RepoError::NotRun`] when git can't be run.
     pub async fn ensure_fetch_all_branches(
         &self,
         token: &CancellationToken,
@@ -44,11 +45,11 @@ impl Repo {
         let ran = self
             .read(get, token)
             .await
-            .map_err(|err| RepoError::ReadFetch(err.to_string()))?;
+            .map_err(|err| err.rewrapped(RepoError::ReadFetch))?;
         // After the read, which changes nothing, and before the answer is
         // used: the caller's fetch writes too.
         self.require_root(token).await.map_err(|err| match err {
-            RepoError::Git(text) => RepoError::UpdateFetch(text),
+            RepoError::Git(_) | RepoError::NotRun(_) => err.rewrapped(RepoError::UpdateFetch),
             other => other,
         })?;
         if ran.outcome.ending != Ending::Exited(1) {
@@ -72,7 +73,7 @@ impl Repo {
         let ran = self
             .read(add, token)
             .await
-            .map_err(|err| RepoError::UpdateFetch(err.to_string()))?;
+            .map_err(|err| err.rewrapped(RepoError::UpdateFetch))?;
         let _added = ran
             .check()
             .map_err(|failed| RepoError::UpdateFetch(failure(&failed)))?;
@@ -621,7 +622,8 @@ impl Repo {
     /// # Errors
     ///
     /// [`RepoError::NoUpstream`], [`RepoError::UpstreamGone`], or
-    /// [`RepoError::Git`] when git fails or can't run.
+    /// [`RepoError::Git`] when git fails, inside [`RepoError::NotRun`]
+    /// when it can't be run.
     pub(crate) async fn require_tracked(
         &self,
         branch: &str,

@@ -55,6 +55,11 @@ impl Repo {
     }
 
     /// `cmd`, a local read, captured within 10 s.
+    ///
+    /// # Errors
+    ///
+    /// [`RepoError::Git`] inside [`RepoError::NotRun`] when git can't be
+    /// run.
     pub(crate) async fn read(
         &self,
         cmd: Cmd,
@@ -63,7 +68,9 @@ impl Repo {
         cmd.timeout(READ_TIMEOUT)
             .capture(token)
             .await
-            .map_err(|err| RepoError::Git(format!("{err}: {}", err.cause())))
+            .map_err(|err| {
+                RepoError::NotRun(Box::new(RepoError::Git(format!("{err}: {}", err.cause()))))
+            })
     }
 
     /// `cmd`, a change, streamed into `step` with no timeout: Ctrl-C and
@@ -84,13 +91,14 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// [`RepoError::CurrentBranch`] with git's failure.
+    /// [`RepoError::CurrentBranch`] with git's failure, inside
+    /// [`RepoError::NotRun`] when git can't be run.
     pub async fn current_branch(&self, token: &CancellationToken) -> Result<String, RepoError> {
         let cmd = self.git().arg("rev-parse").arg("--abbrev-ref").arg("HEAD");
         let ran = self
             .read(cmd, token)
             .await
-            .map_err(|err| RepoError::CurrentBranch(err.to_string()))?;
+            .map_err(|err| err.rewrapped(RepoError::CurrentBranch))?;
         let ran = ran
             .check()
             .map_err(|failed| RepoError::CurrentBranch(failure(&failed)))?;
@@ -116,7 +124,8 @@ impl Repo {
     /// # Errors
     ///
     /// [`RepoError::NotCheckoutRoot`] as above; [`RepoError::Git`] when git
-    /// fails (no repository there at all) or can't run.
+    /// fails (no repository there at all), inside [`RepoError::NotRun`]
+    /// when it can't be run.
     pub(crate) async fn require_root(&self, token: &CancellationToken) -> Result<(), RepoError> {
         let cmd = self
             .git()
@@ -159,8 +168,8 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// [`RepoError::Git`] when git fails otherwise (no repository) or
-    /// can't run.
+    /// [`RepoError::Git`] when git fails otherwise (no repository), inside
+    /// [`RepoError::NotRun`] when it can't be run.
     pub async fn unborn(&self, token: &CancellationToken) -> Result<bool, RepoError> {
         Ok(!self.resolves("HEAD".to_owned(), &[1], token).await?)
     }
@@ -173,13 +182,14 @@ impl Repo {
     ///
     /// [`RepoError::Head`] with git's failure: an unborn branch, no
     /// repository, or no git; inside [`RepoError::Stopped`] for a
-    /// cancelled or timed-out read.
+    /// cancelled or timed-out read and [`RepoError::NotRun`] when git
+    /// can't be run.
     pub async fn head(&self, token: &CancellationToken) -> Result<String, RepoError> {
         let cmd = self.git().arg("rev-parse").arg("HEAD");
         let ran = self
             .read(cmd, token)
             .await
-            .map_err(|err| RepoError::Head(err.to_string()))?;
+            .map_err(|err| err.rewrapped(RepoError::Head))?;
         let ran = checked(ran, RepoError::Head)?;
         Ok(ran.stdout.trim().to_string())
     }
@@ -201,8 +211,9 @@ impl Repo {
     ///
     /// [`RepoError::Ref`] for a ref starting with `-` or one git doesn't
     /// know as a commit (`rev-parse` exiting 1); [`RepoError::Blob`] for a file too big or not
-    /// UTF-8; [`RepoError::Git`] when git can't run or fails otherwise,
-    /// inside [`RepoError::Stopped`] for a cancelled or timed-out read.
+    /// UTF-8; [`RepoError::Git`] when git fails otherwise, inside
+    /// [`RepoError::Stopped`] for a cancelled or timed-out read and
+    /// [`RepoError::NotRun`] when git can't be run.
     pub async fn file_at(
         &self,
         reference: &str,
@@ -258,8 +269,8 @@ impl Repo {
     ///
     /// [`RepoError::Ref`] for a ref starting with `-` or one git doesn't
     /// know as a commit (`rev-parse` exiting 1); [`RepoError::Git`] when
-    /// git can't run or fails otherwise, inside [`RepoError::Stopped`]
-    /// for a cancelled or timed-out read.
+    /// git fails otherwise, inside [`RepoError::Stopped`] for a cancelled
+    /// or timed-out read and [`RepoError::NotRun`] when git can't be run.
     pub async fn commit(
         &self,
         reference: &str,
@@ -301,7 +312,8 @@ impl Repo {
     ///
     /// [`RepoError::Git`] for any other ending: a commit git doesn't have
     /// (128), no repository; inside [`RepoError::Stopped`] for a
-    /// cancelled or timed-out read.
+    /// cancelled or timed-out read and [`RepoError::NotRun`] when git
+    /// can't be run.
     pub async fn is_ancestor(
         &self,
         ancestor: &str,
@@ -331,7 +343,7 @@ impl Repo {
     /// # Errors
     ///
     /// [`RepoError::BranchName`], the name escaped; [`RepoError::Git`]
-    /// when git can't run.
+    /// inside [`RepoError::NotRun`] when git can't be run.
     pub async fn check_branch_name(
         &self,
         name: &str,

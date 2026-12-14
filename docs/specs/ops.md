@@ -1104,8 +1104,10 @@ the mock-ups; decisions 36 to 38). sb-go printed none of this.
     2026-12-14:* the next update offers them as well, compared from the
     commit its record keeps (decision 54); the line says what is
     pending now, and names that recorded commit when this run compared
-    from one (an earlier run ended before comparing), or kept one git
-    failed to check, not this run's old commit.
+    from one (an earlier run ended before comparing), or one kept
+    because its check was stopped (Ctrl-C or the 10 s limit), git could
+    not be run or HEAD could not be read, not this run's old commit; a
+    kept record's checkout gets the pointer whatever its file says.
     Not after the comparison ran: the migrations' warnings and errors
     cover a run that ends later (difference 43). The run log gets
     `announcements not compared` with `repo` and the same text, the
@@ -1165,7 +1167,8 @@ the mock-ups; decisions 36 to 38). sb-go printed none of this.
   `kept` or `cleared` with `repo`, and `announcements compared since a
   recorded commit` with `repo` and `since`, their failures as warnings
   with `file` and `error`; `comparison record kept, not used` (a check
-  stopped) with `file` and `error`, `comparison record voided` with
+  stopped, git not run, or HEAD unread) with `file` and `error`,
+  `comparison record voided` with
   `file` and `why`, and `comparison record cleared, directory not
   synced` with `file` and `error`.
 - **The hint** (decision 36), the commands in Code:
@@ -2813,12 +2816,14 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     run's HEAD before its pull in its place (*amended 2026-12-14:* over
     it, if it can be, when it couldn't be removed, the warning that
     names it saying so). *Amended 2026-12-14:* git failing otherwise
-    while checking (a corrupt object) is the same. A check stopped
-    before git answered (Ctrl-C, or past repo's 10 s read limit:
-    repo's `Stopped`) neither uses nor removes the record: the checkout
-    is compared with the file read before its pull, with a warning
-    naming the record, saying it is kept for the next update, and
-    `remove it to stop`; it stays through an answered question too. A
+    while checking (a corrupt object) is the same. A check that says
+    nothing about the record neither uses nor removes it: one stopped
+    before git answered (Ctrl-C, or past repo's 10 s read limit), one
+    whose git could not be run (repo's `may_answer_later`), and a HEAD
+    that could not be read. The checkout is compared with the file read
+    before its pull, with a warning naming the record, saying it is
+    kept for the next update, and `remove it to stop this warning and
+    the re-offer`; it stays through an answered question too. A
     run that ends before the comparison names the commit the next
     update compares from in its "What moved" pointer (`--since
     <commit>`): the record's when this run compared from it or kept it,
@@ -2847,10 +2852,10 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     the file, and the update goes on as without records; a directory in
     a record's place, which no update can read or write, is named as
     one, with `remove it`; a record removed whose directory's sync then
-    failed says that, not that it wasn't removed. `--skip-git` and a checkout left as it
-    is neither write, use nor remove that checkout's record. The "What
-    moved" pointer stays, for what is pending now. sb-go kept nothing
-    across runs.
+    failed says that, not that it wasn't removed. `--skip-git` and a
+    checkout left as it is neither write, use nor remove that
+    checkout's record. The "What moved" pointer stays, for what is
+    pending now. sb-go kept nothing across runs.
 
 ## Known limits
 
@@ -2961,8 +2966,10 @@ and any other exit git's own error. *Amended 2026-12-14:* a read of
 `commit`, `file_at`, `head` or `is_ancestor` stopped before git
 answered (its token cancelled, or past the 10 s limit) is
 `RepoError::Stopped`, around the error it is otherwise and showing its
-words, so update can tell a read that may answer next time from git's
-refusal.
+words; a local read whose git could not be run (exec's spawn error) is
+`RepoError::NotRun` the same way, and `RepoError::may_answer_later` is
+true for both, so update can tell a read that may answer next time from
+git's refusal.
 
 **term-ui spec (2026-11-18, `update`'s end):** `wrap_line(line, width,
 words)`, the tree's wrap (tabled's `Wrap::wrap` by display width, a

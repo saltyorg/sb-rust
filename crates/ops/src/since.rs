@@ -5,8 +5,9 @@
 //! compared leaves the next update the commit to compare from. The
 //! record is cleared once a comparison has returned and its migrations
 //! question was answered, but for one kept when its check in git was
-//! stopped (cancelled, or past repo's read limit): what it holds wasn't
-//! compared, so it stays for the next update.
+//! stopped (cancelled, or past repo's read limit), git couldn't be run,
+//! or HEAD couldn't be read: what it holds wasn't compared, so it stays
+//! for the next update.
 //!
 //! One file per checkout, `announcements-since-<repo>`, holding the
 //! commit's full id and a newline, 0644 and root's, written whole or not

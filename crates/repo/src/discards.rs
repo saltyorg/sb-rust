@@ -122,7 +122,7 @@ impl Repo {
     /// # Errors
     ///
     /// [`RepoError::NotCheckoutRoot`] as above; [`RepoError::Git`] when
-    /// git fails or can't run.
+    /// git fails, inside [`RepoError::NotRun`] when it can't be run.
     pub async fn local_changes(&self, token: &CancellationToken) -> Result<Changes, RepoError> {
         self.require_root(token).await?;
         // Both sides of the index, since `reset --hard` replaces both: if
@@ -185,7 +185,8 @@ impl Repo {
     ///
     /// [`RepoError::NoUpstream`] or [`RepoError::UpstreamGone`] as above,
     /// [`RepoError::NotCheckoutRoot`] as [`Repo::local_changes`]'s;
-    /// [`RepoError::Git`] when git fails or can't run.
+    /// [`RepoError::Git`] when git fails, inside [`RepoError::NotRun`]
+    /// when it can't be run.
     pub async fn discards(
         &self,
         current: &str,

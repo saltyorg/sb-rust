@@ -122,6 +122,7 @@ async fn a_stopped_read_is_told_apart() {
             panic!("not stopped: {err:?}");
         };
         assert_eq!(err.to_string(), inner.to_string());
+        assert!(err.may_answer_later(), "{err:?}");
     }
     assert!(
         errors[2]
@@ -130,4 +131,48 @@ async fn a_stopped_read_is_told_apart() {
         "{}",
         errors[2]
     );
+}
+
+/// A git that can't be run (the program missing) may answer next time,
+/// as a stopped read may, its words those of the error it is otherwise;
+/// git's own refusal (a commit it doesn't have) won't.
+#[tokio::test]
+async fn a_git_that_cant_be_run_may_answer_later() {
+    let dir = fixture();
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    let token = CancellationToken::new();
+    let missing = dir.path().join("no-such-git");
+    let repo = Repo::open("Saltbox", dir.path())
+        .expect("open")
+        .with_git(&missing);
+    let errors = [
+        repo.commit("HEAD", &token).await.expect_err("commit"),
+        repo.file_at(&head, "one", &token)
+            .await
+            .expect_err("file_at"),
+        repo.head(&token).await.expect_err("head"),
+        repo.is_ancestor(&head, &head, &token)
+            .await
+            .expect_err("is_ancestor"),
+    ];
+    for err in &errors {
+        assert!(err.may_answer_later(), "{err:?}");
+        assert!(
+            err.to_string().contains(&missing.display().to_string()),
+            "{err}"
+        );
+    }
+    assert!(
+        errors[2]
+            .to_string()
+            .starts_with("error occurred while trying to get the git commit hash: "),
+        "{}",
+        errors[2]
+    );
+    let bin = tempfile::tempdir().expect("bin");
+    let refused = open(dir.path(), bin.path())
+        .is_ancestor(&"3".repeat(40), &head, &token)
+        .await
+        .expect_err("a commit git doesn't have");
+    assert!(!refused.may_answer_later(), "{refused:?}");
 }

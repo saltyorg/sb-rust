@@ -318,20 +318,26 @@ async fn the_current_branch_outside_a_repository_is_sb_gos_error() {
     assert!(text.contains("exited with code 128"), "{text}");
 }
 
-/// A git that can't be started is each read's own error: the branch's
-/// and the refspec's, naming the program.
+/// A git that can't be started is each read's own error, inside
+/// `NotRun`: the branch's and the refspec's, naming the program.
 #[tokio::test]
 async fn a_git_that_cant_start_is_named_by_each_read() {
     let fixture = Fixture::new();
     let repo = fixture.repo().with_git("/nonexistent/git");
     let branch = repo.current_branch(&token()).await.expect_err("no git");
-    assert!(matches!(branch, RepoError::CurrentBranch(_)), "{branch:?}");
+    assert!(
+        matches!(&branch, RepoError::NotRun(inner) if matches!(**inner, RepoError::CurrentBranch(_))),
+        "{branch:?}"
+    );
     assert!(branch.to_string().contains("/nonexistent/git"), "{branch}");
     let fetch = repo
         .ensure_fetch_all_branches(&token())
         .await
         .expect_err("no git");
-    assert!(matches!(fetch, RepoError::ReadFetch(_)), "{fetch:?}");
+    assert!(
+        matches!(&fetch, RepoError::NotRun(inner) if matches!(**inner, RepoError::ReadFetch(_))),
+        "{fetch:?}"
+    );
     assert!(
         fetch
             .to_string()
@@ -1121,7 +1127,11 @@ async fn head_without_a_git_program_is_sb_gos_error() {
     let bin = tempfile::tempdir().expect("bin");
     let repo = fixture.repo().with_git(bin.path().join("missing-git"));
     let error = repo.head(&token()).await.expect_err("no git");
-    assert_head_error(&error);
+    let RepoError::NotRun(inner) = &error else {
+        panic!("not NotRun: {error:?}");
+    };
+    assert_head_error(inner);
+    assert_eq!(error.to_string(), inner.to_string());
 }
 
 /// `Repo::clone_with_git` under a runner, with `program` as git; the

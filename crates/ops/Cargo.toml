@@ -138,6 +138,9 @@ sha2.workspace = true
 hex.workspace = true
 # python-env's stand-in tree and fake GitHub, for gha's in-process tests.
 sb-python-env = { workspace = true, features = ["testing"] }
+# repo's git program setter, for update's record checks with a git that
+# can't be run or refuses.
+sb-repo = { workspace = true, features = ["testing"] }
 # The steps drawn to memory, and the runner's shutdown.
 sb-term-ui = { workspace = true, features = ["testing"] }
 indicatif.workspace = true

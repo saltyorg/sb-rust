@@ -568,10 +568,9 @@ async fn checkouts_onward(
 /// marked in `pulled` with the commit they are new since (its record's,
 /// in `records`, when it was compared from or kept: [`Recorded::since`];
 /// else its HEAD before the pull), so the block names the command that
-/// shows them, and the run
-/// log records it with the full commit (after a hangup the log is all
-/// that's left). The next update offers them too, from the checkout's
-/// comparison record (decision 54).
+/// shows them, and the run log records it with the full commit (after a
+/// hangup the log is all that's left). The next update offers them too,
+/// from the checkout's comparison record (decision 54).
 fn uncompared(
     checkouts: &Checkouts,
     before: &[(Checkout, announcements::Before)],
@@ -1521,7 +1520,8 @@ enum Recorded {
     /// Compared from: its commit.
     Used(String),
     /// Kept, not used: its check in git was stopped (cancelled, or past
-    /// repo's read limit), so it may answer next time. The announcements
+    /// repo's read limit), git couldn't be run, or HEAD couldn't be read,
+    /// none of which says anything about the record. The announcements
     /// are compared with the file before the pull; the record isn't
     /// removed when the question is answered, and a run that ends before
     /// the comparison points to its commit whatever the file says.
@@ -1557,13 +1557,15 @@ impl Recorded {
 /// new), with a notice. Otherwise `None`, the file before the pull, as
 /// without a record: when there is no record, or it can't be read (a
 /// warning in `planned` naming it); when its check in git was stopped,
-/// the record kept for the next run ([`Recorded::Kept`], a warning
-/// naming it and how to stop that); and when the record's commit isn't
-/// in the checkout (pruned after an upstream history rewrite, or a
-/// re-clone), isn't in the history of its HEAD before the pull, where
-/// none would offer every old migration again, or git fails otherwise
-/// (a corrupt object) ([`Recorded::Voided`]): a warning, and the record
-/// is removed, so the git phase records this run's HEAD in its place.
+/// git couldn't be run (repo's [`RepoError::may_answer_later`]) or HEAD
+/// couldn't be read, the record kept for the next run
+/// ([`Recorded::Kept`], a warning naming it and how to stop that); and
+/// when the record's commit isn't in the checkout (pruned after an
+/// upstream history rewrite, or a re-clone), isn't in the history of its
+/// HEAD before the pull, where none would offer every old migration
+/// again, or git fails otherwise (a corrupt object)
+/// ([`Recorded::Voided`]): a warning, and the record is removed, so the
+/// git phase records this run's HEAD in its place.
 async fn recorded_before(
     repo: &Repo,
     state: &Path,
@@ -1594,20 +1596,25 @@ async fn recorded_before(
         ));
         (Recorded::Voided, None)
     };
-    // A check stopped before git answered keeps the record; git's own
-    // failure voids it.
-    let failed = |planned: &mut Planned, err: RepoError, commit: String| {
-        if !matches!(err, RepoError::Stopped(_)) {
-            return void(planned, &err);
-        }
+    // A failure that says nothing about the record keeps it: git gave no
+    // answer (stopped, or not run), or HEAD couldn't be read.
+    let kept = |planned: &mut Planned, err: RepoError, commit: String| {
         tracing::warn!(repo = name, file = %path.display(), error = %err, "comparison record kept, not used");
         planned.warnings.push(format!(
             "{name}: comparison record {} not used ({err}); announcements compared with \
              the file before this pull, and the record kept for the next update (remove it to \
-             stop)",
+             stop this warning and the re-offer)",
             path.display()
         ));
         (Recorded::Kept(commit), None)
+    };
+    // git's own refusal voids it.
+    let failed = |planned: &mut Planned, err: RepoError, commit: String| {
+        if err.may_answer_later() {
+            kept(planned, err, commit)
+        } else {
+            void(planned, &err)
+        }
     };
     let commit = match since::read(&path) {
         Ok(Some(commit)) => commit,
@@ -1629,7 +1636,7 @@ async fn recorded_before(
     };
     let head = match repo.head(token).await {
         Ok(head) => head,
-        Err(err) => return failed(planned, err, commit),
+        Err(err) => return kept(planned, err, commit),
     };
     match repo.is_ancestor(&commit, &head, token).await {
         Ok(true) => {}
@@ -1954,6 +1961,37 @@ mod tests {
         assert_eq!(since::read(&path), Ok(Some(old)));
     }
 
+    /// Once the question is answered, a kept record stays, its commit
+    /// not compared, and a used one goes.
+    #[tokio::test]
+    async fn a_kept_record_survives_the_answered_question() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = dir.path().join("var/lib/sb");
+        let (kept, used) = (
+            since::path(&state, Checkout::Saltbox),
+            since::path(&state, Checkout::Sandbox),
+        );
+        // Invented commit ids.
+        let (c, d) = ("6".repeat(40), "7".repeat(40));
+        since::write(&kept, &c).expect("Saltbox's record");
+        since::write(&used, &d).expect("Sandbox's record");
+        let options = sb_term_ui::Options {
+            target: sb_term_ui::Target::InMemory {
+                term: indicatif::InMemoryTerm::new(40, 200),
+                colour: false,
+            },
+        };
+        let shutdown = Shutdown::new();
+        let mut steps = Runner::start("sb update", &shutdown, None, options);
+        let records = [
+            (Checkout::Saltbox, Recorded::Kept(c.clone())),
+            (Checkout::Sandbox, Recorded::Used(d)),
+        ];
+        clear_records(&mut steps, &state, &records);
+        assert_eq!(since::read(&kept), Ok(Some(c)));
+        assert_eq!(since::read(&used), Ok(None));
+    }
+
     /// A kept record's checkout ([`Recorded::Kept`]) was compared with
     /// the file before its pull, not the record's: the pointer names the
     /// kept commit though the file reads the same now. A record used,
@@ -2016,10 +2054,76 @@ mod tests {
         let start = format!("Saltbox: comparison record {} not used (", path.display());
         assert!(warning.starts_with(&start), "{warning}");
         assert!(
-            warning.ends_with("and the record kept for the next update (remove it to stop)"),
+            warning.ends_with(
+                "and the record kept for the next update (remove it to stop this warning and \
+                 the re-offer)"
+            ),
             "{warning}"
         );
         assert_eq!(since::read(&path), Ok(Some(commit)));
+    }
+
+    /// A check that says nothing about the record keeps it, as a stopped
+    /// one does: git that can't be run (the program missing), and a HEAD
+    /// git can't read (a stand-in git refusing `rev-parse HEAD`, words
+    /// invented) after the record's file was read.
+    #[tokio::test]
+    async fn a_check_git_cant_answer_keeps_the_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let checkout = clean_checkout(dir.path());
+        let state = dir.path().join("var/lib/sb");
+        let path = since::path(&state, Checkout::Saltbox);
+        let commit = git(&checkout, &["rev-parse", "HEAD"]);
+        let refusing = dir.path().join("git-refusing-head");
+        // Written by a child, under the fork lock: one written in place
+        // can fail to run with ETXTBSY (`write_program`'s comment).
+        sb_cli_core::testing::write_program(
+            &refusing,
+            "#!/bin/sh\ncase \"$*\" in\n  \"rev-parse HEAD\") echo 'fatal: invented' >&2; exit 128 \
+             ;;\nesac\nexec git \"$@\"\n",
+        );
+        let opened = || Repo::open("Saltbox", &checkout).expect("open");
+        let missing = dir.path().join("no-such-git");
+        for (repo, cause) in [
+            (
+                opened().with_git(&missing),
+                format!("(could not run {}: ", missing.display()),
+            ),
+            (
+                opened().with_git(&refusing),
+                "(error occurred while trying to get the git commit hash: ".to_owned(),
+            ),
+        ] {
+            since::write(&path, &commit).expect("record");
+            let mut planned = Planned {
+                notices: Vec::new(),
+                warnings: Vec::new(),
+                git: Git::Update("master".to_owned()),
+                discards: false,
+                voided: false,
+            };
+            let token = CancellationToken::new();
+            let (record, read) =
+                recorded_before(&repo, &state, Checkout::Saltbox, &mut planned, &token).await;
+            assert_eq!(record, Recorded::Kept(commit.clone()), "{repo:?}");
+            assert!(read.is_none());
+            let [warning] = planned.warnings.as_slice() else {
+                panic!("{:?}", planned.warnings);
+            };
+            let start = format!(
+                "Saltbox: comparison record {} not used {cause}",
+                path.display()
+            );
+            assert!(warning.starts_with(&start), "{warning}");
+            assert!(
+                warning.ends_with(
+                    "and the record kept for the next update (remove it to stop this warning \
+                     and the re-offer)"
+                ),
+                "{warning}"
+            );
+            assert_eq!(since::read(&path), Ok(Some(commit.clone())));
+        }
     }
 
     /// `plan` for the clean checkout at `path` on master, with
