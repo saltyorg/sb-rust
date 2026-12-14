@@ -167,7 +167,7 @@ doesn't fail every run.
 | hyperfine | 2.0.0 | exact | `cargo install --locked hyperfine` |
 | gitleaks | 8.30.1 | exact | `scripts/install-gitleaks.sh <bin-dir>`, which downloads the release's prebuilt linux binary and checks its archive against the SHA-256 the script pins for it beside `GITLEAKS_VERSION` (this row's version) |
 | check-jsonschema | 0.39.0 | exact | `scripts/install-check-jsonschema.sh <venv-dir> <bin-dir>`, which installs `check-jsonschema==0.39.0` with uv into a virtual environment of its own on Python 3.12 (in CI, actions/setup-python's; on a host with no Python 3.12, uv downloads its own CPython and checks its SHA-256), every package at `scripts/check-jsonschema/requirements.txt`'s version and hashes (`--require-hashes`, wheels only); the lock is `requirements.in` compiled with the command in its header; not under `/tmp`, nor its Python: the schemas' tests run it in the gate's sandbox, whose `/tmp` is its own |
-| zizmor | 1.32.0 | exact | `uv tool install zizmor==1.32.0` |
+| zizmor | 1.33.1 | exact | `uv tool install zizmor==1.33.1` |
 | node | 24 | major | system package (runs the floor guard) |
 | jq | 1.6 | minimum | system package (the release scripts and their tests; checked when their step runs) |
 | python3 | 3.10 | minimum | system package (`scripts/install-diff-cover.sh` builds diff-cover's environment on it) |
