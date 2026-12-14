@@ -134,6 +134,14 @@ text has no counterpart: dpkg-query's failures arrive as the query error.
 `check_disk_space(paths)` resolves each path to its nearest existing
 ancestor, then checks each filesystem once, de-duplicated by `f_fsid`.
 
+- **Walking up:** only a path that isn't there (a dangling link
+  included) walks up to its parent. A lookup that fails otherwise (a
+  symlink loop, a permission error, a file where a folder on the path
+  belongs (ENOTDIR), a failing mount) is unreadable, not absent: `unable
+  to check disk usage for <path>: <cause>`, naming the path it failed
+  on, and no parent is measured (difference 15; the maintainer,
+  2026-12-13).
+
 - **Free space:** `f_bavail × f_frsize`. sb-go multiplied by `f_bsize`.
   The two are equal on ext4 and xfs, and `f_frsize` is the POSIX unit
   (difference 10).
@@ -578,6 +586,11 @@ Pinned tests are named in Success criteria.
     left alone, where sb-go follows every link, fails its whole cleanup
     on a dangling one or one to a directory, and waits on a FIFO.
     *Amended 2026-11-15.*
+15. **The disk check walks up only past a missing path.** sb-go's
+    `nearestExistingPath` walks up past any `os.Stat` error, so a symlink
+    loop or an unreadable mount had a parent's filesystem measured; sb
+    reports the lookup error, naming the path (the maintainer,
+    2026-12-13).
 
 Note: sb-go's `UpdatePackageLists` comment says the delays are 5/10/20 s,
 but the third delay never runs. sb-rust's docs say 5 s and 10 s, which is

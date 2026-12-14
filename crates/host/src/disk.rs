@@ -59,10 +59,12 @@ struct Usage {
     fsid: u64,
 }
 
-/// The disk checks, with the `statvfs` they read.
+/// The disk checks, with the `statvfs` they read and the lookup that
+/// tells a missing path from one that can't be looked up.
 #[derive(Debug, Clone)]
 pub struct Disk {
     statvfs: fn(&Path) -> io::Result<Stats>,
+    lookup: fn(&Path) -> io::Result<bool>,
 }
 
 impl Default for Disk {
@@ -75,7 +77,10 @@ impl Disk {
     /// The system's `statvfs`.
     #[must_use]
     pub fn new() -> Self {
-        Self { statvfs }
+        Self {
+            statvfs,
+            lookup: Path::try_exists,
+        }
     }
 
     /// Read filesystems with `statvfs` instead (tests;
@@ -87,11 +92,24 @@ impl Disk {
         self
     }
 
+    /// Look paths up with `lookup` instead of std's `Path::try_exists`
+    /// (tests: a lookup error root can't cause in a temporary directory;
+    /// M-MOCKABLE-SYSCALLS).
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_lookup(mut self, lookup: fn(&Path) -> io::Result<bool>) -> Self {
+        self.lookup = lookup;
+        self
+    }
+
     /// Refuse when a filesystem holding one of `paths` has under 2 GiB
     /// free (sb-go's `CheckDiskSpace`).
     ///
     /// Each path resolves to its nearest existing ancestor, and each
-    /// filesystem is checked once, by its `f_fsid`. Free space is
+    /// filesystem is checked once, by its `f_fsid`. Only a path that isn't
+    /// there walks up: one whose lookup fails otherwise (a symlink loop,
+    /// a permission error, a file where a folder on the path belongs
+    /// (ENOTDIR), a failing mount) is unreadable, not absent. Free space is
     /// `f_bavail × f_frsize` (sb-go used `f_bsize`; host spec, difference
     /// 10). The run log gets each filesystem's figures and each skipped
     /// duplicate.
@@ -100,7 +118,7 @@ impl Disk {
     ///
     /// [`DiskError::Insufficient`] for the first filesystem under 2 GiB
     /// free; [`DiskError::Unreadable`] when one can't be read or reports
-    /// zero blocks.
+    /// zero blocks, or a path or ancestor can't be looked up.
     ///
     /// `statvfs` blocks, as a hung network or FUSE mount can make it: on a
     /// runtime, call this under `spawn_blocking`.
@@ -108,7 +126,7 @@ impl Disk {
         let mut seen = HashSet::new();
         let mut filesystems: HashMap<u64, PathBuf> = HashMap::new();
         for path in paths {
-            let path = nearest_existing(path.as_ref());
+            let path = nearest_existing(path.as_ref(), self.lookup)?;
             if !seen.insert(path.clone()) {
                 continue;
             }
@@ -144,9 +162,9 @@ impl Disk {
     /// # Errors
     ///
     /// [`DiskError::Unreadable`] when the filesystem can't be read or
-    /// reports zero blocks.
+    /// reports zero blocks, or the path or an ancestor can't be looked up.
     pub fn free_space(&self, path: &Path) -> Result<u64, DiskError> {
-        Ok(self.usage(&nearest_existing(path))?.free)
+        Ok(self.usage(&nearest_existing(path, self.lookup)?)?.free)
     }
 
     /// sb-go's `getDiskUsage` on an existing `path`.
@@ -223,12 +241,36 @@ fn statvfs(path: &Path) -> io::Result<Stats> {
 /// reaches `/`). `.` and repeated separators drop out as `filepath.Clean`
 /// drops them (std's `Path::components`); a `..` stays, which a caller's
 /// absolute paths never hold.
-fn nearest_existing(path: &Path) -> PathBuf {
+///
+/// Each step asks `lookup`, std's `Path::try_exists` in production: `false`
+/// only for a path that isn't there (a dangling link included), an error
+/// for any other failure, ENOTDIR (a file where a folder on the path
+/// belongs) included
+/// (<https://doc.rust-lang.org/std/path/struct.Path.html#method.try_exists>).
+/// Such an error is [`DiskError::Unreadable`] naming that path, where
+/// sb-go walks up past it and measures a parent's filesystem (host spec,
+/// difference 15).
+fn nearest_existing(
+    path: &Path,
+    lookup: fn(&Path) -> io::Result<bool>,
+) -> Result<PathBuf, DiskError> {
     let clean: PathBuf = path.components().collect();
-    clean
-        .ancestors()
-        .find(|ancestor| !ancestor.as_os_str().is_empty() && ancestor.exists())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    for ancestor in clean.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        match lookup(ancestor) {
+            Ok(true) => return Ok(ancestor.to_path_buf()),
+            Ok(false) => {}
+            Err(cause) => {
+                return Err(DiskError::Unreadable {
+                    path: ancestor.to_path_buf(),
+                    cause,
+                });
+            }
+        }
+    }
+    Ok(PathBuf::from("."))
 }
 
 /// sb-go's `formatBytes`: `N B` under 1 KiB, else one decimal in the
@@ -381,6 +423,92 @@ mod tests {
         assert!(error.to_string().contains(": /proc is "), "{error}");
     }
 
+    /// A path whose lookup fails with anything but "not found" is that
+    /// failure, naming the path: a loop isn't a missing directory to
+    /// walk up from, and the parent's ample space isn't read.
+    #[test]
+    fn a_symlink_loop_is_unreadable_not_absent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mount");
+        std::os::unix::fs::symlink("mount", &path).expect("a loop");
+        let disk = Disk::new().with_statvfs(|_| Ok(fs(100 * GIB, 50 * GIB, 1)));
+        for checked in [path.clone(), path.join("deeper")] {
+            let error = disk.check_disk_space(&[&checked]).expect_err("a loop");
+            let DiskError::Unreadable { path: named, cause } = &error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(*named, checked, "{error}");
+            assert_eq!(cause.raw_os_error(), Some(40), "ELOOP: {error}");
+            assert!(
+                error.to_string().starts_with(&format!(
+                    "unable to check disk usage for {}: ",
+                    checked.display()
+                )),
+                "{error}"
+            );
+            let free = disk.free_space(&checked).expect_err("a loop");
+            assert!(matches!(free, DiskError::Unreadable { .. }), "{free:?}");
+        }
+    }
+
+    /// A permission error on the lookup (root can meet one on a FUSE
+    /// mount without `allow_root`) is the same failure.
+    #[test]
+    fn a_lookup_permission_error_is_unreadable_not_absent() {
+        let disk = Disk::new()
+            .with_statvfs(|_| Ok(fs(100 * GIB, 50 * GIB, 1)))
+            .with_lookup(|path| {
+                if path == Path::new("/srv/denied") {
+                    Err(io::Error::from_raw_os_error(13))
+                } else {
+                    Ok(!path.starts_with("/srv/denied"))
+                }
+            });
+        let error = disk
+            .check_disk_space(&["/srv/denied/git"])
+            .expect_err("denied");
+        assert_eq!(
+            error.to_string(),
+            "unable to check disk usage for /srv/denied: Permission denied (os error 13)"
+        );
+    }
+
+    /// A regular file where a folder on the path belongs (ENOTDIR) is
+    /// unreadable, not absent: the check doesn't walk up past it.
+    #[test]
+    fn a_file_as_a_parent_is_unreadable_not_absent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("opt");
+        std::fs::write(&file, "a file").expect("file");
+        let checked = file.join("saltbox");
+        let error = Disk::new()
+            .with_statvfs(|_| Ok(fs(100 * GIB, 50 * GIB, 1)))
+            .check_disk_space(&[&checked])
+            .expect_err("not a folder");
+        let DiskError::Unreadable { path, cause } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(*path, checked, "{error}");
+        assert_eq!(cause.raw_os_error(), Some(20), "ENOTDIR: {error}");
+    }
+
+    /// A dangling link is a missing path, as its target is: the check
+    /// walks up from it.
+    #[test]
+    fn a_missing_leaf_still_walks_up() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink("sb-rust-missing-7fcd24d1", &dangling).expect("link");
+        assert_eq!(
+            nearest_existing(&dangling.join("x"), Path::try_exists).expect("walked"),
+            dir.path()
+        );
+        assert_eq!(
+            nearest_existing(&dir.path().join("missing/deeper"), Path::try_exists).expect("walked"),
+            dir.path()
+        );
+    }
+
     #[test]
     fn the_same_resolved_path_is_read_once() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -450,6 +578,8 @@ mod tests {
 
     #[test]
     fn nearest_existing_walks_up_and_cleans() {
+        let nearest_existing =
+            |path: &Path| super::nearest_existing(path, Path::try_exists).expect("walked");
         assert_eq!(nearest_existing(Path::new("/")), Path::new("/"));
         assert_eq!(
             nearest_existing(Path::new("/proc/./sb-rust-missing-7fcd24d1/x")),
