@@ -11,7 +11,7 @@
 #   `managed`, takes a 3.12 the host has before downloading one:
 #   https://docs.astral.sh/uv/concepts/python-versions/), refused unless
 #   its SHA-256 matches the one uv ships for it (`HashMismatch`:
-#   https://github.com/astral-sh/uv/blob/0.13.4/crates/uv-python-managed/src/downloads.rs).
+#   https://github.com/astral-sh/uv/blob/0.13.15/crates/uv-python-managed/src/downloads.rs).
 # - The lock is `uv pip compile --universal --generate-hashes` of
 #   requirements.in (its header has the command; Renovate's pip-compile
 #   manager regenerates it); `--require-hashes` refuses any package
