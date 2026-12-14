@@ -100,9 +100,10 @@ you could trip over.
   offers them again:** sb records each checkout's commit before its
   pull in `/var/lib/sb`, and the next update compares the announcements
   from there, so a failed pull, tag listing or interrupted question
-  doesn't lose a required migration. `sb setup` and a successful `sb
-  announcements preview --run-migrations` from the recorded commit
-  remove the record. sb-go offered them once.
+  doesn't lose a required migration. `sb setup` making a new Saltbox
+  checkout removes Saltbox's record, and a successful `sb announcements
+  preview --run-migrations` from the recorded commit removes the
+  record. sb-go offered them once.
 - **`sb update` asks before discarding local work** in the Saltbox and
   Sandbox checkouts: local commits, tracked changes (staged ones too,
   even when the file on disk matches the last commit) and untracked

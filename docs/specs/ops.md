@@ -2835,9 +2835,14 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     there before, so a network failure leaves none. `sb announcements
     preview --run-migrations --since <commit>` that ran every migration
     removes the record of each checkout they came from when it holds
-    that commit, so the next update doesn't run them again; `sb setup`,
-    forced or not, removes both records once its checkout is prepared.
-    A record that can't be read (not a
+    that commit, so the next update doesn't run them again; `sb setup`
+    removes Saltbox's record once it made a new checkout (a clone, or a
+    forced setup over a directory without `.git`); over an existing
+    checkout, reset or left as it is (its local changes question
+    declined), it keeps it, and Sandbox's record, whose checkout isn't
+    setup's, always stays (*amended 2026-12-14*): a checkout's history
+    is the one its record was taken on, and the ancestor check voids
+    one off it on the next update. A record that can't be read (not a
     commit id, or not readable), written or removed is a warning naming
     the file, and the update goes on as without records; a directory in
     a record's place, which no update can read or write, is named as

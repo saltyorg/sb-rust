@@ -545,36 +545,84 @@ async fn a_forced_run_over_a_directory_makes_it_a_checkout() {
     assert_eq!(world.branch(), ("master".to_owned(), "master".to_owned()));
 }
 
-/// `update`'s comparison records (ops decision 54) belong to the
-/// checkouts setup replaces: a forced setup removes both.
+/// `update`'s comparison record for Saltbox's checkout (ops decision 54)
+/// is about the checkout as it was: setup making a new one (a clone, or
+/// a forced setup over a directory) removes it. Sandbox's checkout isn't
+/// setup's: its record stays (update's ancestor check voids a stale one).
 #[tokio::test]
-async fn setup_removes_updates_comparison_records() {
+async fn a_new_checkout_removes_saltboxs_comparison_record_only() {
     let _spawns = SPAWNS.lock().await;
-    let world = World::new();
-    std::fs::create_dir_all(world.root()).expect("root");
-    std::fs::write(
-        world.root().join("accounts.yml"),
-        format!("user:\n  name: {USER}\n"),
-    )
-    .expect("accounts");
-    let state = &world.tree.layout.state;
-    std::fs::create_dir_all(state).expect("state");
-    // Invented commit ids.
-    for (repo, digit) in [("saltbox", "1"), ("sandbox", "2")] {
-        let record = state.join(format!("announcements-since-{repo}"));
-        std::fs::write(record, format!("{}\n", digit.repeat(40))).expect("record");
+    for found in [Found::Nothing, Found::Directory] {
+        let world = World::new();
+        if found == Found::Directory {
+            std::fs::create_dir_all(world.root()).expect("root");
+            std::fs::write(
+                world.root().join("accounts.yml"),
+                format!("user:\n  name: {USER}\n"),
+            )
+            .expect("accounts");
+        }
+        let state = &world.tree.layout.state;
+        std::fs::create_dir_all(state).expect("state");
+        // Invented commit ids.
+        for (repo, digit) in [("saltbox", "1"), ("sandbox", "2")] {
+            let record = state.join(format!("announcements-since-{repo}"));
+            std::fs::write(record, format!("{}\n", digit.repeat(40))).expect("record");
+        }
+        let plan = Plan {
+            found,
+            branch: "master".to_owned(),
+            notices: Vec::new(),
+            reset: true,
+        };
+        let (ok, screen) = world.run(&plan, supported).await;
+        assert!(ok, "{found:?}: {screen}");
+        assert!(
+            !state.join("announcements-since-saltbox").exists(),
+            "{found:?}: {screen}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(state.join("announcements-since-sandbox")).ok(),
+            Some(format!("{}\n", "2".repeat(40))),
+            "{found:?}: {screen}"
+        );
     }
-    let plan = Plan {
-        found: Found::Directory,
-        branch: "master".to_owned(),
-        notices: Vec::new(),
-        reset: true,
-    };
-    let (ok, screen) = world.run(&plan, supported).await;
-    assert!(ok, "{screen}");
-    for repo in ["saltbox", "sandbox"] {
-        let record = state.join(format!("announcements-since-{repo}"));
-        assert!(!record.exists(), "{repo}: {screen}");
+}
+
+/// Over an existing checkout setup keeps `update`'s comparison records
+/// (ops decision 54), its local changes question declined (left as it
+/// is) or not (reset): the checkout's history is the one they were
+/// taken on, and the next update's ancestor check voids one off it.
+#[tokio::test]
+async fn setup_over_a_checkout_keeps_updates_comparison_records() {
+    let _spawns = SPAWNS.lock().await;
+    for reset in [false, true] {
+        let world = World::new();
+        world.checkout("master");
+        let state = &world.tree.layout.state;
+        std::fs::create_dir_all(state).expect("state");
+        // Invented commit ids.
+        let records = [("saltbox", "1".repeat(40)), ("sandbox", "2".repeat(40))];
+        for (repo, commit) in &records {
+            let record = state.join(format!("announcements-since-{repo}"));
+            std::fs::write(record, format!("{commit}\n")).expect("record");
+        }
+        let plan = Plan {
+            found: Found::Checkout,
+            branch: "master".to_owned(),
+            notices: Vec::new(),
+            reset,
+        };
+        let (ok, screen) = world.run(&plan, supported).await;
+        assert!(ok, "{reset}: {screen}");
+        for (repo, commit) in &records {
+            let record = state.join(format!("announcements-since-{repo}"));
+            assert_eq!(
+                std::fs::read_to_string(record).ok(),
+                Some(format!("{commit}\n")),
+                "{reset}, {repo}: {screen}"
+            );
+        }
     }
 }
 

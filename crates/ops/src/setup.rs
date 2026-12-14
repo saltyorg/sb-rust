@@ -315,12 +315,18 @@ pub async fn run(runner: &mut Runner, setup: &Setup<'_>, plan: &Plan) -> Result<
                 saltbox_repo(step, setup, plan)
                     .await
                     .context("error setting up Saltbox repository")?;
-                // update's comparison records (decision 54) are about the
-                // checkouts as they were: a fresh or forced setup starts
-                // without them. One that can't be removed is a warning.
-                for checkout in [crate::Checkout::Saltbox, crate::Checkout::Sandbox] {
-                    let record = since::path(&setup.python.layout.state, checkout);
-                    if let Some(warning) = since::removed(checkout, &record) {
+                // update's comparison record for Saltbox's checkout
+                // (decision 54) is about the checkout as it was: a new one
+                // (a clone, or a directory made one) starts without it. An
+                // existing one keeps it, reset or left as it is: its
+                // history is the one it was taken on, and update's
+                // ancestor check voids one off it. Sandbox's checkout
+                // isn't setup's, nor is its record. One that can't be
+                // removed is a warning.
+                if plan.found != Found::Checkout {
+                    let saltbox = crate::Checkout::Saltbox;
+                    let record = since::path(&setup.python.layout.state, saltbox);
+                    if let Some(warning) = since::removed(saltbox, &record) {
                         step.warn(warning);
                     }
                 }
