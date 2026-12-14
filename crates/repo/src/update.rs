@@ -511,7 +511,18 @@ impl Repo {
     /// refspec and no negative one
     /// (<https://git-scm.com/docs/git-fetch#Documentation/git-fetch.txt-ltrefspecgt>).
     /// `origin` always fetches every branch too (`ALL_BRANCHES`, decision
-    /// 6); a remote with no positive value of its own gets the default
+    /// 6), and that mapping first. Of two refspecs mapping a ref to the
+    /// same place git keeps the first, with its force flag alone
+    /// (remote.c's `ref_remove_duplicates` and `handle_duplicate`,
+    /// <https://github.com/git/git/blob/v2.34.1/remote.c>; git-fetch(1)
+    /// doesn't say, so a test holds it). A hand-edited, non-forced
+    /// `refs/heads/*:refs/remotes/origin/*` (which the widening takes as
+    /// there) would otherwise refuse a branch rewritten upstream.
+    ///
+    /// Why not `git fetch --force`: it would force every other mapping
+    /// and the tags that follow too.
+    ///
+    /// A remote with no positive value of its own gets the default
     /// branch mapping, `+refs/heads/*:refs/remotes/<remote>/*`. Tags and
     /// every other mapping stay out, so they are never pruned.
     async fn tracking_refspecs(
@@ -540,8 +551,9 @@ impl Repo {
         };
         let every_branch = format!("+refs/heads/*:refs/remotes/{remote}/*");
         let positive = refspecs.iter().any(|value| tracks(value));
-        if (remote == "origin" || !positive) && !refspecs.contains(&every_branch) {
-            refspecs.push(every_branch);
+        if remote == "origin" || !positive {
+            refspecs.retain(|value| *value != every_branch);
+            refspecs.insert(0, every_branch);
         }
         Ok(refspecs)
     }

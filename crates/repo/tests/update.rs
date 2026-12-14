@@ -853,8 +853,8 @@ async fn a_credentials_prompt_is_retried_once_over_http_1_1() {
     assert_eq!(
         calls(bin.path()),
         [
-            "fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*",
-            "-c http.version=HTTP/1.1 fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*"
+            "fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/*:refs/remotes/origin/* +refs/heads/master:refs/remotes/origin/master",
+            "-c http.version=HTTP/1.1 fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/*:refs/remotes/origin/* +refs/heads/master:refs/remotes/origin/master"
         ]
     );
     assert!(
@@ -911,7 +911,7 @@ async fn another_failure_is_not_retried() {
     assert_eq!(
         calls(bin.path()),
         [
-            "fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*"
+            "fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/*:refs/remotes/origin/* +refs/heads/master:refs/remotes/origin/master"
         ]
     );
     assert!(
@@ -975,7 +975,7 @@ async fn a_credentials_line_in_a_run_that_succeeds_is_not_retried() {
     assert_eq!(
         calls(bin.path()),
         [
-            "fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*"
+            "fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/*:refs/remotes/origin/* +refs/heads/master:refs/remotes/origin/master"
         ]
     );
 }
@@ -2157,10 +2157,10 @@ fn fetch_of(remote: &str, refspecs: &str) -> String {
     format!("fetch --progress --prune --no-prune-tags --refmap= -- {remote} {refspecs}")
 }
 
-/// origin's refspecs in the fixture once widened: the clone's own
-/// single-branch mapping, then every branch.
+/// origin's refspecs in the fixture once widened: every branch first,
+/// then the clone's own single-branch mapping.
 const ORIGIN_REFSPECS: &str =
-    "+refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*";
+    "+refs/heads/*:refs/remotes/origin/* +refs/heads/master:refs/remotes/origin/master";
 
 /// A switch from a branch tracking a fork that has since gone away: no
 /// check reads the fork, so it isn't fetched, and the switch lands on
@@ -2483,8 +2483,60 @@ async fn a_negative_refspec_keeps_its_branch_out() {
         fetch_runs(bin.path()),
         [fetch_of(
             "origin",
-            "+refs/heads/master:refs/remotes/origin/master ^refs/heads/skip \
-             +refs/heads/*:refs/remotes/origin/*"
+            "+refs/heads/*:refs/remotes/origin/* +refs/heads/master:refs/remotes/origin/master \
+             ^refs/heads/skip"
         )]
+    );
+}
+
+/// origin configured with a hand-edited, non-forced mapping of every
+/// branch (`refs/heads/*:refs/remotes/origin/*`, which the widening
+/// takes as there): the update's own forced mapping comes first on the
+/// command line, so it is the one git keeps for that destination, and a
+/// branch rewritten upstream (not a fast-forward) is still fetched.
+#[tokio::test]
+async fn a_non_forced_mapping_doesnt_stop_a_rewritten_branch() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.checkout,
+        &["config", "--unset-all", "remote.origin.fetch"],
+    );
+    git(
+        &fixture.checkout,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    git(&fixture.checkout, &["fetch", "--quiet"]);
+    git(&fixture.work, &["checkout", "--quiet", "develop"]);
+    git(
+        &fixture.work,
+        &["commit", "--quiet", "--amend", "-m", "develop rewritten"],
+    );
+    git(
+        &fixture.work,
+        &["push", "--quiet", "--force", "origin", "develop"],
+    );
+    let rewritten = git(&fixture.work, &["rev-parse", "develop"]);
+    let bin = tempfile::tempdir().expect("bin");
+    let recorded = fixture.repo().with_git(arguments_git(bin.path()));
+    let ran = update(&recorded, "master").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(
+        fetch_runs(bin.path()),
+        [fetch_of(
+            "origin",
+            "+refs/heads/*:refs/remotes/origin/* refs/heads/*:refs/remotes/origin/*"
+        )]
+    );
+    assert_eq!(
+        git(
+            &fixture.checkout,
+            &["rev-parse", "refs/remotes/origin/develop"]
+        ),
+        rewritten
     );
 }

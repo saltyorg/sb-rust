@@ -116,7 +116,11 @@ not a directory` (cmd/update.go:391-400).
      destination is under `refs/remotes/`, and its negative refspecs
      (`^<src>`, which git takes on the command line since 2.29), in
      their order, with `+refs/heads/*:refs/remotes/origin/*` always among
-     origin's (decision 6), and `+refs/heads/*:refs/remotes/<r>/*` for a
+     origin's (decision 6), first (*amended 2026-12-14:* of two refspecs
+     mapping a ref to the same place git keeps the first, so a
+     hand-edited, non-forced `refs/heads/*:refs/remotes/origin/*` would
+     otherwise refuse a branch rewritten upstream), and
+     `+refs/heads/*:refs/remotes/<r>/*` for a
      remote with no positive value of its own; a branch a negative
      refspec excludes is neither fetched nor tracked. They are the fetch's only refspecs
      (`--refmap=` drops the configured values as a mapping too), so git
