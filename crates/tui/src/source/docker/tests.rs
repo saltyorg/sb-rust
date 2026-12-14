@@ -570,14 +570,15 @@ async fn until(ready: impl Fn() -> bool) {
 }
 
 /// The fake's events streams end once, and a stream asked for after
-/// that stays open: the follow resolves the name with it.
+/// that stays open: the follow resolves the name with it. Waited on by
+/// the streams open, not the requests: one asked for before the resume
+/// and first read after it is the one that stays open.
 async fn events_reopened(engine: &FakeEngine) {
     let opened = asked(engine, "/events");
     engine.end_events();
     until(|| asked(engine, "/events") > opened).await;
     engine.resume_events();
-    let resumed = asked(engine, "/events");
-    until(|| asked(engine, "/events") > resumed).await;
+    until(|| engine.open_events() == 1).await;
 }
 
 /// A list that can't be read while waiting is read again after every
@@ -586,16 +587,18 @@ async fn events_reopened(engine: &FakeEngine) {
 /// on its way at the stop is counted.
 #[tokio::test]
 async fn a_failed_resolve_retries_until_the_follow_or_the_viewer_stops() {
-    let engine = FakeEngine::start(Options {
-        inspects: vec![inspect(ID, NAME, "running")],
-        // Not a list: every listing fails.
-        list: Some(json!({ "message": "not a list" })),
-        logs: HashMap::from([(ID.into(), log_of(3))]),
-        hold_lists: true,
-        ..Options::default()
-    })
-    .expect("the fake Engine API");
     for stop in [Some(Request::Follow(false)), None] {
+        // A fake of its own each time: no stream of the last viewer's is
+        // still counted open.
+        let engine = FakeEngine::start(Options {
+            inspects: vec![inspect(ID, NAME, "running")],
+            // Not a list: every listing fails.
+            list: Some(json!({ "message": "not a list" })),
+            logs: HashMap::from([(ID.into(), log_of(3))]),
+            hold_lists: true,
+            ..Options::default()
+        })
+        .expect("the fake Engine API");
         engine.release();
         let mut v = Viewer::on(&engine, container(), small(50)).await;
         v.page(Request::Follow(true)).await;

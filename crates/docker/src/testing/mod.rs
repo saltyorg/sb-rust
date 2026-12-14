@@ -243,6 +243,8 @@ struct Shared {
     events: Mutex<Vec<Value>>,
     /// Event streams end once they have sent every event.
     events_ended: AtomicBool,
+    /// Event streams waiting for events right now ([`FakeEngine::open_events`]).
+    open_events: AtomicUsize,
     held_lists: AtomicUsize,
     /// Sent on every append, event and end, to wake the streams waiting
     /// (`send_replace` notifies whether or not anyone waits,
@@ -264,6 +266,7 @@ impl Shared {
             ended: Mutex::new(HashSet::new()),
             events: Mutex::new(Vec::new()),
             events_ended: AtomicBool::new(false),
+            open_events: AtomicUsize::new(0),
             held_lists: AtomicUsize::new(0),
             changes: tokio::sync::watch::channel(()).0,
             panics: Panics::default(),
@@ -388,6 +391,16 @@ impl FakeEngine {
     #[must_use]
     pub fn held_lists(&self) -> usize {
         self.shared.held_lists.load(Ordering::SeqCst)
+    }
+
+    /// How many `/events` streams are open right now: each counted once it
+    /// has sent what it had and waits for more without having ended, until
+    /// it ends or its client goes. A stream asked for before
+    /// [`FakeEngine::resume_events`] and first read after it stays open, so
+    /// a test waits on this, not on the requests counted.
+    #[must_use]
+    pub fn open_events(&self) -> usize {
+        self.shared.open_events.load(Ordering::SeqCst)
     }
 
     /// The most inspects that were open at once.

@@ -119,6 +119,25 @@ fn encode(filters: &HashMap<String, Vec<String>>, events: &[Value]) -> Vec<u8> {
     out
 }
 
+/// An `/events` stream counted open ([`super::FakeEngine::open_events`])
+/// while this lives: from its first wait for events until the server
+/// drops the stream's state, when the stream ends or once the server sees
+/// its client gone.
+struct Open(Arc<Shared>);
+
+impl Open {
+    fn new(shared: Arc<Shared>) -> Self {
+        shared.open_events.fetch_add(1, Ordering::SeqCst);
+        Self(shared)
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.open_events.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub(super) async fn events(State(shared): Fake, uri: Uri) -> Response {
     events_answer(shared, &uri, None)
 }
@@ -160,11 +179,11 @@ fn events_answer(shared: Arc<Shared>, uri: &Uri, version: Option<&str>) -> Respo
         };
         (encode(&filters, &held), events.len())
     };
-    let state = (shared, filters, sent, changes, held);
+    let state = (shared, filters, sent, changes, held, None);
     // As the log follow: futures-util's `unfold` into axum's
     // `Body::from_stream` (<https://docs.rs/axum/0.8.9/axum/body/struct.Body.html#method.from_stream>).
     let body = futures_util::stream::unfold(state, |mut state| async move {
-        let (shared, filters, sent, changes, held) = &mut state;
+        let (shared, filters, sent, changes, held, open) = &mut state;
         if !held.is_empty() {
             let bytes = std::mem::take(held);
             return Some((Ok::<_, std::io::Error>(Bytes::from(bytes)), state));
@@ -184,6 +203,10 @@ fn events_answer(shared: Arc<Shared>, uri: &Uri, version: Option<&str>) -> Respo
                 if shared.events_ended.load(Ordering::SeqCst) {
                     return None;
                 }
+            }
+            // Waiting: open, until the state is dropped.
+            if open.is_none() {
+                *open = Some(Open::new(Arc::clone(shared)));
             }
             if changes.changed().await.is_err() {
                 return None;
