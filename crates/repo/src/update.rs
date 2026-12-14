@@ -92,9 +92,13 @@ impl Repo {
     ///    written: step 2 checks it first;
     /// 2. the fetch refspec widened ([`Repo::ensure_fetch_all_branches`],
     ///    decision 6);
-    /// 3. "Fetching repository changes": `git fetch --progress --prune
-    ///    --no-prune-tags` (decision 14): the fetched remote's deleted
-    ///    branches leave its remote-tracking branches, tags stay;
+    /// 3. "Fetching repository changes": for each remote the checks in
+    ///    step 4 read ([`Repo::fetch_remotes`]), `git fetch --progress
+    ///    --prune --no-prune-tags --refmap= -- <remote> <refspec>...`
+    ///    with the remote's own mappings into `refs/remotes/`
+    ///    ([`Repo::tracking_refspecs`], decision 14): the remote's deleted
+    ///    branches leave its remote-tracking refs; tags and every other
+    ///    ref stay, and tags pointing into the fetched branches follow;
     /// 4. a branch other than the current one must be on the remote, and
     ///    `branch`, when it is a local branch (the current one always),
     ///    must have an upstream that is still there, both checked before
@@ -132,17 +136,47 @@ impl Repo {
         let current = self.current_branch(&token).await?;
         // Checks the root before it writes (step 1).
         self.ensure_fetch_all_branches(&token).await?;
+        let remotes = self
+            .fetch_remotes(branch, current != branch, &token)
+            .await?;
         let fetching = "Fetching repository changes";
         step.step(Labels::new(fetching, fetching), async |step| {
-            // With no remote named, git fetches the current branch's
-            // upstream remote, else origin, and `--prune` prunes that
-            // remote's remote-tracking refs alone
-            // (<https://git-scm.com/docs/git-fetch#Documentation/git-fetch.txt---prune>);
-            // `--no-prune-tags` keeps the local tags even where root's
-            // config sets `fetch.pruneTags`
-            // (<https://git-scm.com/docs/git-fetch#_pruning>).
-            self.remote(step, &["fetch", "--progress", "--prune", "--no-prune-tags"])
-                .await
+            for (remote, refspecs) in &remotes {
+                // The remote's tracking mappings on the command line, so
+                // they are the fetch's only refspecs: git prunes against
+                // the refspecs it fetches with, the configured ones when
+                // none is given (<https://git-scm.com/docs/git-fetch#_pruning>),
+                // and a configured `refs/tags/*:refs/tags/*` would prune
+                // every local-only tag. Given on the command line, the
+                // configured values only map what it fetches
+                // (<https://git-scm.com/docs/git-fetch#_configured_remote_tracking_branches>),
+                // and `--refmap=` (empty) drops that mapping too
+                // (<https://git-scm.com/docs/git-fetch#Documentation/git-fetch.txt---refmapltrefspecgt>).
+                // `--no-prune-tags`: root's `fetch.pruneTags` would add the
+                // tag refspec beside the command line's
+                // (<https://git-scm.com/docs/git-fetch#Documentation/git-fetch.txt---prune-tags>).
+                // Tags pointing into the fetched branches still follow
+                // (<https://git-scm.com/docs/git-fetch#_description>), and
+                // `--prune` leaves them
+                // (<https://git-scm.com/docs/git-fetch#Documentation/git-fetch.txt---prune>).
+                let values: Vec<&str> = std::iter::once(remote.as_str())
+                    .chain(refspecs.iter().map(String::as_str))
+                    .collect();
+                self.remote_with(
+                    step,
+                    &[
+                        "fetch",
+                        "--progress",
+                        "--prune",
+                        "--no-prune-tags",
+                        "--refmap=",
+                        "--",
+                    ],
+                    &values,
+                )
+                .await?;
+            }
+            Ok(())
         })
         .await?;
         if current != branch {
@@ -413,6 +447,105 @@ impl Repo {
         Ok(())
     }
 
+    /// The remotes the update's fetch refreshes (decision 14), each with
+    /// the refspecs it fetches ([`Repo::tracking_refspecs`]): only the
+    /// remotes a check reads, so a branch the remote deleted since the
+    /// last fetch is never read as there. Staying on `branch`, its
+    /// upstream remote, which [`Repo::require_tracked`] reads, else
+    /// `origin`; for a switch, `origin`, where the target must be
+    /// ([`Repo::require_remote_branch`]), then the target's own upstream
+    /// remote when it is a local branch ([`Repo::require_upstream`]). The
+    /// upstream remote is `git for-each-ref
+    /// --format=%(refname)%00%(upstream:remotename) refs/heads/<branch>`
+    /// (<https://git-scm.com/docs/git-for-each-ref#Documentation/git-for-each-ref.txt-upstream>),
+    /// matched by the whole ref name, since the pattern also matches below
+    /// a slash. git prints none for an upstream on a URL or a remote that
+    /// isn't configured, and `.` for one on another local branch, which
+    /// has no remote to fetch: `origin` then, as when there is none.
+    async fn fetch_remotes(
+        &self,
+        branch: &str,
+        switching: bool,
+        token: &CancellationToken,
+    ) -> Result<Vec<(String, Vec<String>)>, RepoError> {
+        let cmd = self
+            .git()
+            .arg("for-each-ref")
+            .arg("--format=%(refname)%00%(upstream:remotename)")
+            .shown_value(format!("refs/heads/{branch}"));
+        let ran = self.read(cmd, token).await?;
+        let ran = ran
+            .check()
+            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        let upstream = ran
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .find(|(refname, _)| refname.strip_prefix("refs/heads/") == Some(branch))
+            .map(|(_, remote)| remote)
+            .filter(|remote| !remote.is_empty() && *remote != ".");
+        let names: Vec<&str> = if switching {
+            std::iter::once("origin")
+                .chain(upstream.filter(|remote| *remote != "origin"))
+                .collect()
+        } else {
+            vec![upstream.unwrap_or("origin")]
+        };
+        let mut remotes = Vec::with_capacity(names.len());
+        for name in names {
+            let refspecs = self.tracking_refspecs(name, token).await?;
+            remotes.push((name.to_owned(), refspecs));
+        }
+        Ok(remotes)
+    }
+
+    /// The refspecs the update fetches `remote` with: its own
+    /// `remote.<remote>.fetch` values whose destination is under
+    /// `refs/remotes/`, in their order (`git config --get-all`, exit 1
+    /// when unset: none), so a pull request mapping keeps its refs, a
+    /// fork added for one branch stays so, and one mapped under another
+    /// name is pruned where its upstream lives. Its negative refspecs
+    /// (`^<src>`, no destination) come along in their place, so a branch
+    /// it excludes stays unfetched: git takes them on the command line
+    /// since 2.29 and fetches a ref only when it matches a positive
+    /// refspec and no negative one
+    /// (<https://git-scm.com/docs/git-fetch#Documentation/git-fetch.txt-ltrefspecgt>).
+    /// `origin` always fetches every branch too (`ALL_BRANCHES`, decision
+    /// 6); a remote with no positive value of its own gets the default
+    /// branch mapping, `+refs/heads/*:refs/remotes/<remote>/*`. Tags and
+    /// every other mapping stay out, so they are never pruned.
+    async fn tracking_refspecs(
+        &self,
+        remote: &str,
+        token: &CancellationToken,
+    ) -> Result<Vec<String>, RepoError> {
+        let cmd = self
+            .git()
+            .arg("config")
+            .arg("--get-all")
+            .shown_value(format!("remote.{remote}.fetch"));
+        let ran = self.read(cmd, token).await?;
+        let mut refspecs: Vec<String> = if ran.outcome.ending == Ending::Exited(1) {
+            Vec::new()
+        } else {
+            let ran = ran
+                .check()
+                .map_err(|failed| RepoError::Git(failure(&failed)))?;
+            ran.stdout
+                .lines()
+                .map(str::trim)
+                .filter(|value| value.starts_with('^') || tracks(value))
+                .map(str::to_owned)
+                .collect()
+        };
+        let every_branch = format!("+refs/heads/*:refs/remotes/{remote}/*");
+        let positive = refspecs.iter().any(|value| tracks(value));
+        if (remote == "origin" || !positive) && !refspecs.contains(&every_branch) {
+            refspecs.push(every_branch);
+        }
+        Ok(refspecs)
+    }
+
     /// `branch` on the remote: `git rev-parse --verify --quiet
     /// refs/remotes/origin/<branch>`.
     async fn require_remote_branch(
@@ -564,6 +697,15 @@ impl Repo {
             .arg("@{u}");
         self.change(step, reset).await
     }
+}
+
+/// Whether a configured fetch refspec maps into `refs/remotes/`, the
+/// remote-tracking refs the update's fetch may prune
+/// ([`Repo::tracking_refspecs`]).
+fn tracks(refspec: &str) -> bool {
+    refspec
+        .split_once(':')
+        .is_some_and(|(_, dst)| dst.starts_with("refs/remotes/"))
 }
 
 /// sb-go's text for a failed init command (saltbox/setup.go:276):

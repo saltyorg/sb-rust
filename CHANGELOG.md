@@ -265,8 +265,13 @@ you could trip over.
   before discarding local changes.
 - **A branch deleted on GitHub is no longer reported as up to date.**
   `sb update`, `sb branch`, `sb branch-sandbox` and `sb setup --force`
-  fetch with pruning, so the fetched remote's deleted branches leave its
-  remote-tracking branches (tags are never pruned). Kept on a deleted
+  fetch with pruning, so the deleted branches of the remotes they check
+  (the current branch's upstream remote; for a switch, origin and the
+  target's) leave their remote-tracking branches. Only refs the remote's
+  own fetch mappings into `refs/remotes/` write are pruned (pull request
+  refs mapped there stay while the remote has them); tags and other refs
+  are never pruned, even where the checkout's git config fetches tags
+  explicitly. Kept on a deleted
   branch, the update stops before changing that checkout:
   `<Repo>: branch '<b>' tracks origin/<b>, which is no longer on the
   remote`. Switch with `--reset-branch`, `sb branch master` or `sb

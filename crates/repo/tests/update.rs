@@ -853,8 +853,8 @@ async fn a_credentials_prompt_is_retried_once_over_http_1_1() {
     assert_eq!(
         calls(bin.path()),
         [
-            "fetch --progress --prune --no-prune-tags",
-            "-c http.version=HTTP/1.1 fetch --progress --prune --no-prune-tags"
+            "fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*",
+            "-c http.version=HTTP/1.1 fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*"
         ]
     );
     assert!(
@@ -910,7 +910,9 @@ async fn another_failure_is_not_retried() {
     assert!(ran.error.is_some());
     assert_eq!(
         calls(bin.path()),
-        ["fetch --progress --prune --no-prune-tags"]
+        [
+            "fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*"
+        ]
     );
     assert!(
         ran.screen.contains("exited with code 128"),
@@ -972,7 +974,9 @@ async fn a_credentials_line_in_a_run_that_succeeds_is_not_retried() {
     assert_eq!(ran.error, None, "{}", ran.screen);
     assert_eq!(
         calls(bin.path()),
-        ["fetch --progress --prune --no-prune-tags"]
+        [
+            "fetch --progress --prune --no-prune-tags --refmap= -- origin +refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*"
+        ]
     );
 }
 
@@ -1975,5 +1979,512 @@ async fn an_upstream_on_another_remote_is_pruned_there_alone() {
             ]
         ),
         "refs/remotes/origin/develop"
+    );
+}
+
+/// Explicit mappings beside the branch ones, tags (`+refs/tags/*:refs/tags/*`)
+/// and another namespace: the update's fetch prunes the remote's deleted
+/// branches alone, so a local-only tag and a local-only ref in the other
+/// namespace stay; a tag on the remote that points into a fetched branch
+/// still follows.
+#[tokio::test]
+async fn explicit_tag_and_other_mappings_keep_local_only_refs() {
+    let fixture = Fixture::new();
+    every_branch(&fixture);
+    for mapping in ["+refs/tags/*:refs/tags/*", "+refs/keep/*:refs/keep/*"] {
+        git(
+            &fixture.checkout,
+            &["config", "--add", "remote.origin.fetch", mapping],
+        );
+    }
+    assert_eq!(fixture.fetch_values().len(), 4);
+    git(&fixture.checkout, &["tag", "mine"]);
+    git(
+        &fixture.checkout,
+        &["update-ref", "refs/keep/local", "HEAD"],
+    );
+    git(&fixture.work, &["push", "--quiet", "origin", "master:gone"]);
+    git(&fixture.checkout, &["fetch", "--quiet"]);
+    git(
+        &fixture.work,
+        &["push", "--quiet", "origin", "--delete", "gone"],
+    );
+    git(&fixture.work, &["tag", "v1", "develop"]);
+    git(&fixture.work, &["push", "--quiet", "origin", "v1"]);
+    let ran = update(&fixture.repo(), "master").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(git(&fixture.checkout, &["tag"]), "mine\nv1");
+    let refs = |pattern: &str| {
+        git(
+            &fixture.checkout,
+            &["for-each-ref", "--format=%(refname)", pattern],
+        )
+    };
+    assert_eq!(refs("refs/keep/"), "refs/keep/local");
+    // The clone's `origin/HEAD` stays; the deleted `gone` is pruned.
+    assert_eq!(
+        refs("refs/remotes/origin/"),
+        "refs/remotes/origin/HEAD\nrefs/remotes/origin/develop\nrefs/remotes/origin/master"
+    );
+}
+
+/// A remote `fork` with `feature` (master's commit), fetched, and the
+/// checkout on `feature` tracking `fork/feature`; the fork's URL.
+fn on_fork_feature(fixture: &Fixture) -> String {
+    let fork = fixture.dir.path().join("fork.git");
+    git(
+        fixture.dir.path(),
+        &["init", "--quiet", "--bare", fork.to_str().expect("utf-8")],
+    );
+    let url = format!("file://{}", fork.display());
+    git(&fixture.work, &["push", "--quiet", &url, "master:feature"]);
+    git(&fixture.checkout, &["remote", "add", "fork", &url]);
+    git(&fixture.checkout, &["fetch", "--quiet", "fork"]);
+    git(
+        &fixture.checkout,
+        &["checkout", "--quiet", "-b", "feature", "fork/feature"],
+    );
+    url
+}
+
+/// From a branch tracking another remote, a switch target deleted on
+/// origin since the last fetch: origin is fetched and pruned too, and the
+/// switch is refused before the worktree changes.
+#[tokio::test]
+async fn a_switch_target_deleted_on_origin_is_refused_from_a_fork_branch() {
+    let fixture = Fixture::new();
+    every_branch(&fixture);
+    on_fork_feature(&fixture);
+    git(
+        &fixture.work,
+        &["push", "--quiet", "origin", "--delete", "develop"],
+    );
+    let before = snapshot(&fixture.checkout);
+    let ran = update(&fixture.repo(), "develop").await;
+    assert_eq!(
+        ran.error.as_deref(),
+        Some("branch 'develop' doesn't exist on Sandbox's remote")
+    );
+    assert_eq!(snapshot(&fixture.checkout), before);
+}
+
+/// The inverse: on origin's `develop`, a switch to a local branch whose
+/// upstream on another remote was deleted there: that remote is fetched
+/// and pruned too, and the switch is refused before the worktree changes.
+#[tokio::test]
+async fn a_switch_target_whose_upstream_left_its_remote_is_refused() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.work,
+        &["push", "--quiet", "origin", "master:feature"],
+    );
+    every_branch(&fixture);
+    let fork = on_fork_feature(&fixture);
+    git(&fixture.checkout, &["checkout", "--quiet", "develop"]);
+    git(
+        &fixture.work,
+        &["push", "--quiet", &fork, "--delete", "feature"],
+    );
+    let before = snapshot(&fixture.checkout);
+    let ran = update(&fixture.repo(), "feature").await;
+    assert_eq!(
+        ran.error.as_deref(),
+        Some("Sandbox: branch 'feature' tracks fork/feature, which is no longer on the remote")
+    );
+    assert_eq!(snapshot(&fixture.checkout), before);
+}
+
+/// From a branch tracking another remote, a switch to a branch still on
+/// origin, advanced since the last fetch: the switch lands on origin's
+/// new commit, and the other remote's refs and a local tag stay.
+#[tokio::test]
+async fn a_surviving_switch_target_is_fetched_from_origin_from_a_fork_branch() {
+    let fixture = Fixture::new();
+    every_branch(&fixture);
+    let fork = on_fork_feature(&fixture);
+    git(&fixture.work, &["push", "--quiet", &fork, "master:other"]);
+    git(&fixture.checkout, &["fetch", "--quiet", "fork"]);
+    git(&fixture.checkout, &["tag", "mine"]);
+    let develop = fixture.advance("develop", "next.txt");
+    let ran = update(&fixture.repo(), "develop").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(fixture.head(), develop);
+    assert_eq!(git(&fixture.checkout, &["tag"]), "mine");
+    assert_eq!(
+        git(
+            &fixture.checkout,
+            &["for-each-ref", "--format=%(refname)", "refs/remotes/fork/"]
+        ),
+        "refs/remotes/fork/feature\nrefs/remotes/fork/other"
+    );
+}
+
+/// A directory inside another checkout whose name starts with a line
+/// feed: git's prefix then starts with an empty line, and the directory
+/// is refused as any other nested one, before any write.
+#[tokio::test]
+async fn a_nested_directory_named_with_a_leading_line_feed_is_refused() {
+    let fixture = Fixture::new();
+    let nested = fixture.checkout.join("\nexample");
+    std::fs::create_dir(&nested).expect("mkdir");
+    std::fs::write(fixture.checkout.join(".git/info/exclude"), "*/\n").expect("exclude");
+    let before = snapshot(&fixture.checkout);
+    let fetch = fixture.fetch_values();
+    let repo = Repo::open("Sandbox", &nested)
+        .expect("open")
+        .with_git(&fixture.git);
+    let why = "git found it inside another checkout, as '\\nexample/'";
+    let ran = update(&repo, "develop").await;
+    assert_eq!(ran.error.as_deref(), Some(not_root(&nested, why).as_str()));
+    assert_eq!(snapshot(&fixture.checkout), before);
+    assert_eq!(fixture.fetch_values(), fetch);
+    let err = repo.local_changes(&token()).await.expect_err("nested");
+    assert_eq!(err.to_string(), not_root(&nested, why));
+}
+
+/// The `fetch` runs [`arguments_git`] in `dir` recorded.
+fn fetch_runs(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("args.log"))
+        .expect("args")
+        .lines()
+        .filter(|line| line.starts_with("fetch"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The update's fetch of `remote` with `refspecs`, as recorded.
+fn fetch_of(remote: &str, refspecs: &str) -> String {
+    format!("fetch --progress --prune --no-prune-tags --refmap= -- {remote} {refspecs}")
+}
+
+/// origin's refspecs in the fixture once widened: the clone's own
+/// single-branch mapping, then every branch.
+const ORIGIN_REFSPECS: &str =
+    "+refs/heads/master:refs/remotes/origin/master +refs/heads/*:refs/remotes/origin/*";
+
+/// A switch from a branch tracking a fork that has since gone away: no
+/// check reads the fork, so it isn't fetched, and the switch lands on
+/// origin's branch.
+#[tokio::test]
+async fn a_switch_from_a_branch_on_a_removed_fork_fetches_origin_alone() {
+    let fixture = Fixture::new();
+    every_branch(&fixture);
+    on_fork_feature(&fixture);
+    std::fs::remove_dir_all(fixture.dir.path().join("fork.git")).expect("remove fork");
+    let master = fixture.advance("master", "next.txt");
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = fixture.repo().with_git(arguments_git(bin.path()));
+    let ran = update(&repo, "master").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(fixture.head(), master);
+    assert_eq!(
+        fetch_runs(bin.path()),
+        [fetch_of("origin", ORIGIN_REFSPECS)]
+    );
+}
+
+/// A switch to a local branch tracking another remote: origin, where the
+/// target must be, is fetched first, then the target's own remote, each
+/// with its own branch mappings.
+#[tokio::test]
+async fn a_two_remote_switch_fetches_origin_then_the_targets_remote() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.work,
+        &["push", "--quiet", "origin", "master:feature"],
+    );
+    every_branch(&fixture);
+    on_fork_feature(&fixture);
+    git(&fixture.checkout, &["checkout", "--quiet", "develop"]);
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = fixture.repo().with_git(arguments_git(bin.path()));
+    let ran = update(&repo, "feature").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(
+        fetch_runs(bin.path()),
+        [
+            fetch_of("origin", ORIGIN_REFSPECS),
+            fetch_of("fork", "+refs/heads/*:refs/remotes/fork/*"),
+        ]
+    );
+}
+
+/// A branch whose upstream is another local branch (`branch.<b>.remote`
+/// is `.`): there is no remote of its own to fetch, so origin is, and the
+/// update resets to the local upstream.
+#[tokio::test]
+async fn an_upstream_on_a_local_branch_fetches_origin() {
+    let fixture = Fixture::new();
+    git(&fixture.checkout, &["checkout", "--quiet", "-b", "feature"]);
+    git(
+        &fixture.checkout,
+        &["branch", "--quiet", "--set-upstream-to=master"],
+    );
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = fixture.repo().with_git(arguments_git(bin.path()));
+    let ran = update(&repo, "feature").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(
+        fixture.head(),
+        git(&fixture.checkout, &["rev-parse", "master"])
+    );
+    assert_eq!(
+        fetch_runs(bin.path()),
+        [fetch_of("origin", ORIGIN_REFSPECS)]
+    );
+}
+
+/// A branch whose `branch.<b>.remote` is `remote`, a URL or a remote that
+/// isn't configured: git names no upstream remote for it, so origin is
+/// fetched, and the branch is refused as having no upstream, before the
+/// worktree changes.
+async fn assert_unnamed_upstream_remote_fetches_origin(remote: &str) {
+    let fixture = Fixture::new();
+    git(&fixture.checkout, &["checkout", "--quiet", "-b", "feature"]);
+    git(
+        &fixture.checkout,
+        &["config", "branch.feature.remote", remote],
+    );
+    git(
+        &fixture.checkout,
+        &["config", "branch.feature.merge", "refs/heads/master"],
+    );
+    let before = snapshot(&fixture.checkout);
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = fixture.repo().with_git(arguments_git(bin.path()));
+    let ran = update(&repo, "feature").await;
+    assert_eq!(
+        ran.error.as_deref(),
+        Some("Sandbox: branch 'feature' has no upstream to update from")
+    );
+    assert_eq!(snapshot(&fixture.checkout), before);
+    assert_eq!(
+        fetch_runs(bin.path()),
+        [fetch_of("origin", ORIGIN_REFSPECS)]
+    );
+}
+
+#[tokio::test]
+async fn an_upstream_on_a_url_fetches_origin() {
+    let fixture = Fixture::new();
+    assert_unnamed_upstream_remote_fetches_origin(&fixture.url()).await;
+}
+
+#[tokio::test]
+async fn an_upstream_on_a_missing_remote_fetches_origin() {
+    assert_unnamed_upstream_remote_fetches_origin("gone").await;
+}
+
+/// GitHub's pull request mapping beside the branch ones: the update's
+/// fetch uses it too, so its remote-tracking refs aren't pruned as
+/// branches the remote doesn't have.
+#[tokio::test]
+async fn a_pull_request_mapping_keeps_its_refs() {
+    let fixture = Fixture::new();
+    every_branch(&fixture);
+    git(
+        &fixture.checkout,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/pull/*/head:refs/remotes/origin/pr/*",
+        ],
+    );
+    git(
+        &fixture.work,
+        &["push", "--quiet", "origin", "develop:refs/pull/1/head"],
+    );
+    git(&fixture.checkout, &["fetch", "--quiet"]);
+    let ran = update(&fixture.repo(), "master").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(
+        git(
+            &fixture.checkout,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/remotes/origin/pr/"
+            ]
+        ),
+        "refs/remotes/origin/pr/1"
+    );
+}
+
+/// A fork added for one branch (`git remote add -t feature`): the update
+/// fetches that branch alone, as the fork's own mapping says, not every
+/// branch of the fork.
+#[tokio::test]
+async fn a_single_branch_fork_stays_single_branch() {
+    let fixture = Fixture::new();
+    let fork = fixture.dir.path().join("fork.git");
+    git(
+        fixture.dir.path(),
+        &["init", "--quiet", "--bare", fork.to_str().expect("utf-8")],
+    );
+    let url = format!("file://{}", fork.display());
+    git(&fixture.work, &["push", "--quiet", &url, "master:feature"]);
+    git(&fixture.work, &["push", "--quiet", &url, "master:other"]);
+    git(
+        &fixture.checkout,
+        &["remote", "add", "-t", "feature", "fork", &url],
+    );
+    git(&fixture.checkout, &["fetch", "--quiet", "fork"]);
+    git(
+        &fixture.checkout,
+        &["checkout", "--quiet", "-b", "feature", "fork/feature"],
+    );
+    let ran = update(&fixture.repo(), "feature").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(
+        git(
+            &fixture.checkout,
+            &["for-each-ref", "--format=%(refname)", "refs/remotes/fork/"]
+        ),
+        "refs/remotes/fork/feature"
+    );
+}
+
+/// A fork whose branches are mapped under another name
+/// (`refs/remotes/myfork/*`): the update prunes where its upstream lives,
+/// so a branch the fork deleted is refused as gone.
+#[tokio::test]
+async fn a_fork_mapped_under_another_name_sees_its_deleted_branch_gone() {
+    let fixture = Fixture::new();
+    let fork = fixture.dir.path().join("fork.git");
+    git(
+        fixture.dir.path(),
+        &["init", "--quiet", "--bare", fork.to_str().expect("utf-8")],
+    );
+    let url = format!("file://{}", fork.display());
+    git(&fixture.work, &["push", "--quiet", &url, "master:feature"]);
+    git(&fixture.checkout, &["remote", "add", "fork", &url]);
+    git(
+        &fixture.checkout,
+        &[
+            "config",
+            "remote.fork.fetch",
+            "+refs/heads/*:refs/remotes/myfork/*",
+        ],
+    );
+    git(&fixture.checkout, &["fetch", "--quiet", "fork"]);
+    git(
+        &fixture.checkout,
+        &["checkout", "--quiet", "-b", "feature", "myfork/feature"],
+    );
+    git(
+        &fixture.work,
+        &["push", "--quiet", &url, "--delete", "feature"],
+    );
+    let before = snapshot(&fixture.checkout);
+    let ran = update(&fixture.repo(), "feature").await;
+    assert_eq!(
+        ran.error.as_deref(),
+        Some("Sandbox: branch 'feature' tracks myfork/feature, which is no longer on the remote")
+    );
+    assert_eq!(snapshot(&fixture.checkout), before);
+}
+
+/// A switch to a local branch tracking origin fetches origin once.
+#[tokio::test]
+async fn a_switch_to_a_local_branch_on_origin_fetches_origin_once() {
+    let fixture = Fixture::new();
+    on_develop(&fixture);
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = fixture.repo().with_git(arguments_git(bin.path()));
+    let ran = update(&repo, "master").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(
+        fetch_runs(bin.path()),
+        [fetch_of("origin", ORIGIN_REFSPECS)]
+    );
+}
+
+/// A fork whose only mapping lies outside `refs/remotes/`: the update
+/// fetches it with the default branch mapping, and a local-only ref in
+/// that other namespace stays.
+#[tokio::test]
+async fn a_mapping_outside_remote_tracking_refs_is_never_pruned() {
+    let fixture = Fixture::new();
+    let fork = fixture.dir.path().join("fork.git");
+    git(
+        fixture.dir.path(),
+        &["init", "--quiet", "--bare", fork.to_str().expect("utf-8")],
+    );
+    let url = format!("file://{}", fork.display());
+    git(&fixture.work, &["push", "--quiet", &url, "master:feature"]);
+    git(&fixture.checkout, &["remote", "add", "fork", &url]);
+    git(
+        &fixture.checkout,
+        &["config", "remote.fork.fetch", "+refs/heads/*:refs/forks/*"],
+    );
+    git(&fixture.checkout, &["fetch", "--quiet", "fork"]);
+    git(
+        &fixture.checkout,
+        &["update-ref", "refs/forks/local", "HEAD"],
+    );
+    git(
+        &fixture.checkout,
+        &["checkout", "--quiet", "-b", "feature", "refs/forks/feature"],
+    );
+    git(
+        &fixture.checkout,
+        &["config", "branch.feature.remote", "fork"],
+    );
+    git(
+        &fixture.checkout,
+        &["config", "branch.feature.merge", "refs/heads/feature"],
+    );
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = fixture.repo().with_git(arguments_git(bin.path()));
+    let ran = update(&repo, "feature").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(
+        fetch_runs(bin.path()),
+        [fetch_of("fork", "+refs/heads/*:refs/remotes/fork/*")]
+    );
+    assert_eq!(
+        git(
+            &fixture.checkout,
+            &["for-each-ref", "--format=%(refname)", "refs/forks/"]
+        ),
+        "refs/forks/feature\nrefs/forks/local"
+    );
+}
+
+/// A remote whose configuration excludes a branch with a negative
+/// refspec (`^refs/heads/skip`): the update's fetch keeps the exclusion,
+/// so `skip` is neither fetched nor tracked.
+#[tokio::test]
+async fn a_negative_refspec_keeps_its_branch_out() {
+    let fixture = Fixture::new();
+    git(&fixture.work, &["push", "--quiet", "origin", "master:skip"]);
+    git(
+        &fixture.checkout,
+        &["config", "--add", "remote.origin.fetch", "^refs/heads/skip"],
+    );
+    every_branch(&fixture);
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = fixture.repo().with_git(arguments_git(bin.path()));
+    let ran = update(&repo, "master").await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(
+        git(
+            &fixture.checkout,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/remotes/origin/skip"
+            ]
+        ),
+        ""
+    );
+    assert_eq!(
+        fetch_runs(bin.path()),
+        [fetch_of(
+            "origin",
+            "+refs/heads/master:refs/remotes/origin/master ^refs/heads/skip \
+             +refs/heads/*:refs/remotes/origin/*"
+        )]
     );
 }

@@ -84,7 +84,10 @@ not a directory` (cmd/update.go:391-400).
 - **`require_root()`** *(added 2026-12-13, decision 15)*: the checkout's
   path must be the top directory of its own working tree, as git
   discovers it from there: `git rev-parse --is-inside-work-tree
-  --show-prefix` prints `true` and an empty prefix. A directory inside
+  --show-prefix` prints exactly `true` and an empty prefix, each on its
+  line, with nothing after (*amended 2026-12-14:* the whole output, so a
+  directory whose name starts with a line feed, whose prefix then starts
+  with an empty line, is refused). A directory inside
   another checkout (prefix `nested/`) and a repository without a working
   tree (a bare one, a `.git` directory: `false`) are refused with
   `<Repo>: <path> isn't the top directory of a git checkout: <why>`; a
@@ -99,12 +102,32 @@ not a directory` (cmd/update.go:391-400).
   `init_from_remote` make a new checkout and don't use it.
 - **`fetch_and_reset(branch, owner, step)`:** sub-steps with sb-go's
   labels (git/git.go:196-213):
-  1. "Fetching repository changes": `git fetch --progress --prune
-     --no-prune-tags` (a remote op, below), after `require_root()`.
-     *Amended 2026-12-13 (decision 14):* with no remote named, git fetches
-     the current branch's upstream remote, else `origin`, and prunes that
-     remote's remote-tracking branches alone; tags and other refs are
-     never pruned, even where root's git config sets `fetch.pruneTags`.
+  1. "Fetching repository changes", after `require_root()`: for each
+     remote the checks below read, `git fetch --progress --prune
+     --no-prune-tags --refmap= -- <remote> <refspec>...` (a remote op,
+     below). *Amended 2026-12-14 (decision 14):* the remotes are, when
+     `branch` is the current branch, its upstream remote (step 3 reads
+     it); for a switch, `origin` (step 2 reads it), then `branch`'s own
+     upstream remote when it is a local branch and not `origin`. An
+     upstream on another local branch (`branch.<b>.remote` is `.`), on a
+     URL or on a remote that isn't configured has no remote to fetch:
+     `origin` is fetched then, as when there is no upstream. The
+     refspecs are the remote's own `remote.<r>.fetch` values whose
+     destination is under `refs/remotes/`, and its negative refspecs
+     (`^<src>`, which git takes on the command line since 2.29), in
+     their order, with `+refs/heads/*:refs/remotes/origin/*` always among
+     origin's (decision 6), and `+refs/heads/*:refs/remotes/<r>/*` for a
+     remote with no positive value of its own; a branch a negative
+     refspec excludes is neither fetched nor tracked. They are the fetch's only refspecs
+     (`--refmap=` drops the configured values as a mapping too), so git
+     prunes only the refs those mappings write: a pull request mapping
+     (`+refs/pull/*/head:refs/remotes/origin/pr/*`) keeps its refs, a
+     fork added for one branch stays so, a fork mapped under another name
+     is pruned where its upstream lives, and tags and every ref outside
+     `refs/remotes/` stay, even where `remote.<r>.fetch` maps
+     `refs/tags/*` or another namespace, or root's git config sets
+     `fetch.pruneTags`. Tags pointing into the fetched branches still
+     follow.
   2. If `branch` isn't the current branch: `git rev-parse --verify
      --quiet refs/remotes/origin/<branch>` must succeed, else
      `branch '<branch>' doesn't exist on <Repo>'s remote` before anything
@@ -144,7 +167,8 @@ not a directory` (cmd/update.go:391-400).
   upstream, or an upstream the fetch pruned (step 3). A refused run
   leaves the working tree, the index, HEAD and the local branches as they
   were, byte for byte; only the fetch's remote-tracking refs (updated and
-  pruned) and the widened refspec (decision 6) have changed. A path that
+  pruned), the tags it auto-followed (new tags pointing into the fetched
+  branches) and the widened refspec (decision 6) have changed. A path that
   isn't its checkout's top (`require_root()`) is refused before either.
   What can only fail later (the reset itself, the submodules,
   the ownership, and git's checkout guess for a branch only on the
@@ -296,11 +320,14 @@ Every fetch, clone and submodule update goes through one wrapper
     update fails on, now passes the step unnoticed. `clone` and
     `init_from_remote` (setup) still always run it.
 16. *Added 2026-12-13 (decision 14):* the update's fetch prunes the
-    fetched remote's deleted branches (`--prune --no-prune-tags`), so a
-    current branch whose upstream the remote deleted, or a switch to a
-    deleted branch, is refused before the worktree changes; sb-go's plain
-    `git fetch` kept the stale remote-tracking branch and reset to it,
-    reporting the checkout as up to date. Tags are never pruned.
+    deleted branches of the remotes its checks read (`--prune` with the
+    remote's own mappings into `refs/remotes/` alone on the command
+    line), so a current branch whose upstream the remote deleted, or a
+    switch to a deleted branch, is refused before the worktree changes; a
+    switch fetches `origin` and the target's upstream remote, not the
+    current branch's. sb-go's plain `git fetch` kept the stale
+    remote-tracking branch and reset to it, reporting the checkout as up
+    to date. Tags and refs outside `refs/remotes/` are never pruned.
 17. *Added 2026-12-13 (decision 15):* a checkout path that isn't its
     working tree's top (`require_root()`) is refused before anything is
     written or read; sb-go ran git there, which acted on an enclosing
@@ -524,7 +551,16 @@ No test touches a Saltbox checkout or the network.
     fetch --progress --prune --no-prune-tags`, only the fetched remote's
     remote-tracking branches, never tags; a deleted upstream or switch
     target is refused before the worktree changes, the deleted upstream
-    with its own text rather than "no upstream".
+    with its own text rather than "no upstream". *Amended 2026-12-14:*
+    the remote's own `remote.<r>.fetch` values whose destination is under
+    `refs/remotes/` go on the command line with `--refmap=`, since git
+    prunes against the refspecs it fetches with and a configured
+    `refs/tags/*:refs/tags/*` would prune every local-only tag even with
+    `--no-prune-tags` (<https://git-scm.com/docs/git-fetch#_pruning>);
+    only the remotes the checks read are fetched (the upstream remote
+    staying on a branch; `origin` and the target's upstream remote for a
+    switch), so a switch from a branch tracking another remote reads no
+    stale target and doesn't depend on that remote.
 15. **A checkout is changed only at its working tree's top**
     (2026-12-13): `require_root()` before any write and before the
     discards are read, by git's own discovery (`--is-inside-work-tree

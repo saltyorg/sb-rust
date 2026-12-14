@@ -13,6 +13,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Repo, RepoError};
 
+/// `git rev-parse --is-inside-work-tree --show-prefix` at a working
+/// tree's top: `true`, then the empty prefix's line, and nothing after
+/// ([`Repo::require_root`]).
+const ROOT_ANSWER: &str = "true\n\n";
+
 /// A local read's limit.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -80,7 +85,8 @@ impl Repo {
     /// Refuse a path git doesn't see as the top directory of a working
     /// tree (repo spec, `require_root`), before anything reads or writes
     /// the checkout's changes: `git rev-parse --is-inside-work-tree
-    /// --show-prefix` must print `true` and an empty prefix
+    /// --show-prefix` must print exactly `true` and an empty prefix, each
+    /// on its line, with nothing after
     /// (<https://git-scm.com/docs/git-rev-parse#Documentation/git-rev-parse.txt---show-prefix>).
     /// git starts in the path and discovers the repository as every other
     /// command here does, so a directory inside another checkout gets its
@@ -106,19 +112,24 @@ impl Repo {
         let ran = ran
             .check()
             .map_err(|failed| RepoError::Git(failure(&failed)))?;
-        let mut lines = ran.stdout.lines();
-        let reason = match (lines.next(), lines.next()) {
-            (Some("true"), None | Some("")) => return Ok(()),
-            (Some("true"), Some(prefix)) => {
-                format!("git found it inside another checkout, as '{prefix}'")
-            }
-            (Some("false"), _) => "git found a repository without a working tree there".to_owned(),
-            _ => {
-                return Err(RepoError::Git(format!(
-                    "git rev-parse --is-inside-work-tree --show-prefix printed {:?}",
-                    ran.stdout
-                )));
-            }
+        // The whole answer, not its lines: a prefix is printed as it is,
+        // so a directory named with a leading line feed starts it with an
+        // empty line.
+        let reason = if ran.stdout == ROOT_ANSWER {
+            return Ok(());
+        } else if let Some(prefix) = ran.stdout.strip_prefix("true\n") {
+            let prefix = prefix.strip_suffix('\n').unwrap_or(prefix);
+            format!(
+                "git found it inside another checkout, as '{}'",
+                prefix.escape_debug()
+            )
+        } else if ran.stdout.starts_with("false\n") {
+            "git found a repository without a working tree there".to_owned()
+        } else {
+            return Err(RepoError::Git(format!(
+                "git rev-parse --is-inside-work-tree --show-prefix printed {:?}",
+                ran.stdout
+            )));
         };
         Err(RepoError::NotCheckoutRoot {
             repo: self.name.clone(),

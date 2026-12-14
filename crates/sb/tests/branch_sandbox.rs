@@ -404,3 +404,69 @@ fn an_inherited_git_dir_is_not_followed() {
     assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), develop, "{stderr}");
     assert_eq!(state(), before, "{stderr}");
 }
+
+/// A Sandbox checkout that also maps the remote's tags explicitly
+/// (`+refs/tags/*:refs/tags/*`) and has a local-only tag: the switch
+/// prunes branches alone, so the tag stays.
+#[test]
+fn a_local_only_tag_stays_beside_an_explicit_tag_mapping() {
+    if !root_gate::requested() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tools = Tools::new(dir.path());
+    let (root, checkout, develop) = saltbox(dir.path(), "nobody");
+    git(
+        &checkout,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/tags/*:refs/tags/*",
+        ],
+    );
+    git(&checkout, &["tag", "mine"]);
+    let run = tools
+        .sb()
+        .args(["branch-sandbox", "develop", "--color=never"])
+        .env("SB_SALTBOX_DIR", &root)
+        .output()
+        .expect("run sb");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), develop, "{stderr}");
+    assert_eq!(git(&checkout, &["tag"]), "mine", "{stderr}");
+}
+
+/// A Sandbox directory inside another checkout whose name starts with a
+/// line feed is refused, and the other checkout stays on its branch.
+#[test]
+fn a_nested_sandbox_named_with_a_leading_line_feed_is_refused() {
+    if !root_gate::requested() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tools = Tools::new(dir.path());
+    let (root, parent, _) = saltbox(dir.path(), "nobody");
+    let nested = parent.join("\nexample");
+    std::fs::create_dir(&nested).expect("mkdir");
+    std::fs::write(parent.join(".git/info/exclude"), "*/\n").expect("exclude");
+    let run = tools
+        .sb()
+        .args(["branch-sandbox", "develop", "--color=never"])
+        .env("SB_SALTBOX_DIR", &root)
+        .env("SB_SANDBOX_DIR", &nested)
+        .output()
+        .expect("run sb");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("isn't the top directory of a git checkout"),
+        "{stderr}"
+    );
+    assert_eq!(
+        git(&parent, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "master",
+        "{stderr}"
+    );
+}
