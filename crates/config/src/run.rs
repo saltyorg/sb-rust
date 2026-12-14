@@ -1559,11 +1559,27 @@ mod tests {
         let fake = healthy();
         let (result, screen) = run_on(root.path(), &fake).await;
         assert!(result.is_ok(), "{screen}");
-        let notice = format!(
-            "› Migrated motd.yml to the current format (backup: {}/backups/motd.yml.",
-            root.path().display()
+        // The notice's start only: the screen wraps the backup's path at
+        // its width, which a long temporary folder reaches. The backup it
+        // names is the one file in the backups folder.
+        assert!(
+            screen.contains("› Migrated motd.yml to the current format (backup: "),
+            "{screen}"
         );
-        assert!(screen.contains(&notice), "{screen}");
+        let backups: Vec<String> = std::fs::read_dir(root.path().join("backups"))
+            .expect("backups")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert!(
+            matches!(backups.as_slice(), [name] if name.starts_with("motd.yml.")),
+            "{backups:?}"
+        );
         assert!(screen.contains("✓ Validated motd.yml"), "{screen}");
         let new = std::fs::read_to_string(root.path().join("motd.yml")).expect("read");
         assert_eq!(
@@ -1588,6 +1604,43 @@ mod tests {
             urlless
         );
         assert!(!root.path().join("backups").exists());
+    }
+
+    /// An old-format motd.yml whose rewrite would be over the reader's
+    /// 1 MiB isn't migrated: the step's warning says why, the file and
+    /// its size stay, no backup is made, and the record has the warning.
+    #[tokio::test]
+    async fn a_motd_yml_too_big_to_migrate_is_left_with_a_warning() {
+        let root = saltbox_root("valid").expect("root");
+        let head = "plex:\n  - name: Plex\n    url: http://plex:32400\n    token: plex-token-zz\n#";
+        let max = sb_cli_core::config::MAX_FILE_BYTES;
+        let old = format!("{head}{}", "x".repeat(max - head.len() - 1));
+        write(root.path(), "motd.yml", &old);
+        let fake = healthy();
+        let (result, screen) = run_on(root.path(), &fake).await;
+        assert!(result.is_err(), "checked as it is: {screen}");
+        let warning = format!(
+            "motd.yml not migrated: {}/motd.yml: the migrated file would be bigger than 1048576 bytes, the most sb reads",
+            root.path().display()
+        );
+        // The screen wraps the warning at its width; the record has it
+        // whole (below).
+        assert!(screen.contains("! motd.yml not migrated: "), "{screen}");
+        assert!(!screen.contains("Migrated motd.yml"), "{screen}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("motd.yml")).expect("read"),
+            old
+        );
+        assert!(!root.path().join("backups").exists());
+        let motd = motd_json(root.path()).await;
+        let warnings: Vec<&str> = motd["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .filter(|issue| issue["severity"] == "warning")
+            .map(|issue| issue["message"].as_str().expect("message"))
+            .collect();
+        assert_eq!(warnings, [warning.as_str()], "{motd}");
     }
 
     /// motd.yml's entry in the `--json` document of a recorded run over

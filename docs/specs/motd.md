@@ -1409,12 +1409,17 @@ Nothing touches a real host's state, and every fixture is synthetic.
      a link or has one on its path, or a motd.yml with a second name,
      isn't migrated. The file's step shows `Migrated motd.yml to the current
      format (backup: <path>)`, and the check then passes. A failed copy
-     or write is a warning, the original unchanged. A failed sync of the
-     Saltbox root's folder after the rename is a warning after that
-     notice (`motd.yml migrated, but its folder wasn't synced: …`), not
-     "not migrated": the new file is in place and the backup made (the
-     maintainer, 2026-12-13). validate-config's `--json` record carries
-     the notice and the warnings too.
+     or write is a warning, the original unchanged. A rewrite bigger
+     than 1 MiB (1,048,576 bytes, the most sb reads motd.yml with) is
+     neither backed up nor written: `motd.yml not migrated: <path>: the
+     migrated file would be bigger than 1048576 bytes, the most sb
+     reads`, and the file is checked as it is (the maintainer,
+     2026-12-13). A failed sync of the Saltbox root's folder after the
+     rename is a warning after that notice (`motd.yml migrated, but its
+     folder wasn't synced: …`), not "not migrated": the new file is in
+     place and the backup made (the maintainer, 2026-12-13).
+     validate-config's `--json` record carries the notice and the
+     warnings too.
    - motd itself doesn't migrate: an old-format file is its `Config:`
      line until validate-config or `sb update` runs. An empty list
      (`radarr: []`) passes validate-config, as in sb-go, and motd reads it

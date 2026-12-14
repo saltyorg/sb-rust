@@ -319,6 +319,11 @@ you could trip over.
   one by one, so a failure at a later one left the earlier ones
   replaced; sb puts them all back, and removes new ones, also when the
   switch to the new environment fails.
+- **sb refuses to write a config file it couldn't read back:** an `sb
+  fact` change that would make an app's file bigger than 1 MiB, the most
+  sb reads, is refused before anything is saved, and a motd.yml whose
+  migration to the current format would grow it past 1 MiB is left as it
+  is, with a warning saying so.
 
 ### Removed
 

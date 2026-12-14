@@ -405,8 +405,17 @@ fn motd_synced(
         }
         (Plan::Migrate(new_text), _) => new_text,
     };
-    let backup = back_up(&original, backups, stamp)?;
     let path = settings.root.join(MOTD.path);
+    // The rewrite's bytes against the limit motd.yml is read with (its
+    // check, motd, `Original::read`): over it, every later read would
+    // refuse the file. Nothing is backed up or written.
+    if new_text.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "{}: the migrated file would be bigger than {MAX_FILE_BYTES} bytes, the most sb reads",
+            escape_controls(&path.display().to_string())
+        ));
+    }
+    let backup = back_up(&original, backups, stamp)?;
     write(&root, &new_text, &original, stamp)
         .map_err(|err| format!("{}: {err}", escape_controls(&path.display().to_string())))?;
     tracing::info!(backup = %backup.display(), "motd.yml migrated to the current format");
@@ -1217,6 +1226,56 @@ mod tests {
         assert!(err.contains("File exists"), "{err}");
         assert_eq!(fs::read_to_string(&path).expect("read"), T1);
         assert_eq!(fs::read_to_string(&elsewhere).expect("read"), other);
+    }
+
+    /// An old-format file whose rewrite would be over the reader's 1 MiB
+    /// is refused before its backup or any write, naming the file and the
+    /// limit; one whose rewrite is exactly the limit is migrated, and its
+    /// check can read it.
+    #[test]
+    fn a_rewrite_over_the_readers_limit_writes_nothing() {
+        let head = "plex:\n  - name: Plex\n    url: http://plex:32400\n    token: plex-token-zz\n#";
+        // The rewrite's growth, measured on the short file: the padding is
+        // a comment the rewrite keeps as it is.
+        let Plan::Migrate(short) = plan_of(head) else {
+            panic!("{head:?} migrates");
+        };
+        let growth = short.len() - head.len();
+        let padded = |size: usize| format!("{head}{}", "x".repeat(size - head.len()));
+        let over = padded(MAX_FILE_BYTES - growth + 1);
+        let root = root(&over);
+        let path = root.path().join("motd.yml");
+        let backups = root.path().join("backups");
+        let err =
+            motd_stamped(&settings(root.path()), &backups, "s", &mut None).expect_err("too big");
+        assert_eq!(
+            err,
+            format!(
+                "{}: the migrated file would be bigger than 1048576 bytes, the most sb reads",
+                path.display()
+            )
+        );
+        assert_eq!(fs::read_to_string(&path).expect("read"), over);
+        assert!(!backups.exists(), "no backup");
+        let left: Vec<_> = fs::read_dir(root.path())
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "no temporary file: {left:?}");
+        // Exactly at the limit: migrated, and readable by the check.
+        let at = padded(MAX_FILE_BYTES - growth);
+        fs::write(&path, &at).expect("write");
+        let migrated = motd_stamped(&settings(root.path()), &backups, "s", &mut None)
+            .expect("migrated")
+            .expect("written");
+        assert!(migrated.backup.exists());
+        assert_eq!(
+            fs::metadata(&path).expect("meta").len(),
+            MAX_FILE_BYTES as u64
+        );
+        sb_cli_core::config::read_small(&path)
+            .expect("the reader takes it")
+            .expect("there");
     }
 
     /// The Saltbox root's handle, as `motd` opens it.

@@ -503,6 +503,70 @@ fn changes_one_role_refuses_are_found_before_any_role_is_written() {
     assert!(session.check(&[]).is_ok());
 }
 
+/// A role file of `size` bytes holding `url = a`, padded with a comment.
+fn padded(root: &Path, role: &str, size: usize) -> PathBuf {
+    let head = format!("[{role}]\nurl = a\n#");
+    let text = format!("{head}{}", "x".repeat(size - head.len()));
+    fixture(root, role, &text)
+}
+
+/// A save whose new file would be over the reader's 1 MiB is refused
+/// before anything is locked or written, by check and by save; the file
+/// stays as it was and reopens, and a shorter value saves.
+#[test]
+fn a_save_over_the_readers_limit_is_refused_before_any_write() {
+    let max = sb_cli_core::config::MAX_FILE_BYTES;
+    let (_dir, root) = temp_root();
+    // One byte under the limit: `a` to `abc` makes it limit + 1.
+    let path = padded(&root, "plex", max - 1);
+    let before = std::fs::read(&path).expect("read");
+    let mut session = Session::open(&root).expect("open");
+    let over = [set("plex", "plex", "url", "abc")];
+    let refused = session.check(&over).unwrap_err();
+    assert!(matches!(refused.cause, SaveError::TooBig), "{refused:?}");
+    assert_eq!(
+        refused.to_string(),
+        "plex: the saved file would be bigger than 1048576 bytes, the most sb reads"
+    );
+    let outcomes = session.save(&over, &mut Hooks::default());
+    assert!(
+        matches!(outcomes["plex"], RoleOutcome::Failed(SaveError::TooBig)),
+        "{outcomes:?}"
+    );
+    assert_eq!(std::fs::read(&path).expect("read"), before);
+    assert!(!root.join("plex.ini.lock").exists(), "nothing was locked");
+    assert_eq!(temp_files(&root), Vec::<String>::new());
+    drop(session);
+    let mut session = Session::open(&root).expect("reopens");
+    // Exactly at the limit saves, and reopens.
+    let at = [set("plex", "plex", "url", "ab")];
+    session.check(&at).expect("at the limit");
+    let outcomes = session.save(&at, &mut Hooks::default());
+    assert!(
+        matches!(outcomes["plex"], RoleOutcome::Applied),
+        "{outcomes:?}"
+    );
+    assert_eq!(std::fs::metadata(&path).expect("meta").len(), max as u64);
+    drop(session);
+    Session::open(&root).expect("reopens at the limit");
+}
+
+/// The limit counts bytes, not characters: a multibyte value that takes
+/// the file one byte over is refused.
+#[test]
+fn the_limit_counts_a_multibyte_values_bytes() {
+    let max = sb_cli_core::config::MAX_FILE_BYTES;
+    let (_dir, root) = temp_root();
+    padded(&root, "plex", max - 1);
+    let session = Session::open(&root).expect("open");
+    // `a` to `éa`: one character more, at the limit in characters; two
+    // bytes more, limit + 1 in bytes.
+    let refused = session
+        .check(&[set("plex", "plex", "url", "\u{e9}a")])
+        .unwrap_err();
+    assert!(matches!(refused.cause, SaveError::TooBig), "{refused:?}");
+}
+
 /// The rename done and the directory sync failed: on disk, reported so,
 /// the save stopped, and saving the same changes again is harmless.
 #[test]

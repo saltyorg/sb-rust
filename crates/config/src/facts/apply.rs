@@ -23,7 +23,7 @@ use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 
 use rustix::fs::{AtFlags, Gid, Mode, OFlags, Uid};
-use sb_cli_core::config::escape_controls;
+use sb_cli_core::config::{MAX_FILE_BYTES, escape_controls};
 
 use super::document::{Document, DocumentError, Edit};
 use super::session::{
@@ -80,6 +80,10 @@ pub enum SaveError {
     LockTimeout,
     #[error("the file changed on disk during the save; reload required")]
     Changed,
+    /// The new file would be over the reader's limit, so the next open
+    /// would refuse it.
+    #[error("the saved file would be bigger than {MAX_FILE_BYTES} bytes, the most sb reads")]
+    TooBig,
     #[error(transparent)]
     File(#[from] FileError),
     #[error(transparent)]
@@ -289,6 +293,12 @@ impl Session {
         let data = Document::parse(&state.data)?.apply(&edits)?;
         if data == state.data {
             return Ok(Plan::Unchanged);
+        }
+        // The bytes the save would write, against the limit the next
+        // open reads them with (`read_role`): over it, that open would
+        // refuse the file.
+        if data.len() > MAX_FILE_BYTES {
+            return Err(SaveError::TooBig);
         }
         let new_role = Document::parse(&data)?.role(role);
         Ok(Plan::Write(data, new_role))

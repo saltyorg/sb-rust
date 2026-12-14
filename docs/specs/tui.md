@@ -1358,6 +1358,11 @@ command can corrupt a file Saltbox owns or race Saltbox while it writes.
   Renaming, new apps and new copies stay out, as in sb-go. Every change
   is checked before any role is locked (`Session::check`, which the
   screen also calls before staging), so a refused change writes nothing.
+  A change that would make the saved file bigger than 1 MiB (1,048,576
+  bytes, the most the open reads, item 30) is refused with "the saved
+  file would be bigger than 1048576 bytes, the most sb reads", so a save
+  never writes a file the next open refuses (the maintainer,
+  2026-12-13).
 - **Save** (apply), per role in sorted order: take the role lock,
   check drift, prepare, commit, release the lock.
   - **Prepare:** check the role against its baseline, then create
@@ -1557,7 +1562,8 @@ sb fact list [<app> [<instance>]] [--json]    # names only, never values
 29. *Withdrawn 2026-11-18:* values show as they are, as in sb-go
     (factui/view.go:37-49). Copy is Difference 31 (withdrawn).
 30. Fact files over 1 MiB fail the open, naming the file (sb-go reads them
-    whole).
+    whole), and a save that would write one is refused before anything is
+    written (*amended 2026-12-13*).
 31. *Withdrawn 2026-12-02* (decision 47): Copy to the clipboard (OSC 52)
     was new; with it gone, sb matches sb-go here again.
 32. `sb fact` takes a role's `<role>.ini.lock` only while saving that
