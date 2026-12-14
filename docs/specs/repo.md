@@ -612,7 +612,8 @@ No test touches a Saltbox checkout or the network.
   +%Y%m%d%H%M%S)) and run sb setup --force again`, before anything
   changes (*amended 2026-12-14:* a backup, not a removal, keeps
   whatever the repository holds, named by the time so it can't land
-  inside an earlier one). An unborn repository may be the user's own,
+  inside an earlier one; the path in the command is shell-quoted where
+  it needs it, so the line can be pasted as it is). An unborn repository may be the user's own,
   so sb never deletes or reuses it. A failure after `git branch` leaves a
   checkout, which a rerun fetches and resets, asking first. After a failed
   `reset --hard` the index is still empty, so the question counts every

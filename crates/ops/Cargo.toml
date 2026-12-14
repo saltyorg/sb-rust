@@ -39,6 +39,9 @@ console.workspace = true
 # The branch commands' fetch and reset of Saltbox's checkouts (ops spec,
 # "`sb branch <name>` and `sb branch-sandbox <name>`").
 sb-repo.workspace = true
+# setup's advised `mv` line, its path shell-quoted where it needs it (as
+# completion's and motd's shell words).
+shlex.workspace = true
 # setup's and gha's apt sequence and sources (ops spec, assumption 4: host's
 # apt, `add_repositories`), and bench's free-space rule for the disk test
 # (host's `free_space`).

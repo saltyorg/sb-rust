@@ -626,6 +626,27 @@ async fn setup_over_a_checkout_keeps_updates_comparison_records() {
     }
 }
 
+/// The advised move quotes a root the shell would split (a space in its
+/// path, invented), so the line can be pasted as it is.
+#[tokio::test]
+async fn the_advised_move_quotes_a_root_the_shell_would_split() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("my saltbox");
+    std::fs::create_dir_all(&root).expect("root");
+    let _ = git(&root, &["init", "--quiet", "-b", "main"]);
+    let (plan, _) = plan_asking(&root, "master", Some(Answer::Reset), false, &[]).await;
+    let git = root.join(".git");
+    let git = git.display();
+    assert_eq!(
+        format!("{:#}", plan.expect_err("refused")),
+        format!(
+            "Saltbox: {git} is a git repository with no commit yet, as a setup that stopped \
+             before its checkout leaves it; sb removes nothing: move it aside to a backup (mv \
+             '{git}' '{git}'.bak-$(date +%Y%m%d%H%M%S)) and run sb setup --force again"
+        )
+    );
+}
+
 /// A failing phase ends setup with its failing step's words (the
 /// phase's own wrap a quiet exit, as gha's); nothing after it runs.
 #[tokio::test]

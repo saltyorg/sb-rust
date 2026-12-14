@@ -193,13 +193,19 @@ pub async fn plan(
     // may be the user's own new repository, so sb removes nothing and
     // advises moving it aside to a backup, which keeps whatever is in it,
     // named by the time so it can't land inside an earlier backup (repo
-    // spec, Known limits).
+    // spec, Known limits). The path in the command is shell-quoted where
+    // it needs it (shlex's POSIX quoting,
+    // <https://docs.rs/shlex/2.0.1/shlex/fn.try_quote.html>), so the line
+    // can be pasted as it is.
     if repo.unborn(&shutdown.token()).await? {
         let git = root.join(".git");
+        let shown = git.to_string_lossy();
+        // A path holds no NUL, the only thing shlex refuses.
+        let quoted = shlex::try_quote(&shown).unwrap_or(std::borrow::Cow::Borrowed(&shown));
         anyhow::bail!(
             "Saltbox: {git} is a git repository with no commit yet, as a setup that stopped \
              before its checkout leaves it; sb removes nothing: move it aside to a backup (mv \
-             {git} {git}.bak-$(date +%Y%m%d%H%M%S)) and run sb setup --force again",
+             {quoted} {quoted}.bak-$(date +%Y%m%d%H%M%S)) and run sb setup --force again",
             git = git.display()
         );
     }
