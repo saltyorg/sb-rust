@@ -87,7 +87,7 @@ regex-syntax = { version = "0.8.11", default-features = false, features = ["std"
 fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "unicode", "perf"] }
 # Time zone files, parsed as found (`TimeZone::tzif`): no embedded
 # database and no lookup of its own (config spec, decision 7).
-jiff = { version = "0.2.38", default-features = false, features = ["std"] }
+jiff = { version = "1.0.0", default-features = false, features = ["std"] }
 # The credential checks' HTTP client (config spec, "HTTP"): rustls with
 # aws-lc-rs and the platform's roots (the stack table; ADR-020 for the
 # glibc build), HTTP/1.1, JSON request bodies (`json`).
