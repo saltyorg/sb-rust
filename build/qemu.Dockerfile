@@ -6,7 +6,7 @@
 # qemu's -L prefix. No binfmt handler is registered: qemu is called by
 # name, so the host's kernel is left as it is.
 # https://www.qemu.org/docs/master/user/main.html#command-line-options
-FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends qemu-user-static libc6-arm64-cross libgcc-s1-arm64-cross \

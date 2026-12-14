@@ -51,7 +51,7 @@ jobs:
   # leading zeros, as semver reads it.
   plan:
     name: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # Listing ci.yml's and conformance.yml's runs needs actions: read in a private repository:
     # https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow
@@ -224,7 +224,7 @@ jobs:
   # need the runner's glibc (24.04's 2.39), which 22.04's lacks.
   containers:
     name: container suites
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     env:
       SB_SHIPPED: target/cross-gnu/x86_64-unknown-linux-gnu/production/sb
@@ -287,7 +287,7 @@ jobs:
   build:
     name: "build / ${{ matrix.asset.arch }} ${{ matrix.asset.channel }}"
     needs: [plan, gate, gate-arm64, containers]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     strategy:
       fail-fast: true
@@ -353,7 +353,7 @@ jobs:
   publish:
     name: publish
     needs: [plan, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: write # to create the release and upload its assets
@@ -471,7 +471,7 @@ jobs:
     name: announce on Discord
     needs: [plan, publish]
     if: needs.plan.outputs.prerelease == 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read

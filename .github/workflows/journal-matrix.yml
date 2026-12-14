@@ -62,7 +62,7 @@ concurrency:
 jobs:
   build:
     name: build the journal example
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     outputs:
       releases: ${{ steps.releases.outputs.list }}
@@ -113,7 +113,7 @@ jobs:
 
   matrix:
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -165,7 +165,7 @@ jobs:
   canary:
     name: canaries
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     continue-on-error: true
     timeout-minutes: 30
     env:
