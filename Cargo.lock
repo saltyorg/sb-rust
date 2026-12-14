@@ -3336,6 +3336,7 @@ dependencies = [
  "fastrand",
  "indicatif",
  "jiff",
+ "nix 0.31.3",
  "psl",
  "regex",
  "regex-syntax",

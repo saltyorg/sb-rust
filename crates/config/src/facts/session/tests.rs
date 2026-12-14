@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rustix::fs::FlockOperation;
+use nix::fcntl::{Flock, FlockArg};
 
 use super::{Drift, DriftChoice, EDITOR_LOCK, FileError, SaveHooks, Session, SessionError, Wait};
 use crate::facts::apply::{Change, RoleOutcome, SaveError};
@@ -31,8 +31,10 @@ fn open(root: &Path) -> Session {
     Session::open(root).expect("the session opens")
 }
 
-/// A lock held as Saltbox's `saltbox_facts` module holds it.
-fn saltbox_lock(path: &Path) -> std::fs::File {
+/// A lock held as Saltbox's `saltbox_facts` module holds it, as nix's
+/// `Flock`, as the session holds its own: its drop unlocks, so no copy of
+/// its descriptor in another test's child keeps it held.
+fn saltbox_lock(path: &Path) -> Flock<std::fs::File> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -40,26 +42,22 @@ fn saltbox_lock(path: &Path) -> std::fs::File {
         .write(true)
         .open(path)
         .expect("lock file");
-    rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive).expect("lock taken");
-    file
+    Flock::lock(file, FlockArg::LockExclusiveNonblock)
+        .map_err(|(_, err)| err)
+        .expect("lock taken")
 }
 
-/// Whether Saltbox's module gets `path`'s lock within a second: another
-/// test's child process can hold a copy of a closed lock's fd for a
-/// moment, between its fork and exec.
+/// Whether Saltbox's module gets `path`'s lock now: a released lock is
+/// free at once, though another test's child may still hold a copy of
+/// its descriptor between its fork and exec (the drop's unlock).
 fn lock_is_free(path: &Path) -> bool {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(path)
         .expect("lock file");
-    (0..50).any(|_| {
-        let free = rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive).is_ok();
-        if !free {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        free
-    })
+    // Taken, it is unlocked at once as the `Flock` drops.
+    Flock::lock(file, FlockArg::LockExclusiveNonblock).is_ok()
 }
 
 fn set(role: &str, instance: &str, key: &str, value: &str) -> Change {
@@ -329,6 +327,38 @@ fn a_second_editor_is_refused_and_a_failed_open_releases_the_lock() {
     assert!(Session::open(&root).is_err());
     fixture(&root, "role", "[x]\nk=v\n");
     drop(open(&root));
+}
+
+/// A child started while the session is open holds a copy of the editor
+/// lock's descriptor until its exec (a `dup` here: the same open file
+/// description, whose `flock` the copy keeps held). The session's drop
+/// still frees the lock, so the next editor opens.
+#[test]
+fn a_dropped_session_frees_the_lock_a_childs_copy_still_holds() {
+    let (_dir, root) = temp_root();
+    fixture(&root, "role", "[x]\nk=v\n");
+    let session = open(&root);
+    let inherited = rustix::io::dup(session.editor_descriptor()).expect("a copy");
+    drop(session);
+    drop(open(&root));
+    drop(inherited);
+}
+
+/// A role lock dropped while a child holds a copy of its descriptor is
+/// free for Saltbox's module at once.
+#[test]
+fn a_dropped_role_lock_is_free_though_a_childs_copy_is_open() {
+    let (_dir, root) = temp_root();
+    fixture(&root, "role", "[x]\nk=v\n");
+    let session = open(&root);
+    let lock = session
+        .lock_role("role", &mut Hooks::default())
+        .expect("lock")
+        .expect("taken");
+    let inherited = rustix::io::dup(lock.descriptor()).expect("a copy");
+    drop(lock);
+    let _saltbox = saltbox_lock(&root.join("role.ini.lock"));
+    drop(inherited);
 }
 
 /// Criterion 24: staging takes no lock, so Saltbox runs beside an open

@@ -8,8 +8,9 @@
 //! refuses symlinks (`openat` with `O_NOFOLLOW`, `statat` with
 //! `AT_SYMLINK_NOFOLLOW`), through rustix
 //! (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.openat.html>,
-//! <https://docs.rs/rustix/1.1.6/rustix/fs/fn.statat.html>,
-//! <https://docs.rs/rustix/1.1.6/rustix/fs/fn.flock.html>). The locks
+//! <https://docs.rs/rustix/1.1.6/rustix/fs/fn.statat.html>). The locks
+//! are taken and held through nix's `Flock`, which unlocks on drop
+//! (<https://docs.rs/nix/0.31.3/nix/fcntl/struct.Flock.html>). The locks
 //! are Saltbox's: `saltbox_facts.py` takes `<role>.ini.lock` with
 //! `fcntl.flock(LOCK_EX|LOCK_NB)`, polled every 0.05 s for up to 30 s
 //! (<https://github.com/saltyorg/Saltbox/blob/master/library/saltbox_facts.py>).
@@ -34,7 +35,9 @@ use std::os::fd::OwnedFd;
 use std::path::{Component, Path};
 use std::time::{Duration, Instant};
 
-use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags, Stat};
+use nix::errno::Errno as NixErrno;
+use nix::fcntl::{Flock, FlockArg};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use sb_cli_core::config::{MAX_FILE_BYTES, escape_controls};
 
@@ -167,9 +170,40 @@ impl std::fmt::Debug for RoleState {
 /// A held `<role>.ini.lock`; dropping it releases the lock.
 #[derive(Debug)]
 pub(super) struct RoleLock {
-    /// Held while the role is saved; closing it releases the lock.
-    pub(super) _fd: OwnedFd,
+    /// Held while the role is saved; dropping it releases the lock.
+    pub(super) _held: Held,
     pub(super) id: Id,
+}
+
+#[cfg(test)]
+impl RoleLock {
+    /// The lock's descriptor, for a test's copy of it (a child's).
+    pub(super) fn descriptor(&self) -> &OwnedFd {
+        let Self { _held: held, .. } = self;
+        held
+    }
+}
+
+/// A lock file's descriptor holding its exclusive `flock`, which its drop
+/// unlocks before the close: nix's `Flock`
+/// (<https://docs.rs/nix/0.31.3/nix/fcntl/struct.Flock.html>). A `flock`
+/// belongs to the open file description, and a child started meanwhile
+/// (by another thread) holds a copy of that until its exec, so closing
+/// sb's descriptor alone can leave the lock held for that while; an
+/// unlock through any copy frees it at once (flock(2),
+/// <https://man7.org/linux/man-pages/man2/flock.2.html>). Why not take
+/// the fork lock (cli-core's `fork_lock::writing`) while a lock is held:
+/// that is the whole session, and no child could start. `Flock`'s drop
+/// panics when the unlock fails, and that is kept: on a descriptor it
+/// owns, an unlock on a local filesystem fails only when the kernel
+/// can't allocate (`ENOLCK`, `ENOMEM`; flock(2)), and the close that
+/// follows would free the lock anyway.
+pub(super) type Held = Flock<OwnedFd>;
+
+/// `fd`'s exclusive `flock`, taken without waiting: the lock held, or
+/// `fd` back with the error (`EWOULDBLOCK` while another holds it).
+fn lock_now(fd: OwnedFd) -> Result<Held, (OwnedFd, NixErrno)> {
+    Flock::lock(fd, FlockArg::LockExclusiveNonblock)
 }
 
 /// What a save does while Saltbox holds a role's lock.
@@ -230,10 +264,21 @@ pub trait SaveHooks {
 pub struct Session {
     pub(super) dir: OwnedFd,
     /// Held for the session's life; dropping it releases the lock.
-    _editor: OwnedFd,
+    _editor: Held,
     pub(super) roles: BTreeMap<String, RoleState>,
     pub(super) lock_timeout: Duration,
     pub(super) seam: super::apply::Seam,
+}
+
+#[cfg(test)]
+impl Session {
+    /// The editor lock's descriptor, for a test's copy of it (a child's).
+    pub(super) fn editor_descriptor(&self) -> &OwnedFd {
+        let Self {
+            _editor: editor, ..
+        } = self;
+        editor
+    }
 }
 
 impl Session {
@@ -249,11 +294,11 @@ impl Session {
         let dir = open_directory(path).map_err(SessionError::Directory)?;
         let editor = open_regular(&dir, EDITOR_LOCK, LOCK_FLAGS, Mode::from_raw_mode(0o640))
             .map_err(SessionError::EditorLock)?;
-        match rustix::fs::flock(&editor, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => {}
-            Err(Errno::WOULDBLOCK) => return Err(SessionError::EditorActive),
-            Err(err) => return Err(SessionError::EditorLock(FileError::io(EDITOR_LOCK, err))),
-        }
+        let editor = match lock_now(editor) {
+            Ok(held) => held,
+            Err((_, NixErrno::EWOULDBLOCK)) => return Err(SessionError::EditorActive),
+            Err((_, err)) => return Err(SessionError::EditorLock(FileError::io(EDITOR_LOCK, err))),
+        };
         let mut roles = BTreeMap::new();
         for role in role_names(&dir)? {
             let state = read_role(&dir, &role).map_err(|cause| SessionError::Role {
@@ -290,15 +335,15 @@ impl Session {
         hooks: &mut dyn SaveHooks,
     ) -> Result<Option<RoleLock>, super::apply::SaveError> {
         let name = format!("{role}.ini.lock");
-        let fd = open_regular(&self.dir, &name, LOCK_FLAGS, Mode::from_raw_mode(0o640))?;
+        let mut fd = open_regular(&self.dir, &name, LOCK_FLAGS, Mode::from_raw_mode(0o640))?;
         let start = Instant::now();
         let mut logged = false;
-        loop {
-            match rustix::fs::flock(&fd, FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => break,
-                Err(Errno::WOULDBLOCK) => {}
-                Err(err) => return Err(FileError::io(&name, err).into()),
-            }
+        let held = loop {
+            fd = match lock_now(fd) {
+                Ok(held) => break held,
+                Err((fd, NixErrno::EWOULDBLOCK)) => fd,
+                Err((_, err)) => return Err(FileError::io(&name, err).into()),
+            };
             let waited = start.elapsed();
             if waited >= self.lock_timeout {
                 tracing::warn!(role, "timed out waiting for Saltbox's role lock");
@@ -313,24 +358,24 @@ impl Session {
                 return Ok(None);
             }
             std::thread::sleep(LOCK_POLL);
-        }
+        };
         // A stop that came while the lock was being freed (during the
         // sleep, or before an uncontended try) still stops the save:
-        // the lock is released with `fd`, and nothing is written.
+        // the lock is released with `held`, and nothing is written.
         if hooks.stopped() {
             tracing::info!(role, "save stopped as the role lock was taken");
             return Ok(None);
         }
         // The name must still be the file locked: Saltbox's module locks
         // whatever the name is when it opens it.
-        let id = Id::from(&rustix::fs::fstat(&fd).map_err(|err| FileError::io(&name, err))?);
+        let id = Id::from(&rustix::fs::fstat(&*held).map_err(|err| FileError::io(&name, err))?);
         same_file(&self.dir, &name, id)?;
         tracing::info!(
             role,
             waited_ms = start.elapsed().as_millis(),
             "role lock taken"
         );
-        Ok(Some(RoleLock { _fd: fd, id }))
+        Ok(Some(RoleLock { _held: held, id }))
     }
 }
 

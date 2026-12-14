@@ -1298,6 +1298,10 @@ command can corrupt a file Saltbox owns or race Saltbox while it writes.
   - **Editor lock.** `.fact-editor.lock` (0640) is taken with a
     non-blocking `flock`. Held elsewhere: `another fact editor is
     active`. The name is sb-go's, so sb and sb-go exclude each other.
+    *Amended 2026-12-14:* the session's drop releases it with an
+    explicit unlock, which frees the lock even while a child forked by
+    another thread still holds a copy of the descriptor (until its
+    exec); a close alone would leave it held that long.
   - **Catalog.** Every `*.ini` file is read with `O_NOFOLLOW|O_NONBLOCK`,
     up to 1 MiB each (cli-core's cap). It must be a regular file and keep
     its dev and inode while it is read. One bad file fails the open,
@@ -1315,7 +1319,9 @@ command can corrupt a file Saltbox owns or race Saltbox while it writes.
     save: both are checked again once the lock is taken, before
     anything is written or deleted; the lock is then released, and that
     role and those after it are Unattempted. A commit already started
-    finishes (the maintainer, 2026-12-13).
+    finishes (the maintainer, 2026-12-13). *Amended 2026-12-14:* every
+    release is an explicit unlock on drop, as the editor lock's, so a
+    child's copy of the descriptor doesn't keep Saltbox waiting.
   - **Drift, checked at Save.** Once the role is locked, its bytes are
     compared with the snapshot taken at open. If they differ, or the
     file is gone, a "Before / On disk" dialog (tui-scrollview) offers
@@ -1635,7 +1641,8 @@ crates. Each is confirmed at source in its task.
 | Dialogs | `tui-popup` (ratatui org) | 0.7.7 | proto-facts' verdict; **not in the stack table yet** (Amendments) | https://docs.rs/tui-popup/0.7.7/tui_popup/ |
 | Long dialog text (drift, outcome) | `tui-scrollview` | 0.6.8 | stack row "small content" | https://docs.rs/tui-scrollview/0.6.8/tui_scrollview/ |
 | `VISUAL`/`EDITOR` split | `shlex` | 2.0.1 | stack row, replaces go-shellquote | https://docs.rs/shlex/2.0.1/shlex/fn.split.html |
-| Locks and dir-relative I/O | `rustix` `fs` | 1.1.6 | `flock`, `openat`, `statat`, `renameat`, `unlinkat`, `fchown`, `fchmod`, `fsync`; already in the workspace | https://docs.rs/rustix/1.1.6/rustix/fs/fn.flock.html |
+| Locks | `nix` `fs` | 0.31.3 | `fcntl::Flock`: the editor and role locks taken with `flock` and unlocked on drop (*amended 2026-12-14*); already in the workspace | https://docs.rs/nix/0.31.3/nix/fcntl/struct.Flock.html |
+| Dir-relative I/O | `rustix` `fs` | 1.1.6 | `openat`, `statat`, `renameat`, `unlinkat`, `fchown`, `fchmod`, `fsync`; already in the workspace | https://docs.rs/rustix/1.1.6/rustix/fs/fn.openat.html |
 | Temp file names | `fastrand` | 2.5.0 | tempfile's own generator, already a workspace dependency | https://docs.rs/fastrand/2.5.0/fastrand/ |
 | Prompt ("Edit again?") | `dialoguer` (term-ui's prompts) | 0.12.0 | term-ui's prompt row; **not in Cargo.lock**, added with term-ui's confirm, which `release` builds first (self-update) | https://docs.rs/dialoguer/0.12.0/dialoguer/struct.Confirm.html |
 | Tests | `insta` + `TestBackend`; `portable-pty` for PTY smoke | 1.49.0 / 0.9.0 | already in sb | https://docs.rs/ratatui/0.30.2/ratatui/backend/struct.TestBackend.html |

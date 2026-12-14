@@ -43,6 +43,9 @@ thiserror.workspace = true
 # paths, every read, write and rename made through their handles
 # (`process` for the euid check).
 rustix = { workspace = true, features = ["fs", "process"] }
+# The fact editor's locks held as nix's `Flock`, which unlocks on drop
+# (session.rs, `Held`).
+nix.workspace = true
 # The facts save's temp file names (tempfile's own generator).
 fastrand.workspace = true
 
