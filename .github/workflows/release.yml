@@ -130,7 +130,7 @@ jobs:
         run: rustup toolchain install && rustup show active-toolchain
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24"
+          node-version: "26"
           package-manager-cache: false
       # `fallback: none` everywhere: a tool install-action has no
       # checksummed release for fails, never reaching cargo-binstall
@@ -184,7 +184,7 @@ jobs:
         run: rustup toolchain install && rustup show active-toolchain
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24"
+          node-version: "26"
           package-manager-cache: false
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:

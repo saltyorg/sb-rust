@@ -71,7 +71,7 @@ jobs:
           key: ${{ matrix.runner }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24"
+          node-version: "26"
       # The tools at CONSTRAINTS.md's Tools pins, prebuilt (nextest's own
       # docs point CI at this action:
       # https://nexte.st/docs/installation/pre-built-binaries/); check.sh
