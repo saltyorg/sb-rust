@@ -71,11 +71,11 @@ axum = { version = "0.8.9", default-features = false, features = ["tokio", "http
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 # The test fakes' handler panics, caught as an answer naming the panic
 # (sb-docker's `testing`; already in the tree through reqwest).
-tower-http = { version = "0.6.11", default-features = false, features = ["catch-panic"] }
-saphyr = { version = "0.3.3", default-features = false }
+tower-http = { version = "0.7.0", default-features = false, features = ["catch-panic"] }
+saphyr = { version = "0.4.0", default-features = false }
 # Every config file's events; Saltbox's schema files are read from them
 # into their typed rules by sb-config (ADR-028).
-saphyr-parser = "0.3.3"
+saphyr-parser = "0.4.0"
 # Schema `pattern` rules (config spec).
 regex = "1.13.1"
 # Its parser, for a pattern error's reason on one line (regex's own
@@ -84,7 +84,7 @@ regex-syntax = { version = "0.8.11", default-features = false, features = ["std"
 # boxes' replace rules (boxes spec, Tech Stack): lookaround and
 # backreferences as PCRE2 has them, the rest on regex's engine; without
 # the variable-lookbehinds feature.
-fancy-regex = { version = "0.20.2", default-features = false, features = ["std", "unicode", "perf"] }
+fancy-regex = { version = "0.21.0", default-features = false, features = ["std", "unicode", "perf"] }
 # Time zone files, parsed as found (`TimeZone::tzif`): no embedded
 # database and no lookup of its own (config spec, decision 7).
 jiff = { version = "0.2.38", default-features = false, features = ["std"] }
@@ -140,7 +140,7 @@ zbus_systemd = { version = "0.26201.0", default-features = false, features = ["l
 # question thread, which blocks every signal but SIGINT and job control
 # (`SigSet::thread_block`, safe; rustix's is `unsafe`). `fs` for the fact
 # editor's locks, which unlock on drop (`fcntl::Flock`; no new crate).
-nix = { version = "0.31.3", default-features = false, features = ["fs", "user", "signal"] }
+nix = { version = "0.32.0", default-features = false, features = ["fs", "user", "signal"] }
 # The recursive ownership walk (host spec, decision 2 and assumption 3);
 # already in the lockfile.
 walkdir = "2.5.0"
@@ -169,19 +169,19 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # Without `optimization` it is forbid(unsafe_code); its reader takes a
 # memory limit (lzma-rs 0.3.0 had none for xz, and no release since 2023).
 # Never enable `optimization`.
-lzma-rust2 = { version = "0.25.0", default-features = false, features = ["std", "xz"] }
+lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz"] }
 # 128-bit ids; already in sb's tree through bollard.
 hex = "0.4.3"
 # The digests in a wheel's RECORD, urlsafe base64 without padding
 # (python-env decision 25); already in sb's tree through bollard.
-base64 = "0.22.1"
+base64 = "0.23.0"
 # A wheel's RECORD, a CSV file (PEP 376; python-env decision 25): the crate
 # uv itself writes it with, by the regex and ripgrep author; new to the
 # tree (csv and csv-core).
 csv = "1.4.0"
 # The per-file union of a page's entry lists (`kmerge_by`); already in the
 # tree through ratatui.
-itertools = "0.14.0"
+itertools = "0.16.0"
 # Re-seals an xz block header in a corruption test (sb-journal's tests
 # only); already in the tree.
 crc32fast = "1.5.3"
@@ -219,7 +219,7 @@ tui-scrollview = "0.6.8"
 ratatui-textarea = "0.9.3"
 # The PTY tests' screen (tests only; already in the tree through
 # indicatif's `in_memory`).
-vt100 = "0.16.2"
+vt100 = "0.18.0"
 # Release tags and the running version (stack table "Versions"; release
 # spec); already in the tree as a build dependency.
 semver = "1.0.28"
