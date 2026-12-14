@@ -846,8 +846,8 @@ async fn a_declined_checkout_isnt_noted_as_reset() {
 fn unborn_refusal(root: &Path) -> String {
     format!(
         "Saltbox: {root}/.git is a git repository with no commit yet, as a setup that stopped \
-         before its checkout leaves it; sb removes nothing: remove or move {root}/.git and run \
-         sb setup --force again",
+         before its checkout leaves it; sb removes nothing: move it aside to a backup (mv \
+         {root}/.git {root}/.git.bak-$(date +%Y%m%d%H%M%S)) and run sb setup --force again",
         root = root.display()
     )
 }

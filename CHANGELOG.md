@@ -290,9 +290,10 @@ you could trip over.
   --skip-git` refuses such a Sandbox path too, where it read the
   enclosing repository's changes.
 - **`sb setup --force` over a root whose `.git` has no commit yet** (a
-  setup that stopped before its checkout leaves one) stops, naming
-  `<root>/.git` to remove before running it again. sb removes nothing
-  there; sb-go's retry deleted the root's untracked files.
+  setup that stopped before its checkout leaves one) stops, advising
+  `<root>/.git` moved aside to a backup named by the time before
+  running it again. sb removes nothing there; sb-go's retry deleted
+  the root's untracked files.
 - **Redirects are not followed** by motd's providers, the credential
   checks, the Docker controller or restore.
 - **TLS is rustls on aws-lc** in place of Go's crypto/tls. It verifies

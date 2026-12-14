@@ -191,13 +191,15 @@ pub async fn plan(
     // A `.git` with no commit, as an init that stopped before its branch
     // leaves it (repo's `init_from_remote`), is no checkout to update; it
     // may be the user's own new repository, so sb removes nothing and
-    // says what to do (repo spec, Known limits).
+    // advises moving it aside to a backup, which keeps whatever is in it,
+    // named by the time so it can't land inside an earlier backup (repo
+    // spec, Known limits).
     if repo.unborn(&shutdown.token()).await? {
         let git = root.join(".git");
         anyhow::bail!(
             "Saltbox: {git} is a git repository with no commit yet, as a setup that stopped \
-             before its checkout leaves it; sb removes nothing: remove or move {git} and run sb \
-             setup --force again",
+             before its checkout leaves it; sb removes nothing: move it aside to a backup (mv \
+             {git} {git}.bak-$(date +%Y%m%d%H%M%S)) and run sb setup --force again",
             git = git.display()
         );
     }

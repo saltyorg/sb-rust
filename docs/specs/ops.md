@@ -155,8 +155,10 @@ the counts and `--discard-local` (a new setup flag, as on `update`).
 no commit yet (repo's `unborn`: what a forced setup that failed before
 its checkout leaves, or the user's own new repository) is refused
 before any step, `--discard-local` or not, with repo spec's Known
-limits text naming `<root>/.git` to remove or move. sb removes and
-reuses nothing there.
+limits text advising `<root>/.git` moved aside to a backup named by
+the time (`mv <root>/.git <root>/.git.bak-$(date +%Y%m%d%H%M%S)`, so it
+can't land inside an earlier backup; amended 2026-12-14). sb removes
+and reuses nothing there.
 
 **3. The runner tree.** Root step `Installing Saltbox` (success
 `Saltbox installation completed`), then these phases in order, each

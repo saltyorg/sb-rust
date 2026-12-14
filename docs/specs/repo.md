@@ -604,9 +604,12 @@ No test touches a Saltbox checkout or the network.
   can't fetch and reset: setup's plan refuses such a root with
   `Saltbox: <root>/.git is a git repository with no commit yet, as a
   setup that stopped before its checkout leaves it; sb removes nothing:
-  remove or move <root>/.git and run sb setup --force again`, before
-  anything changes. An unborn repository may be the user's own, so sb
-  never deletes or reuses it. A failure after `git branch` leaves a
+  move it aside to a backup (mv <root>/.git <root>/.git.bak-$(date
+  +%Y%m%d%H%M%S)) and run sb setup --force again`, before anything
+  changes (*amended 2026-12-14:* a backup, not a removal, keeps
+  whatever the repository holds, named by the time so it can't land
+  inside an earlier one). An unborn repository may be the user's own,
+  so sb never deletes or reuses it. A failure after `git branch` leaves a
   checkout, which a rerun fetches and resets, asking first. After a failed
   `reset --hard` the index is still empty, so the question counts every
   file of the checkout as a tracked change (staged as deleted against
