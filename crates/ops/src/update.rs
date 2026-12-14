@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use sb_ansible::{Ansible, RunArgs, StartedListing, TagCache, Tags};
-use sb_cli_core::cancel::Shutdown;
+use sb_cli_core::cancel::{CancellationToken, Shutdown};
 use sb_cli_core::exit::{self, Exit};
 use sb_cli_core::theme;
 use sb_config::run::Settings;
@@ -20,7 +20,7 @@ use sb_exec::Ending;
 use sb_host::disk::Disk;
 use sb_python_env::{Env, reconcile_runtime};
 use sb_release::{Outcome, Releases, SelfUpdate};
-use sb_repo::{Answer, Choice, Discards, Repo, branch_choice};
+use sb_repo::{Answer, Choice, Discards, Repo, RepoError, branch_choice};
 use sb_term_ui::{Labels, PromptError, Runner, Step};
 
 use crate::announcements::{self, Announcement, Pending};
@@ -29,7 +29,7 @@ pub use crate::branch::{BRANCH_FLAGS, BranchFlags};
 use crate::completions::{self, Refresh};
 use crate::discard::{self, Decision, DiscardFlag, Purpose};
 use crate::moved::{self, Left, Moved, TagDiff};
-use crate::{Checkout, Checkouts, configs, hooks};
+use crate::{Checkout, Checkouts, configs, hooks, since};
 
 /// The branch `update` resets to, unless the user keeps another (sb-go's
 /// `"master"`).
@@ -440,7 +440,7 @@ struct UpFront {
 /// As `run`'s, from its step 5 on.
 async fn checkouts_onward(
     update: &Update<'_>,
-    [saltbox, sandbox]: [anyhow::Result<(Repo, Planned)>; 2],
+    [mut saltbox, mut sandbox]: [anyhow::Result<(Repo, Planned)>; 2],
     confirm: impl FnOnce(&str, &str) -> Result<bool, PromptError>,
     steps: &mut Runner,
     shutdown: &Shutdown,
@@ -453,17 +453,38 @@ async fn checkouts_onward(
     // Each checkout's announcements before its pull (sb-go reads both
     // here, after its apt refresh); none under `--skip-git`, which
     // compares none.
-    let before: Vec<(Checkout, announcements::Before)> = if skip_git {
-        Vec::new()
-    } else {
-        [Checkout::Saltbox, Checkout::Sandbox]
-            .into_iter()
-            .map(|checkout| {
-                let file = announcements::own_file(checkout, update.checkouts);
-                (checkout, announcements::load(&file))
-            })
-            .collect()
-    };
+    // A checkout to update whose comparison record holds a commit (an
+    // earlier run ended before comparing) is compared from that commit's
+    // file instead (decision 54).
+    let state = &update.python.layout.state;
+    let token = shutdown.token();
+    let mut before: Vec<(Checkout, announcements::Before)> = Vec::new();
+    let mut updated = Vec::new();
+    let mut sinces = Vec::new();
+    for (checkout, opened) in [
+        (Checkout::Saltbox, &mut saltbox),
+        (Checkout::Sandbox, &mut sandbox),
+    ] {
+        if skip_git {
+            break;
+        }
+        let recorded = match opened {
+            Ok((repo, planned)) if matches!(planned.git, Git::Update(_)) => {
+                updated.push(checkout);
+                recorded_before(repo, state, checkout, planned, &token)
+                    .await
+                    .map(|(before, since)| {
+                        sinces.push((checkout, since));
+                        before
+                    })
+            }
+            _ => None,
+        };
+        let read = recorded.unwrap_or_else(|| {
+            announcements::load(&announcements::own_file(checkout, update.checkouts))
+        });
+        before.push((checkout, read));
+    }
     // What was read, kept for a run that ends before the comparison.
     let kept = before.clone();
     let found = async {
@@ -503,7 +524,7 @@ async fn checkouts_onward(
     let announcements::Found { shown, listed } = match found {
         Ok(found) => found,
         Err(err) => {
-            uncompared(update.checkouts, &kept, pulled);
+            uncompared(update.checkouts, &kept, &sinces, pulled);
             return Err(err.into());
         }
     };
@@ -523,7 +544,11 @@ async fn checkouts_onward(
             announcements::show(&shown)?;
         }
     }
-    migrations(update, &shown, confirm, steps, shutdown, lines).await?;
+    // The records go once the question is answered (or wasn't needed):
+    // an interrupted one keeps them, so the next update offers its
+    // migrations again (decision 54).
+    let settled = |steps: &mut Runner| clear_records(steps, state, &updated);
+    migrations(update, &shown, confirm, settled, steps, shutdown, lines).await?;
     let validated = sb_config::run::run(steps, update.settings, update.backups).await;
     // Then the completion refresh, under a step of its own, a failure a
     // warning (step 12); sb-go's update returns before it when
@@ -541,17 +566,20 @@ async fn checkouts_onward(
 /// "What moved, and the closing hint"): each checkout whose pull moved
 /// it and whose announcements file now differs from what was read before
 /// it (`before`; one that couldn't be read, then or now, may differ) is
-/// marked in `pulled`, so the block names the command that shows them,
-/// and the run log records it with the full commit (after a hangup the
-/// log is all that's left). The next update compares the new file with
-/// itself, so it would offer nothing.
+/// marked in `pulled` with the commit they are new since (its record's,
+/// in `sinces`, when it was compared from one; else its HEAD before the
+/// pull), so the block names the command that shows them, and the run
+/// log records it with the full commit (after a hangup the log is all
+/// that's left). The next update offers them too, from the checkout's
+/// comparison record (decision 54).
 fn uncompared(
     checkouts: &Checkouts,
     before: &[(Checkout, announcements::Before)],
+    sinces: &[(Checkout, String)],
     pulled: &mut [Moved],
 ) {
     // A checkout left as it is has its HEAD as both ids: only the moved.
-    for moved in pulled.iter_mut().filter(|moved| moved.old != moved.new) {
+    for moved in pulled.iter_mut().filter(|moved| moved.moved()) {
         let Some((_, before)) = before
             .iter()
             .find(|(checkout, _)| *checkout == moved.checkout)
@@ -559,21 +587,29 @@ fn uncompared(
             continue;
         };
         let now = announcements::load(&announcements::own_file(moved.checkout, checkouts));
+        // An unread new HEAD may have moved anywhere: pointed to always.
         let changed = match (before, now) {
+            _ if moved.new.is_none() => true,
             (Ok(before), Ok(now)) => *before != now,
             _ => true,
         };
         if changed {
+            // The record's commit when it was compared from (decision
+            // 54): what the next update compares from too.
+            let since = sinces
+                .iter()
+                .find(|(checkout, _)| *checkout == moved.checkout)
+                .map_or(&moved.old, |(_, since)| since);
             tracing::warn!(
                 repo = moved.checkout.name(),
                 text = %format!(
                     "{}; to see them: {}",
                     moved::UNCOMPARED,
-                    moved::preview_since(moved.checkout, &moved.old)
+                    moved::preview_since(moved.checkout, since)
                 ),
                 "announcements not compared"
             );
-            moved.uncompared = true;
+            moved.uncompared = Some(since.clone());
         }
     }
 }
@@ -606,12 +642,14 @@ async fn migrations(
     update: &Update<'_>,
     shown: &[(Checkout, Vec<Announcement>)],
     confirm: impl FnOnce(&str, &str) -> Result<bool, PromptError>,
+    settled: impl FnOnce(&mut Runner),
     steps: &mut Runner,
     shutdown: &Shutdown,
     lines: &mut impl Write,
 ) -> anyhow::Result<()> {
     let pending = announcements::migrations(shown);
     if pending.is_empty() {
+        settled(steps);
         return Ok(());
     }
     // On stdout as before when it is a pipe or a file; on its terminal the
@@ -630,10 +668,11 @@ async fn migrations(
             match confirm(MIGRATIONS_QUESTION, &context) {
                 Ok(approved) => approved,
                 // No answer (Ctrl-C, a hangup, no terminal mid-question):
-                // the alternate screen took the table with it, and the
-                // next update won't offer them again, so they are named
-                // first, as after the viewer (difference 43); the
-                // question's own error ends the run as before.
+                // the alternate screen took the table with it, so they
+                // are named first, as after the viewer (difference 43),
+                // with the next update that offers them again (the
+                // records are kept, decision 54); the question's own
+                // error ends the run as before.
                 Err(err) => {
                     warn_interrupted(steps, &pending);
                     return Err(err.into());
@@ -641,6 +680,7 @@ async fn migrations(
             }
         }
     };
+    settled(steps);
     let named = named(&pending);
     // The run log keeps what was decided and what ran (decision 22), as
     // the runner's notices reach it; these lines aren't a runner's, since
@@ -788,8 +828,9 @@ pub(crate) async fn run_pending(
 /// After the viewer: closed (`q`, Esc), the run goes on. Left by Ctrl-C
 /// or a signal, the run ends there, its pending migrations named first
 /// as an interrupted migration names them (`Migrations interrupted; to
-/// run by hand: ...`, decision 22 and difference 43), since the next
-/// update won't offer them again, in a warning notice of `steps`' tree:
+/// run by hand: ..., or run sb update again, which offers them`,
+/// decision 22, difference 43 and decision 54: the records are kept),
+/// in a warning notice of `steps`' tree:
 /// Ctrl-C with 130, as the viewer's other callers, a signal with the
 /// quiet exit cli-core ends by. A viewer that failed (its screen
 /// couldn't be set up, drawn or read) names them the same way, then
@@ -818,14 +859,19 @@ fn left_viewer(
 }
 
 /// `pending`, none of them run, named in the warning notice
-/// `Migrations interrupted; to run by hand: ...` of `steps`' tree,
+/// `Migrations interrupted; to run by hand: ..., or run sb update again,
+/// which offers them` of `steps`' tree (the comparison records are kept
+/// then, decision 54),
 /// printed at the run's end (decision 39), and in the run log: after the
 /// viewer was left by Ctrl-C or a signal or failed, or the migrations
 /// question was left without an answer.
 fn warn_interrupted(steps: &mut Runner, pending: &[Pending]) {
     let unrun = by_hand(pending);
     tracing::warn!(migrations = %unrun, "migrations interrupted");
-    steps.warn(format!("Migrations interrupted; to run by hand: {unrun}"));
+    steps.warn(format!(
+        "Migrations interrupted; to run by hand: {unrun}, or run sb update again, which \
+         offers them"
+    ));
 }
 
 /// The warning naming the migrations not run, `unrun` (the `sb install`
@@ -873,8 +919,12 @@ struct Answers {
 #[derive(Debug)]
 struct Planned {
     /// The notices for its step: the branch's, then the local changes';
-    /// for a checkout left as it is, only the latter.
+    /// for a checkout left as it is, only the latter; then where its
+    /// announcements are compared from, when its record says.
     notices: Vec<String>,
+    /// The warnings for its step: a comparison record that couldn't be
+    /// read.
+    warnings: Vec<String>,
     /// Its git steps.
     git: Git,
     /// Its update discards local changes (its local changes question
@@ -918,6 +968,7 @@ async fn plan(
     if answers.skip_git {
         let planned = Planned {
             notices: Vec::new(),
+            warnings: Vec::new(),
             git: Git::Left("--skip-git"),
             discards: false,
         };
@@ -978,12 +1029,14 @@ async fn plan(
         notices.extend(notice);
         Planned {
             notices,
+            warnings: Vec::new(),
             git: Git::Update(branch),
             discards,
         }
     } else {
         Planned {
             notices: notice.into_iter().collect(),
+            warnings: Vec::new(),
             git: Git::Left("declined"),
             discards: false,
         }
@@ -1156,21 +1209,43 @@ async fn checkouts_step(
         .step(labels, async |step: &mut Step| {
             let saltbox = saltbox.context("error updating Saltbox")?;
             let planned = std::iter::once(&saltbox).chain(sandbox.as_ref().ok());
-            for notice in planned.flat_map(|(_, planned)| &planned.notices) {
-                step.info(notice);
+            for (_, planned) in planned {
+                for notice in &planned.notices {
+                    step.info(notice);
+                }
+                for warning in &planned.warnings {
+                    step.warn(warning);
+                }
             }
             let user = sb_config::user::saltbox_user(update.checkouts.root())
                 .context("error getting saltbox user")?;
+            // Before any git step can discard a checkout's local changes:
+            // a run that left it as it is cached its local roles' tags
+            // under its commit, and a failure anywhere after the discard
+            // (the other checkout's phase included) mustn't leave that
+            // entry valid for a retry at the same HEAD. A run that fails
+            // before the discard lists it again next time, which costs
+            // a listing only.
+            let discarding = std::iter::once((Checkout::Saltbox, &saltbox.1)).chain(
+                sandbox
+                    .as_ref()
+                    .ok()
+                    .map(|(_, planned)| (Checkout::Sandbox, planned)),
+            );
+            for (checkout, _) in discarding.filter(|(_, planned)| planned.discards) {
+                cache
+                    .tags
+                    .forget(&update.checkouts.playbooks(checkout))
+                    .context("error dropping the tags cache's stale entry")?;
+            }
             let [saltbox, sandbox] =
                 git_phases(step, saltbox, sandbox, update, &user, cache).await?;
             // After the git phases, so the run that pulls Saltbox's
             // removal cleans too; under `--skip-git` as well (decision 53).
             hooks::clean_under(step, update.checkouts.path(Checkout::Saltbox));
-            // Decided before the runtime, so an entry a discard made stale
-            // is gone even if the runtime fails.
             let dues = [
-                due(cache, update.checkouts, saltbox)?,
-                due(cache, update.checkouts, sandbox)?,
+                due(cache, update.checkouts, saltbox),
+                due(cache, update.checkouts, sandbox),
             ];
             reconcile_runtime(step, update.python, Some(&user)).await?;
             Ok(dues)
@@ -1220,6 +1295,11 @@ async fn git_phases(
             old_head(&saltbox.0, step).await?,
             old_head(&sandbox.0, step).await?,
         ];
+        let state = &update.python.layout.state;
+        let wrote = [
+            remember(step, state, Checkout::Saltbox, &olds[0]),
+            remember(step, state, Checkout::Sandbox, &olds[1]),
+        ];
         // Each sibling reads its HEAD after its own pull, so a pull that
         // finished is known (and recorded below) even when the other is
         // interrupted or fails afterwards (decision 38), as in turn.
@@ -1246,12 +1326,17 @@ async fn git_phases(
         ];
         let mut phases = Vec::new();
         let mut first = None;
-        for ((checkout, planned), (old, ended)) in
-            checkouts.into_iter().zip(olds.into_iter().zip(ended))
+        for ((((checkout, planned), repo), wrote), (old, ended)) in checkouts
+            .into_iter()
+            .zip([&saltbox.0, &sandbox.0])
+            .zip(wrote)
+            .zip(olds.into_iter().zip(ended))
         {
             match ended {
                 Ok(new) => phases.push(pulled(cache, checkout, old, new, planned.discards)),
                 Err(exit) => {
+                    let wrote = wrote.then(|| since::path(state, checkout));
+                    failed_pull(step, cache, checkout, repo, old, wrote).await;
                     first.get_or_insert(exit);
                 }
             }
@@ -1264,9 +1349,10 @@ async fn git_phases(
             .expect("group_all gives one result for each of its two siblings");
         return Ok([saltbox, sandbox]);
     }
-    let saltbox = phase(step, Checkout::Saltbox, saltbox, user, cache).await?;
+    let state = &update.python.layout.state;
+    let saltbox = phase(step, Checkout::Saltbox, saltbox, user, state, cache).await?;
     let sandbox = sandbox.context("error updating Sandbox")?;
-    let sandbox = phase(step, Checkout::Sandbox, sandbox, user, cache).await?;
+    let sandbox = phase(step, Checkout::Sandbox, sandbox, user, state, cache).await?;
     Ok([saltbox, sandbox])
 }
 
@@ -1294,17 +1380,28 @@ async fn phase(
     checkout: Checkout,
     (repo, planned): (Repo, Planned),
     user: &str,
+    state: &Path,
     cache: &mut Cache<'_>,
 ) -> anyhow::Result<Phase> {
     let old = old_head(&repo, step).await?;
     match &planned.git {
         Git::Update(branch) => {
-            branch::update(step, &repo, branch, user).await?;
-            let new = repo
-                .head(&step.token())
-                .await
-                .context("error getting new commit hash")?;
-            Ok(pulled(cache, checkout, old, new, planned.discards))
+            let wrote = remember(step, state, checkout, &old);
+            let updated = async {
+                branch::update(step, &repo, branch, user).await?;
+                repo.head(&step.token())
+                    .await
+                    .context("error getting new commit hash")
+            }
+            .await;
+            match updated {
+                Ok(new) => Ok(pulled(cache, checkout, old, new, planned.discards)),
+                Err(err) => {
+                    let wrote = wrote.then(|| since::path(state, checkout));
+                    failed_pull(step, cache, checkout, &repo, old, wrote).await;
+                    Err(err)
+                }
+            }
         }
         Git::Left(reason) => {
             let left = left_as_is(&repo, reason, &old, step).await?;
@@ -1312,10 +1409,10 @@ async fn phase(
             cache.pulled.push(Moved {
                 checkout,
                 old: old.clone(),
-                new: old.clone(),
+                new: Some(old.clone()),
                 tags: None,
                 left: Some(left),
-                uncompared: false,
+                uncompared: None,
             });
             Ok(Phase {
                 checkout,
@@ -1356,10 +1453,10 @@ fn pulled(
     cache.pulled.push(Moved {
         checkout,
         old: old.clone(),
-        new: new.clone(),
+        new: Some(new.clone()),
         tags: None,
         left: None,
-        uncompared: false,
+        uncompared: None,
     });
     Phase {
         checkout,
@@ -1371,6 +1468,204 @@ fn pulled(
     }
 }
 
+/// `checkout`'s comparison record (decision 54) before its git phase can
+/// move it: `old`, its HEAD now, unless the record already holds a
+/// commit, the oldest one not yet compared, which it keeps. One that
+/// can't be written is a warning under `step` naming it; the update
+/// goes on as without records. Whether this run wrote it.
+fn remember(step: &mut Step, state: &Path, checkout: Checkout, old: &str) -> bool {
+    let (name, path) = (checkout.name(), since::path(state, checkout));
+    if let Ok(Some(kept)) = since::read(&path) {
+        tracing::info!(repo = name, since = %kept, "comparison record kept");
+        return false;
+    }
+    match since::write(&path, old) {
+        Ok(()) => {
+            tracing::info!(repo = name, since = %old, "comparison record written");
+            true
+        }
+        Err(err) => {
+            tracing::warn!(repo = name, file = %path.display(), error = %err, "comparison record not written");
+            step.warn(format!(
+                "{name}: comparison record {} not written ({err}); if this run ends before \
+                 the comparison, the next one won't offer these announcements",
+                path.display()
+            ));
+            false
+        }
+    }
+}
+
+/// What `checkout`'s announcements are compared with when its comparison
+/// record holds a commit (decision 54): that commit's `announcements.yml`
+/// (repo's `file_at`), a notice in `planned` saying so, and the commit
+/// handed back with it; a commit with no such file is none (every entry
+/// new), with a notice. `None`, the file before the pull as without a
+/// record, when there is no record or it can't be read, or git fails (a
+/// warning in `planned` naming the record, which is kept for the next
+/// run); and when the record's commit isn't in the checkout (pruned after
+/// an upstream history rewrite, or a re-clone) or isn't in the history of
+/// its HEAD before the pull, where none would offer every old migration
+/// again: a warning, and the record is removed, so the git phase records
+/// this run's HEAD in its place.
+async fn recorded_before(
+    repo: &Repo,
+    state: &Path,
+    checkout: Checkout,
+    planned: &mut Planned,
+    token: &CancellationToken,
+) -> Option<(announcements::Before, String)> {
+    let (name, path) = (checkout.name(), since::path(state, checkout));
+    let unread = |planned: &mut Planned, err: &dyn std::fmt::Display| {
+        tracing::warn!(repo = name, file = %path.display(), error = %err, "comparison record not used");
+        planned.warnings.push(format!(
+            "{name}: comparison record {} not used ({err}); announcements compared with \
+             the file before this pull",
+            path.display()
+        ));
+    };
+    let void = |planned: &mut Planned, why: &str| {
+        tracing::warn!(repo = name, file = %path.display(), why, "comparison record voided");
+        planned.warnings.push(format!(
+            "{name}: comparison record {} not used ({why}); announcements compared with the \
+             file before this pull, and this run's commit recorded in its place",
+            path.display()
+        ));
+        planned.warnings.extend(since::removed(checkout, &path));
+    };
+    let commit = match since::read(&path) {
+        Ok(Some(commit)) => commit,
+        Ok(None) => return None,
+        Err(err) => {
+            unread(planned, &err);
+            return None;
+        }
+    };
+    let short = moved::short(&commit);
+    let file = announcements::FILE;
+    let read = match repo.file_at(&commit, file, token).await {
+        Err(RepoError::Ref { .. }) => {
+            void(planned, &format!("{short} isn't a commit in the checkout"));
+            return None;
+        }
+        Err(RepoError::Blob(err)) => Err(announcements::LoadError::Read(err)),
+        Err(err) => {
+            unread(planned, &err);
+            return None;
+        }
+        Ok(read) => Ok(read),
+    };
+    let head = match repo.head(token).await {
+        Ok(head) => head,
+        Err(err) => {
+            unread(planned, &err);
+            return None;
+        }
+    };
+    match repo.is_ancestor(&commit, &head, token).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let why = format!("{short} isn't in the history of {}", moved::short(&head));
+            void(planned, &why);
+            return None;
+        }
+        Err(err) => {
+            unread(planned, &err);
+            return None;
+        }
+    }
+    tracing::info!(repo = name, since = %commit, "announcements compared since a recorded commit");
+    let text = match read {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            planned.notices.push(format!(
+                "{name}: announcements compared since {short}, which has no {file}: every \
+                 announcement is new"
+            ));
+            return Some((Ok(None), commit));
+        }
+        Err(err) => return Some((Err(err), commit)),
+    };
+    planned.notices.push(format!(
+        "{name}: announcements compared since {short}, where an earlier update ended before \
+         comparing them"
+    ));
+    let parsed = announcements::parse_file(&format!("{short}:{file}"), &text)
+        .map(Some)
+        .map_err(|issues| announcements::LoadError::Parse(announcements::joined(&issues)));
+    Some((parsed, commit))
+}
+
+/// The comparison records of the checkouts `updated` removed (decision
+/// 54), once their comparison returned and its migrations question was
+/// answered or not needed. One that can't be removed is a warning under
+/// `steps`' newest step naming it: the next update compares since it
+/// again.
+fn clear_records(steps: &mut Runner, state: &Path, updated: &[Checkout]) {
+    for checkout in updated {
+        if let Some(warning) = since::removed(*checkout, &since::path(state, *checkout)) {
+            steps.warn(warning);
+        }
+    }
+}
+
+/// `checkout`'s record at `path` removed, a warning under `step` when it
+/// can't be.
+fn clear_record(step: &mut Step, checkout: Checkout, path: &Path) {
+    if let Some(warning) = since::removed(checkout, path) {
+        step.warn(warning);
+    }
+}
+
+/// A checkout whose git phase failed (ops spec, "What moved, and the
+/// closing hint"): its HEAD read again, since a later sub-step of the
+/// same phase (the submodule update, the ownership) can fail after the
+/// reset moved it. Moved, it is recorded as a finished pull, so a run
+/// that ends before the comparison points to its announcements; not
+/// moved, nothing is recorded, as before, and the comparison record this
+/// run wrote for it (`wrote`, none being there before) is removed, so a
+/// failed fetch leaves none (decision 54; one that can't be removed is a
+/// warning under `step`). A HEAD that can't be read is recorded with no
+/// new id ([`Moved::new`]): it may have moved, so it gets the pointer
+/// whatever its announcements file says. The read has a token of its
+/// own, local and within repo's 10 s: after Ctrl-C the run's token is
+/// cancelled, and the phase's git has stopped.
+async fn failed_pull(
+    step: &mut Step,
+    cache: &mut Cache<'_>,
+    checkout: Checkout,
+    repo: &Repo,
+    old: String,
+    wrote: Option<PathBuf>,
+) {
+    match repo.head(&CancellationToken::new()).await {
+        Ok(new) if new == old => {
+            if let Some(path) = wrote {
+                clear_record(step, checkout, &path);
+            }
+        }
+        Ok(new) => {
+            let _ = pulled(cache, checkout, old, new, false);
+        }
+        Err(err) => {
+            tracing::warn!(
+                repo = checkout.name(),
+                old = %old,
+                error = %err,
+                "new commit unreadable after a failed git phase"
+            );
+            cache.pulled.push(Moved {
+                checkout,
+                old,
+                new: None,
+                tags: None,
+                left: None,
+                uncompared: None,
+            });
+        }
+    }
+}
+
 /// A checkout's tags rebuild after its git phase, if one is due: sb-go's
 /// rule for update (ops spec, step 9a), rebuilt when the commit moved or
 /// no tags are cached. Why not `TagCache::tags`, which also rebuilds an
@@ -1379,42 +1674,32 @@ fn pulled(
 /// move, and its roles may have changed by hand; no tags are compared
 /// then. So is one whose local changes were discarded, moved or not: a
 /// run that left it as it is cached its local roles' tags under its
-/// commit, so its entry is dropped from the file first (a listing that
-/// then fails can't leave it valid) and compared with nothing (its local
-/// tags aren't shown as removed by the pull). Otherwise the old entry
-/// only when valid for the commit before the pull (decision 37), read
-/// before the rebuild writes over it.
-///
-/// # Errors
-///
-/// The tags cache that can't be written without the dropped entry.
-fn due(cache: &mut Cache<'_>, checkouts: &Checkouts, phase: Phase) -> anyhow::Result<Option<Due>> {
+/// commit, so its entry was dropped from the file before its git phase
+/// ([`checkouts_step`]) and it is compared with nothing (its local tags
+/// aren't shown as removed by the pull). Otherwise the old entry only
+/// when valid for the commit before the pull (decision 37), read before
+/// the rebuild writes over it.
+fn due(cache: &Cache<'_>, checkouts: &Checkouts, phase: Phase) -> Option<Due> {
     let playbooks = checkouts.playbooks(phase.checkout);
     let rebuild_only = phase.left || phase.discarded;
-    if phase.discarded {
-        cache
-            .tags
-            .forget(&playbooks)
-            .context("error dropping the tags cache's stale entry")?;
-    }
     let cached = cache
         .tags
         .entry(&playbooks)
         .is_some_and(|entry| !entry.tags.is_empty());
     if !rebuild_only && phase.old == phase.new && cached {
-        return Ok(None);
+        return None;
     }
     let before = (!rebuild_only)
         .then(|| cache.tags.fresh(&playbooks, &phase.old))
         .flatten();
-    Ok(Some(Due {
+    Some(Due {
         checkout: phase.checkout,
         playbooks,
         head: phase.new,
         rebuild_only,
         before,
         at: phase.at,
-    }))
+    })
 }
 
 /// A checkout left as it is, for what moved (decisions 40 and 41): its
@@ -1516,6 +1801,61 @@ mod tests {
         git(&checkout, &["commit", "--quiet", "-m", "one"]);
         git(&checkout, &["push", "--quiet", "origin", "master"]);
         checkout
+    }
+
+    /// A git phase that failed with its new HEAD unreadable (`.git/HEAD`
+    /// garbage, invented): the checkout is recorded with its old commit,
+    /// its range ends in `unknown`, and it gets the pointer although its
+    /// announcements file reads the same as before.
+    #[tokio::test]
+    async fn an_unreadable_head_after_a_failed_phase_still_gets_the_pointer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let checkout = clean_checkout(dir.path());
+        let checkouts = Checkouts::new(&checkout, None);
+        let file = announcements::own_file(Checkout::Saltbox, &checkouts);
+        std::fs::write(&file, "announcements: []\n").expect("announcements");
+        let before = vec![(Checkout::Saltbox, announcements::load(&file))];
+        let repo = Repo::open("Saltbox", &checkout).expect("open");
+        let old = git(&checkout, &["rev-parse", "HEAD"]);
+        std::fs::write(checkout.join(".git/HEAD"), "garbage\n").expect("HEAD");
+        let mut tags = TagCache::load(dir.path());
+        let mut pulled = Vec::new();
+        let mut cache = Cache {
+            tags: &mut tags,
+            pulled: &mut pulled,
+        };
+        let options = sb_term_ui::Options {
+            target: sb_term_ui::Target::InMemory {
+                term: indicatif::InMemoryTerm::new(40, 200),
+                colour: false,
+            },
+        };
+        let shutdown = Shutdown::new();
+        let mut steps = Runner::start("sb update", &shutdown, None, options);
+        steps
+            .step(Labels::new("Failing", "Failed"), async |step| {
+                failed_pull(
+                    step,
+                    &mut cache,
+                    Checkout::Saltbox,
+                    &repo,
+                    old.clone(),
+                    None,
+                )
+                .await;
+                Ok(())
+            })
+            .await
+            .expect("step");
+        uncompared(&checkouts, &before, &[], &mut pulled);
+        let short = &old[..7];
+        assert_eq!(
+            moved::render(&pulled, false, &theme::Theme::plain()),
+            format!(
+                "\nSaltbox  {short} → unknown\n  Announcements not compared; to see them:\n    \
+                 sb announcements preview --repo saltbox --since {short}\n"
+            )
+        );
     }
 
     /// `plan` for the clean checkout at `path` on master, with

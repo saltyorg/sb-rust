@@ -915,6 +915,62 @@ async fn a_failed_listing_after_a_discard_leaves_no_old_entry() {
     assert_eq!(fresh(), None);
 }
 
+/// Saltbox's local changes discarded while Sandbox's git phase fails, in
+/// turn and at once: Saltbox's entry, the local files' tags, is gone
+/// from the file right after the failed run, and a clean retry at the
+/// same HEAD lists the checkout's own tags.
+#[tokio::test]
+async fn a_discard_in_a_run_that_fails_leaves_no_old_entry() {
+    let _spawns = SPAWNS.lock().await;
+    for cores in [1, 2] {
+        let world = World::new("master", "master");
+        world.cores.set(Some(cores));
+        let tags = world.saltbox().join("tags.txt");
+        std::fs::write(&tags, "local-only").expect("local tags");
+        let head = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
+        let repo = Checkouts::new(&world.saltbox(), None).playbooks(Checkout::Saltbox);
+        let fresh = || TagCache::load(&world.saltbox()).fresh(&repo, &head);
+        let keep = args(&["--skip-git", "--skip-self-update"]);
+        let ran = world
+            .run(&keep, Err("piped".to_owned()), &[], None, &roomy())
+            .await;
+        assert_eq!(ran.error, None, "{}", ran.screen);
+        assert_eq!(fresh().expect("cached"), ["local-only"]);
+        let sandbox = world.sandbox();
+        let url = sb_ops::testing::git(&sandbox, &["remote", "get-url", "origin"]);
+        let missing = world.sb.tree.root.path().join("unavailable.git");
+        let unavailable = format!("file://{}", missing.display());
+        let _ = sb_ops::testing::git(&sandbox, &["remote", "set-url", "origin", &unavailable]);
+        let reset = args(&[
+            "--discard-local",
+            "--migrations",
+            "skip",
+            "--skip-self-update",
+        ]);
+        let ran = world
+            .run(&reset, Err("piped".to_owned()), &[], None, &roomy())
+            .await;
+        assert!(ran.error.is_some(), "{cores}: {}", ran.screen);
+        assert!(!tags.exists(), "{cores}: {}", ran.screen);
+        assert_eq!(fresh(), None, "{cores}: {}", ran.screen);
+        let _ = sb_ops::testing::git(&sandbox, &["remote", "set-url", "origin", &url]);
+        let ran = world
+            .run(&reset, Err("piped".to_owned()), &[], None, &roomy())
+            .await;
+        assert_eq!(ran.error, None, "{cores}: {}", ran.screen);
+        assert_eq!(
+            sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]),
+            head
+        );
+        assert_eq!(
+            fresh().expect("cached"),
+            DEFAULT_TAGS.split(", ").collect::<Vec<_>>(),
+            "{cores}: {}",
+            ran.screen
+        );
+    }
+}
+
 /// An announcement the pull brings is new (ops spec, "Announcements"); an
 /// announcements file that can't be loaded is a warning naming it, that
 /// checkout's announcements skipped, the update completing (decision 23).
@@ -1608,7 +1664,8 @@ async fn an_interrupt_names_what_is_left_in_a_warning() {
 /// SIGTERM while it waits): nothing runs, the run ends with the
 /// question's own error, and a warning notice in the tree names every
 /// migration it offered, in order, as the lines that run them by hand,
-/// since the next update won't offer them (difference 43).
+/// or the next update, which offers them again (difference 43, decision
+/// 54).
 #[tokio::test]
 async fn an_interrupted_migrations_question_names_every_migration() {
     let _spawns = SPAWNS.lock().await;
@@ -1626,6 +1683,7 @@ async fn an_interrupted_migrations_question_names_every_migration() {
             "Checked for new announcements",
             "! Migrations interrupted; to run by hand: sb install sandbox-migrate-b, sb install \
              migrate-a",
+            "which offers them",
         ],
     );
     assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
@@ -2206,6 +2264,754 @@ async fn a_failure_after_saltboxs_pull_points_to_its_announcements() {
             short(&world.saltbox()),
             not_compared("saltbox", &saltbox),
         )
+    );
+}
+
+/// `remote`'s master gets a submodule whose repository isn't there
+/// (invented), so a pull resets the checkout to that commit and then
+/// fails at its submodule update.
+fn broken_submodule(world: &World, remote: &sb_ops::testing::Remote) {
+    let work = remote.work();
+    let git = |args: &[&str]| sb_ops::testing::git(&work, args);
+    let _ = git(&["checkout", "--quiet", "master"]);
+    let revision = git(&["rev-parse", "HEAD"]);
+    let missing = world.sb.tree.root.path().join("unavailable.git");
+    std::fs::write(
+        work.join(".gitmodules"),
+        format!(
+            "[submodule \"broken\"]\n\tpath = broken\n\turl = file://{}\n",
+            missing.display()
+        ),
+    )
+    .expect(".gitmodules");
+    let _ = git(&["add", ".gitmodules"]);
+    let _ = git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{revision},broken"),
+    ]);
+    let _ = git(&["commit", "--quiet", "-m", "add a submodule"]);
+    let _ = git(&["push", "--quiet", "origin", "HEAD"]);
+}
+
+/// The flags of a run that would run the migrations it finds.
+const MIGRATING: [&str; 4] = [
+    "--reset-branch",
+    "--migrations",
+    "run",
+    "--skip-self-update",
+];
+
+/// Saltbox's pull resets it to a commit with a new announcement asking
+/// for a migration, then fails at the submodule update (ops spec, "What
+/// moved, and the closing hint"): its range and its pointer all the
+/// same, the error kept, no migration run. In turn Sandbox's git phase
+/// never starts; at once Sandbox's pull finishes and gets its own.
+#[tokio::test]
+async fn a_failure_after_saltboxs_reset_still_points_to_its_announcements() {
+    let _spawns = SPAWNS.lock().await;
+    for cores in [1, 2] {
+        let (world, _, _) = migrations_world();
+        world.cores.set(Some(cores));
+        let (saltbox, sandbox) = (short(&world.saltbox()), short(&world.sandbox()));
+        broken_submodule(&world, &world.sb.saltbox_remote);
+        let ran = world
+            .run(
+                &args(&MIGRATING),
+                Err("piped".to_owned()),
+                &[],
+                None,
+                &roomy(),
+            )
+            .await;
+        assert!(ran.error.is_some(), "{cores}: {}", ran.screen);
+        assert!(
+            ran.screen.contains("✗ Updating git submodules"),
+            "{cores}: {}",
+            ran.screen
+        );
+        assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+        assert!(world.saltbox().join("announcements.yml").is_file());
+        let saltboxs = format!(
+            "\nSaltbox  {saltbox} → {}\n{}",
+            short(&world.saltbox()),
+            not_compared("saltbox", &saltbox),
+        );
+        let expected = if cores == 2 {
+            format!(
+                "{saltboxs}Sandbox  {sandbox} → {}\n{}",
+                short(&world.sandbox()),
+                not_compared("sandbox", &sandbox),
+            )
+        } else {
+            assert_eq!(short(&world.sandbox()), sandbox);
+            saltboxs
+        };
+        assert_eq!(ran.lines, expected, "{cores}: {}", ran.screen);
+    }
+}
+
+/// The same failure in Sandbox's git phase, in turn and at once:
+/// Saltbox's finished pull and Sandbox's reset both get their range and
+/// pointer.
+#[tokio::test]
+async fn a_failure_after_sandboxs_reset_still_points_to_its_announcements() {
+    let _spawns = SPAWNS.lock().await;
+    for cores in [1, 2] {
+        let (world, _, _) = migrations_world();
+        world.cores.set(Some(cores));
+        let (saltbox, sandbox) = (short(&world.saltbox()), short(&world.sandbox()));
+        broken_submodule(&world, &world.sb.sandbox_remote);
+        let ran = world
+            .run(
+                &args(&MIGRATING),
+                Err("piped".to_owned()),
+                &[],
+                None,
+                &roomy(),
+            )
+            .await;
+        assert!(ran.error.is_some(), "{cores}: {}", ran.screen);
+        assert!(
+            ran.screen.contains("✗ Updating git submodules"),
+            "{cores}: {}",
+            ran.screen
+        );
+        assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+        assert_eq!(
+            ran.lines,
+            format!(
+                "\nSaltbox  {saltbox} → {}\n{}Sandbox  {sandbox} → {}\n{}",
+                short(&world.saltbox()),
+                not_compared("saltbox", &saltbox),
+                short(&world.sandbox()),
+                not_compared("sandbox", &sandbox),
+            ),
+            "{cores}: {}",
+            ran.screen
+        );
+    }
+}
+
+/// Saltbox's fetch fails before anything in it changed: no line for it,
+/// in turn or at once; at once Sandbox's finished pull keeps its own.
+#[tokio::test]
+async fn a_git_phase_that_fails_before_any_change_gets_no_line() {
+    let _spawns = SPAWNS.lock().await;
+    for cores in [1, 2] {
+        let (world, _, _) = migrations_world();
+        world.cores.set(Some(cores));
+        let (saltbox, sandbox) = (short(&world.saltbox()), short(&world.sandbox()));
+        let missing = world.sb.tree.root.path().join("unavailable.git");
+        let url = format!("file://{}", missing.display());
+        let _ = sb_ops::testing::git(&world.saltbox(), &["remote", "set-url", "origin", &url]);
+        let ran = world
+            .run(
+                &args(&MIGRATING),
+                Err("piped".to_owned()),
+                &[],
+                None,
+                &roomy(),
+            )
+            .await;
+        assert!(ran.error.is_some(), "{cores}: {}", ran.screen);
+        assert_eq!(short(&world.saltbox()), saltbox);
+        let expected = if cores == 2 {
+            format!(
+                "\nSandbox  {sandbox} → {}\n{}",
+                short(&world.sandbox()),
+                not_compared("sandbox", &sandbox),
+            )
+        } else {
+            String::new()
+        };
+        assert_eq!(ran.lines, expected, "{cores}: {}", ran.screen);
+    }
+}
+
+/// `checkout`'s comparison record in the world's sb state directory
+/// (ops spec, decision 54).
+fn record(world: &World, repo: &str) -> PathBuf {
+    world
+        .sb
+        .tree
+        .layout
+        .state
+        .join(format!("announcements-since-{repo}"))
+}
+
+/// What `checkout`'s record holds, `None` when there is none.
+fn recorded(world: &World, repo: &str) -> Option<String> {
+    std::fs::read_to_string(record(world, repo))
+        .ok()
+        .map(|text| text.trim_end().to_owned())
+}
+
+/// A run that fails at the tag listing after both pulls brought a
+/// migration keeps each checkout's commit before its pull; the retry
+/// offers both migrations and runs them, clearing the records; a third
+/// run offers nothing again.
+#[tokio::test]
+async fn a_failed_run_offers_its_migrations_on_the_retry_once() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    let olds = [
+        sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]),
+        sb_ops::testing::git(&world.sandbox(), &["rev-parse", "HEAD"]),
+    ];
+    let flags = args(&MIGRATING);
+    world.host.fail("ansible-playbook");
+    let first = world
+        .run(&flags, Err("no terminal".into()), &[], None, &roomy())
+        .await;
+    assert!(
+        first.error.is_some() && first.screen.contains("tags cache"),
+        "{}",
+        first.screen
+    );
+    assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+    assert_eq!(recorded(&world, "saltbox").as_ref(), Some(&olds[0]));
+    assert_eq!(recorded(&world, "sandbox").as_ref(), Some(&olds[1]));
+    std::fs::remove_file(world.host.path("fail/ansible-playbook")).expect("unfail");
+    let retry = world
+        .run(&flags, Err("no terminal".into()), &[], None, &roomy())
+        .await;
+    assert_eq!(retry.error, None, "{}", retry.screen);
+    assert_eq!(tag_runs(&world).len(), 2, "{}", retry.lines);
+    let short = &olds[0][..7];
+    assert!(
+        retry.screen.contains(&format!(
+            "Saltbox: announcements compared since {short}, which has no announcements.yml: \
+             every announcement is new"
+        )),
+        "{}",
+        retry.screen
+    );
+    assert_eq!(recorded(&world, "saltbox"), None);
+    assert_eq!(recorded(&world, "sandbox"), None);
+    let third = world
+        .run(&flags, Err("no terminal".into()), &[], None, &roomy())
+        .await;
+    assert_eq!(third.error, None, "{}", third.screen);
+    assert_eq!(tag_runs(&world).len(), 2, "{}", third.lines);
+}
+
+/// The recorded commit has an announcements file: the retry compares
+/// with it, so only the entry the failed run's pull brought is new, and
+/// its migration alone runs.
+#[tokio::test]
+async fn a_retry_compares_from_the_recorded_commits_file() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let older = "announcements:\n- date: '2026-10-01'\n  title: Older\n  message: Seen\n";
+    let remote = &world.sb.saltbox_remote;
+    let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
+    remote.commit("announcements.yml", older);
+    let ran = world
+        .run(&args(&PIPED), Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    let old = short(&world.saltbox());
+    remote.commit(
+        "announcements.yml",
+        &format!(
+            "{older}- date: '2026-11-02'\n  title: Moved\n  message: Run it\n  migration:\n    \
+             required: true\n    tag: migrate-a\n"
+        ),
+    );
+    world.host.fail("ansible-playbook");
+    let flags = args(&MIGRATING);
+    let ran = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    std::fs::remove_file(world.host.path("fail/ansible-playbook")).expect("unfail");
+    let retry = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(retry.error, None, "{}", retry.screen);
+    assert!(
+        retry.screen.contains(&format!(
+            "› Saltbox: announcements compared since {old}, where an earlier update ended \
+             before comparing them"
+        )),
+        "{}",
+        retry.screen
+    );
+    let runs = tag_runs(&world);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(runs[0].contains("migrate-a"), "{runs:?}");
+    assert!(!retry.screen.contains("Older"), "{}", retry.screen);
+}
+
+/// Saltbox fails at its submodule update after its reset brought a
+/// migration, in turn and at once; upstream then drops the submodule and
+/// the retry runs Saltbox's migration (and, at once, Sandbox's, whose
+/// pull had finished).
+#[tokio::test]
+async fn a_retry_after_a_failure_after_the_reset_runs_its_migration() {
+    let _spawns = SPAWNS.lock().await;
+    for cores in [1, 2] {
+        let (world, _, _) = migrations_world();
+        world.cores.set(Some(cores));
+        broken_submodule(&world, &world.sb.saltbox_remote);
+        let flags = args(&MIGRATING);
+        let ran = world
+            .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+            .await;
+        assert!(ran.error.is_some(), "{cores}: {}", ran.screen);
+        assert!(
+            ran.lines.contains("preview --repo saltbox"),
+            "{}",
+            ran.lines
+        );
+        let work = world.sb.saltbox_remote.work();
+        let _ = sb_ops::testing::git(&work, &["revert", "--no-edit", "HEAD"]);
+        let _ = sb_ops::testing::git(&work, &["push", "--quiet", "origin", "HEAD"]);
+        let retry = world
+            .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+            .await;
+        assert_eq!(retry.error, None, "{cores}: {}", retry.screen);
+        let runs = tag_runs(&world);
+        assert_eq!(
+            runs.iter().filter(|run| run.contains("migrate-a")).count(),
+            1,
+            "{cores}: {runs:?}"
+        );
+        assert_eq!(
+            runs.iter().filter(|run| run.contains("migrate-b")).count(),
+            1,
+            "{cores}: {runs:?}"
+        );
+    }
+}
+
+/// The question answered no (`--migrations skip`) clears the records as
+/// a run does: the migrations aren't offered again.
+#[tokio::test]
+async fn a_skipped_question_clears_the_records() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    world.host.fail("ansible-playbook");
+    let ran = world
+        .run(
+            &args(&MIGRATING),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert!(recorded(&world, "saltbox").is_some());
+    std::fs::remove_file(world.host.path("fail/ansible-playbook")).expect("unfail");
+    let skip = world
+        .run(&args(&PIPED), Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(skip.error, None, "{}", skip.screen);
+    assert!(
+        skip.screen
+            .contains("Skipped migrations: Sandbox migrate-b, Saltbox migrate-a"),
+        "{}",
+        skip.screen
+    );
+    assert_eq!(recorded(&world, "saltbox"), None);
+    assert_eq!(recorded(&world, "sandbox"), None);
+    let again = world
+        .run(
+            &args(&MIGRATING),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert_eq!(again.error, None, "{}", again.screen);
+    assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+}
+
+/// The migrations question interrupted keeps the records: the next run
+/// offers the same migrations, and runs them.
+#[tokio::test]
+async fn an_interrupted_question_keeps_the_records() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    let old = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
+    world.interrupt_at_confirm.set(true);
+    let asked = args(&["--reset-branch", "--skip-self-update"]);
+    let ran = world
+        .run_migrating(&asked, Ok(()), &[], None, &roomy(), None)
+        .await;
+    assert!(
+        ran.error.is_some() && !ran.confirmed.is_empty(),
+        "{}",
+        ran.screen
+    );
+    assert_eq!(recorded(&world, "saltbox"), Some(old));
+    assert!(recorded(&world, "sandbox").is_some());
+    world.interrupt_at_confirm.set(false);
+    let retry = world
+        .run(
+            &args(&MIGRATING),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert_eq!(retry.error, None, "{}", retry.screen);
+    assert_eq!(tag_runs(&world).len(), 2, "{:?}", world.host.calls());
+    assert_eq!(recorded(&world, "saltbox"), None);
+}
+
+/// Two failed runs in a row, the second after another upstream commit:
+/// the record keeps the first run's commit, the second run's pointer
+/// names it (what the retry compares from), and the retry offers the
+/// migration the first pull brought.
+#[tokio::test]
+async fn two_failures_in_a_row_keep_the_oldest_commit() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    let old = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
+    world.host.fail("ansible-playbook");
+    let flags = args(&MIGRATING);
+    let first = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(first.error.is_some(), "{}", first.screen);
+    let first_new = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
+    retag(&world.sb.saltbox_remote, DEFAULT_TAGS);
+    let second = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(second.error.is_some(), "{}", second.screen);
+    assert!(
+        second.lines.contains(&format!(
+            "\nSaltbox  {} → {}\n{}",
+            &first_new[..7],
+            short(&world.saltbox()),
+            not_compared("saltbox", &old[..7])
+        )),
+        "{}",
+        second.lines
+    );
+    assert_eq!(recorded(&world, "saltbox"), Some(old));
+    std::fs::remove_file(world.host.path("fail/ansible-playbook")).expect("unfail");
+    let retry = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(retry.error, None, "{}", retry.screen);
+    assert_eq!(tag_runs(&world).len(), 2, "{:?}", world.host.calls());
+}
+
+/// A recorded commit the checkout doesn't have (an upstream history
+/// rewrite) isn't taken as no announcements, which would offer every old
+/// migration again: a warning names the record and the commit, and the
+/// update compares with the file before its pull, so only the new
+/// entry's migration runs.
+#[tokio::test]
+async fn a_recorded_commit_the_checkout_lacks_falls_back_to_the_file_before_the_pull() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let migration = |date: &str, tag: &str| {
+        format!(
+            "- date: '{date}'\n  title: Moved\n  message: Run it\n  migration:\n    \
+             required: true\n    tag: {tag}\n"
+        )
+    };
+    let older = format!("announcements:\n{}", migration("2026-10-01", "migrate-old"));
+    let remote = &world.sb.saltbox_remote;
+    let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
+    remote.commit("announcements.yml", &older);
+    let ran = world
+        .run(&args(&PIPED), Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    remote.commit(
+        "announcements.yml",
+        &format!("{older}{}", migration("2026-11-02", "migrate-a")),
+    );
+    // An invented commit id the checkout doesn't have.
+    let missing = "3".repeat(40);
+    let file = record(&world, "saltbox");
+    std::fs::create_dir_all(file.parent().expect("state")).expect("state");
+    std::fs::write(&file, format!("{missing}\n")).expect("record");
+    let ran = world
+        .run(
+            &args(&MIGRATING),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert!(
+        ran.screen.contains(&format!(
+            "! Saltbox: comparison record {} not used ({} isn't a commit in the checkout)",
+            file.display(),
+            &missing[..7]
+        )),
+        "{}",
+        ran.screen
+    );
+    let runs = tag_runs(&world);
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(runs[0].contains("migrate-a"), "{runs:?}");
+    assert_eq!(recorded(&world, "saltbox"), None);
+}
+
+/// A record whose commit the checkout lacks is voided: the tag listing
+/// failing, the record then holds this run's HEAD before its pull and
+/// the pointer names that commit; the retry runs Saltbox's migration
+/// once.
+#[tokio::test]
+async fn a_recorded_commit_the_checkout_lacks_is_replaced_by_the_pre_pull_head() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    let old = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
+    let file = record(&world, "saltbox");
+    std::fs::create_dir_all(file.parent().expect("state")).expect("state");
+    // An invented commit id the checkout doesn't have.
+    std::fs::write(&file, format!("{}\n", "3".repeat(40))).expect("record");
+    world.host.fail("ansible-playbook");
+    let flags = args(&MIGRATING);
+    let ran = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert!(
+        ran.screen
+            .contains("3333333 isn't a commit in the checkout"),
+        "{}",
+        ran.screen
+    );
+    assert_eq!(recorded(&world, "saltbox").as_ref(), Some(&old));
+    assert!(
+        ran.lines.contains(&not_compared("saltbox", &old[..7])),
+        "{}",
+        ran.lines
+    );
+    std::fs::remove_file(world.host.path("fail/ansible-playbook")).expect("unfail");
+    let retry = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(retry.error, None, "{}", retry.screen);
+    let runs = tag_runs(&world);
+    assert_eq!(
+        runs.iter().filter(|run| run.contains("migrate-a")).count(),
+        1,
+        "{runs:?}"
+    );
+}
+
+/// A record on history unrelated to the checkout's HEAD (a commit object
+/// the checkout has but its branch never had) is voided as one the
+/// checkout lacks.
+#[tokio::test]
+async fn a_record_off_the_pre_pull_history_is_replaced() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    let saltbox = world.saltbox();
+    let old = sb_ops::testing::git(&saltbox, &["rev-parse", "HEAD"]);
+    let tree = sb_ops::testing::git(&saltbox, &["rev-parse", "HEAD^{tree}"]);
+    let unrelated = sb_ops::testing::git(&saltbox, &["commit-tree", &tree, "-m", "unrelated"]);
+    let file = record(&world, "saltbox");
+    std::fs::create_dir_all(file.parent().expect("state")).expect("state");
+    std::fs::write(&file, format!("{unrelated}\n")).expect("record");
+    world.host.fail("ansible-playbook");
+    let ran = world
+        .run(
+            &args(&MIGRATING),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert!(
+        ran.screen.contains(&format!(
+            "{} isn't in the history of {}",
+            &unrelated[..7],
+            &old[..7]
+        )),
+        "{}",
+        ran.screen
+    );
+    assert_eq!(recorded(&world, "saltbox"), Some(old));
+}
+
+/// The migrations question answered no on a terminal clears the records,
+/// as `--migrations skip` does.
+#[tokio::test]
+async fn an_interactive_no_clears_the_records() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    world.host.fail("ansible-playbook");
+    let ran = world
+        .run(
+            &args(&MIGRATING),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert!(recorded(&world, "saltbox").is_some());
+    std::fs::remove_file(world.host.path("fail/ansible-playbook")).expect("unfail");
+    let asked = args(&["--reset-branch", "--skip-self-update"]);
+    let no = world
+        .run_migrating(&asked, Ok(()), &[], None, &roomy(), Some(false))
+        .await;
+    assert_eq!(no.error, None, "{}", no.screen);
+    assert_eq!(no.confirmed.len(), 1, "{:?}", no.confirmed);
+    assert_eq!(recorded(&world, "saltbox"), None);
+    assert_eq!(recorded(&world, "sandbox"), None);
+    assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+}
+
+/// A fetch that fails before anything changed leaves no record this run
+/// wrote, in turn and at once; a record an earlier run left is kept.
+#[tokio::test]
+async fn a_failed_fetch_leaves_no_new_record() {
+    let _spawns = SPAWNS.lock().await;
+    for cores in [1, 2] {
+        let (world, _, _) = migrations_world();
+        world.cores.set(Some(cores));
+        let saltbox = world.saltbox();
+        let missing = world.sb.tree.root.path().join("unavailable.git");
+        let url = format!("file://{}", missing.display());
+        let _ = sb_ops::testing::git(&saltbox, &["remote", "set-url", "origin", &url]);
+        let ran = world
+            .run(
+                &args(&MIGRATING),
+                Err("piped".to_owned()),
+                &[],
+                None,
+                &roomy(),
+            )
+            .await;
+        assert!(ran.error.is_some(), "{cores}: {}", ran.screen);
+        assert_eq!(recorded(&world, "saltbox"), None, "{cores}: {}", ran.screen);
+        let head = sb_ops::testing::git(&saltbox, &["rev-parse", "HEAD"]);
+        std::fs::write(record(&world, "saltbox"), format!("{head}\n")).expect("record");
+        let ran = world
+            .run(
+                &args(&MIGRATING),
+                Err("piped".to_owned()),
+                &[],
+                None,
+                &roomy(),
+            )
+            .await;
+        assert!(ran.error.is_some(), "{cores}: {}", ran.screen);
+        assert_eq!(recorded(&world, "saltbox"), Some(head), "{cores}");
+    }
+}
+
+/// A directory where a record goes: it can't be read, written or
+/// removed, each a warning naming it, and the update completes.
+#[tokio::test]
+async fn a_record_that_cant_be_removed_warns_and_the_update_goes_on() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    let file = record(&world, "saltbox");
+    std::fs::create_dir_all(&file).expect("a directory in its place");
+    let ran = world
+        .run(
+            &args(&MIGRATING),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    for warning in ["not used", "not written", "not removed"] {
+        assert!(
+            ran.screen.contains(&format!(
+                "! Saltbox: comparison record {} {warning}",
+                file.display()
+            )),
+            "{warning}: {}",
+            ran.screen
+        );
+    }
+    assert_eq!(tag_runs(&world).len(), 2, "{:?}", world.host.calls());
+}
+
+/// A record that isn't a commit id is a warning naming it; the update
+/// compares with the file before the pull as without one, completes,
+/// and leaves no record.
+#[tokio::test]
+async fn an_unreadable_record_warns_and_the_update_goes_on() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    let file = record(&world, "saltbox");
+    std::fs::create_dir_all(file.parent().expect("state")).expect("state");
+    std::fs::write(&file, "not a commit\n").expect("record");
+    let ran = world
+        .run(
+            &args(&MIGRATING),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert!(
+        ran.screen.contains(&format!(
+            "! Saltbox: comparison record {} not used (not a commit id)",
+            file.display()
+        )),
+        "{}",
+        ran.screen
+    );
+    assert_eq!(tag_runs(&world).len(), 2, "{:?}", world.host.calls());
+    assert_eq!(recorded(&world, "saltbox"), None);
+}
+
+/// `--skip-git`, and a checkout left as it is (its local changes
+/// question declined), neither write, use nor clear its record.
+#[tokio::test]
+async fn a_checkout_left_as_it_is_leaves_its_record_untouched() {
+    let _spawns = SPAWNS.lock().await;
+    let (world, _, _) = migrations_world();
+    // Invented commit ids, which neither checkout has.
+    let (saltbox, sandbox) = ("1".repeat(40), "2".repeat(40));
+    std::fs::create_dir_all(world.sb.tree.layout.state.clone()).expect("state");
+    std::fs::write(record(&world, "saltbox"), format!("{saltbox}\n")).expect("record");
+    std::fs::write(record(&world, "sandbox"), format!("{sandbox}\n")).expect("record");
+    let ran = world
+        .run(
+            &args(&["--skip-git", "--skip-self-update"]),
+            Err("piped".to_owned()),
+            &[],
+            None,
+            &roomy(),
+        )
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(recorded(&world, "saltbox").as_ref(), Some(&saltbox));
+    assert_eq!(recorded(&world, "sandbox").as_ref(), Some(&sandbox));
+    std::fs::remove_file(record(&world, "sandbox")).expect("no sandbox record");
+    dirty(&world.saltbox());
+    // Saltbox's local changes question declined, Sandbox updated.
+    let ran = world
+        .run(&args(&MIGRATING), Ok(()), &[false], None, &roomy())
+        .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert!(ran.lines.contains("Saltbox  left as is"), "{}", ran.lines);
+    assert_eq!(recorded(&world, "saltbox").as_ref(), Some(&saltbox));
+    assert_eq!(recorded(&world, "sandbox"), None);
+    let runs = tag_runs(&world);
+    assert!(
+        runs.iter().all(|run| !run.contains("migrate-a")),
+        "{runs:?}"
     );
 }
 

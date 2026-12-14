@@ -20,6 +20,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
+use sb_python_env::testing::ROOT_VAR;
 
 /// Saltbox's file: one old entry, two out of date order (one asking for a
 /// migration, one with a code block), and one gated by a missing file
@@ -124,6 +125,9 @@ impl Files {
         common::apply_sb_env(&mut cmd);
         cmd.env("SB_ANSIBLE_PLAYBOOK", self.path("ansible-playbook"));
         cmd.env("SB_SALTBOX_DIR", self.dir.path());
+        // sb's state directory (update's comparison records) under the
+        // test's directory, never the host's /var/lib/sb.
+        cmd.env(ROOT_VAR, self.dir.path());
         cmd.envs(envs.iter().copied());
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs = vec![self.dir.path().to_path_buf()];
@@ -146,6 +150,7 @@ impl Files {
         dirs.extend(std::env::split_paths(&path));
         vec![
             ("SB_SALTBOX_DIR", self.dir.path().display().to_string()),
+            (ROOT_VAR, self.dir.path().display().to_string()),
             (
                 "SB_ANSIBLE_PLAYBOOK",
                 self.path("ansible-playbook").display().to_string(),
@@ -1040,6 +1045,44 @@ fn preview_runs_the_migrations_with_the_flag() {
         "{}",
         both(&out)
     );
+}
+
+/// `update`'s comparison record for Saltbox (ops decision 54), in the
+/// test's state directory.
+fn record(files: &Files) -> PathBuf {
+    files.path("var/lib/sb/announcements-since-saltbox")
+}
+
+/// `--run-migrations --since <commit>` that ran every migration removes
+/// Saltbox's comparison record when it holds that commit, so the next
+/// update doesn't offer them again; a record of another commit, or a run
+/// whose migration failed, leaves it.
+#[test]
+fn preview_run_migrations_clears_the_matching_record() {
+    if !root_gate::requested() {
+        return;
+    }
+    let files = Files::new();
+    files.saltbox_repository(Some(SALTBOX_ONE), SALTBOX);
+    let head = git(files.dir.path(), &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    std::fs::create_dir_all(files.path("var/lib/sb")).expect("state");
+    let since = &head[..7];
+    // An invented commit id: another record's.
+    let other = "1".repeat(40);
+    for (recorded, code, kept) in [(&other, 0, true), (&head, 2, true), (&head, 0, false)] {
+        std::fs::write(record(&files), format!("{recorded}\n")).expect("record");
+        files.recording_playbook(code);
+        let out = files.run(&["preview", "--since", since, "--run-migrations"]);
+        assert_eq!(out.status.success(), code == 0, "{}", both(&out));
+        assert_eq!(
+            record(&files).exists(),
+            kept,
+            "{recorded} {code}: {}",
+            both(&out)
+        );
+    }
 }
 
 /// On a terminal: the viewer with the new entries marked, `q`, the table

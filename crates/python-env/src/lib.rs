@@ -70,6 +70,9 @@ pub struct Layout {
     pub python: PathBuf,
     /// `/srv/python/releases`: the Python releases sb manages.
     pub python_releases: PathBuf,
+    /// `/var/lib/sb`: sb's own state, root's (ops' update keeps its
+    /// announcement comparison records here too).
+    pub state: PathBuf,
     /// `/var/lib/sb/python-releases`: each release's file manifest, which
     /// sb writes when it installs the release (decision 25), outside
     /// `/srv/python`, which step 16 gives to the Saltbox user.
@@ -117,6 +120,7 @@ impl Layout {
         let ansible = at("srv/ansible");
         let python = at("srv/python");
         let bin = at("usr/local/bin");
+        let state = at("var/lib/sb");
         Self {
             python_pin: checkout.join(".python-version"),
             uv_pin: checkout.join(".uv-version"),
@@ -128,7 +132,8 @@ impl Layout {
             ansible_releases: ansible.join("releases"),
             ansible,
             python_releases: python.join("releases"),
-            python_manifests: at("var/lib/sb/python-releases"),
+            python_manifests: state.join("python-releases"),
+            state,
             python,
             uv: bin.join("uv"),
             uvx: bin.join("uvx"),
@@ -323,6 +328,8 @@ mod tests {
             (&layout.uv, "/usr/local/bin/uv"),
             (&layout.uvx, "/usr/local/bin/uvx"),
             (&layout.uv_cache, "/var/cache/sb-go/uv"),
+            // Compared as text, never read: the layout's own path.
+            (&layout.state, "/var/lib/sb"),
             (&layout.python_manifests, "/var/lib/sb/python-releases"),
             (&layout.wrappers, "/usr/local/bin"),
             (

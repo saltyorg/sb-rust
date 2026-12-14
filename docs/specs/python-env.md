@@ -75,6 +75,7 @@ something unvalidated.
 | uv, uvx | `/usr/local/bin/uv`, `/usr/local/bin/uvx` |
 | uv cache | `/var/cache/sb-go/uv` |
 | Python release manifests (sb's, decision 25) | `/var/lib/sb/python-releases/<release dir name>.json` |
+| sb's state directory (`Layout::state`; ops' update records there too, ops decision 54) | `/var/lib/sb` |
 | Wrappers | `/usr/local/bin/<cmd>` for each exported command |
 | Fact | `<checkout>/ansible_facts.d/saltbox.fact` |
 | Metadata proxy | `https://svm.saltbox.dev/version?url=<GitHub API URL>` (release's) |

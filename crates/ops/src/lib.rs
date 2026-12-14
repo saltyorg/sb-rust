@@ -30,6 +30,7 @@ mod moved;
 pub mod prereq;
 pub mod restore;
 pub mod setup;
+mod since;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod update;

@@ -18,7 +18,7 @@ use sb_term_ui::{Labels, PromptError, Runner};
 
 use super::{Announcement, Before, FILE, LoadError, Pending};
 use crate::update::{MIGRATIONS_QUESTION, by_hand, run_pending, warn_skipped, write_line};
-use crate::{Checkout, Checkouts};
+use crate::{Checkout, Checkouts, since};
 
 /// The line after the would-run lines of a dry run.
 pub const DRY_RUN: &str = "Dry run: nothing was run; --run-migrations runs them.";
@@ -38,6 +38,9 @@ pub struct Preview<'a> {
     pub ansible: &'a Ansible,
     /// Whether stdout is a terminal: the viewer then, else inline.
     pub stdout_terminal: bool,
+    /// sb's state directory (python-env's `Layout::state`), where
+    /// `update` keeps its comparison records (ops decision 54).
+    pub state: &'a Path,
 }
 
 /// `sb announcements preview`:
@@ -185,6 +188,44 @@ async fn read_step(
         .await
 }
 
+/// After `--run-migrations` ran every migration of `pending`: the
+/// comparison record (ops decision 54) of each checkout they came from
+/// removed when it holds the commit `--since` names, since the next
+/// `update` would offer them again from it. A record that holds another
+/// commit, or none, stays as it is; one that can't be read is left too,
+/// and one that can't be removed is a warning on `lines` naming it.
+///
+/// # Errors
+///
+/// A failed write.
+async fn settle_records(
+    preview: &Preview<'_>,
+    pending: &[Pending],
+    shutdown: &Shutdown,
+    lines: &mut impl Write,
+) -> anyhow::Result<()> {
+    let token = shutdown.token();
+    for checkout in [Checkout::Saltbox, Checkout::Sandbox] {
+        if !pending.iter().any(|migration| migration.repo == checkout) {
+            continue;
+        }
+        let record = since::path(preview.state, checkout);
+        let Ok(Some(recorded)) = since::read(&record) else {
+            continue;
+        };
+        let Ok(repo) = Repo::open(checkout.name(), preview.checkouts.path(checkout)) else {
+            continue;
+        };
+        if repo.commit(preview.since, &token).await.ok().as_ref() != Some(&recorded) {
+            continue;
+        }
+        if let Some(warning) = since::removed(checkout, &record) {
+            write_line(lines, &exit::escaped(&format!("warning: {warning}")))?;
+        }
+    }
+    Ok(())
+}
+
 /// The migrations `shown` names: `update`'s table, its question (or, with
 /// no terminal, none, as yes), then the would-run lines and [`DRY_RUN`],
 /// or `update`'s runner with `--run-migrations`; declined, `update`'s
@@ -219,14 +260,15 @@ async fn migrations(
         return warn_skipped(lines, &pending);
     }
     if preview.run_migrations {
-        return run_pending(
+        run_pending(
             &pending,
             preview.checkouts,
             preview.ansible,
             shutdown,
             lines,
         )
-        .await;
+        .await?;
+        return settle_records(preview, &pending, shutdown, lines).await;
     }
     for migration in &pending {
         let line = by_hand(std::slice::from_ref(migration));

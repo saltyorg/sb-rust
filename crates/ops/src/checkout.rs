@@ -41,6 +41,16 @@ impl Checkout {
         }
     }
 
+    /// Its name in lower case, as `sb announcements preview --repo`
+    /// takes it and as update's comparison record names it.
+    #[must_use]
+    pub fn repo_flag(self) -> &'static str {
+        match self {
+            Self::Saltbox => "saltbox",
+            Self::Sandbox => "sandbox",
+        }
+    }
+
     /// Its branch command, for the runner's log record.
     #[must_use]
     pub fn command(self) -> &'static str {

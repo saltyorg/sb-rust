@@ -39,6 +39,7 @@ pub fn preview(
 ) -> anyhow::Result<()> {
     let checkouts = super::checkouts();
     let ansible = super::ansible::ansible();
+    let state = sb_python_env::Layout::for_sb().state;
     let preview = sb_ops::announcements::preview::Preview {
         checkouts: &checkouts,
         since,
@@ -46,6 +47,9 @@ pub fn preview(
         run_migrations,
         ansible: &ansible,
         stdout_terminal: std::io::stdout().is_terminal(),
+        // update's comparison records (a test's tree under the `testing`
+        // feature).
+        state: &state,
     };
     // A second signal SIGKILLs a migration's playbook still running, as
     // `sb update` registers it (exec decision 12).

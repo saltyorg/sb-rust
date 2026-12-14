@@ -194,37 +194,15 @@ impl Repo {
         path: &str,
         token: &CancellationToken,
     ) -> Result<Option<String>, RepoError> {
-        let unknown = || RepoError::Ref {
-            reference: reference.escape_debug().to_string(),
-            path: self.path.clone(),
-        };
-        if reference.starts_with('-') {
-            return Err(unknown());
-        }
-        let cmd = self
-            .git()
-            .arg("rev-parse")
-            .arg("--verify")
-            .arg("--quiet")
-            .shown_value(format!("{reference}^{{commit}}"));
-        // `--verify --quiet` exits 1 for a ref that isn't a commit; any
-        // other failure (no repository, git's dubious-ownership refusal,
-        // 128; a timeout) is git's own, its words kept.
-        let commit = self.read(cmd, token).await?;
-        if commit.outcome.ending == Ending::Exited(1) {
-            return Err(unknown());
-        }
-        let commit = commit
-            .check()
-            .map_err(|failed| RepoError::Git(failure(&failed)))?;
-        let object = format!("{}:{path}", commit.stdout.trim());
+        let commit = self.commit(reference, token).await?;
+        let object = format!("{commit}:{path}");
         // Whether the commit has the file: `ls-tree` lists the path, a
         // blob, or nothing (exit 0 either way); then `cat-file` failing is
         // git's failure, never "no file".
         let cmd = self
             .git()
             .arg("ls-tree")
-            .shown_value(commit.stdout.trim())
+            .shown_value(&commit)
             .arg("--")
             .shown_value(path);
         let listed = self.read(cmd, token).await?;
@@ -259,6 +237,82 @@ impl Repo {
             return Err(RepoError::Blob(format!("{shown} isn't UTF-8")));
         }
         Ok(Some(blob.stdout))
+    }
+
+    /// The full id of the commit `reference` names (repo spec, amended
+    /// 2026-12-14 for ops' update records): `git rev-parse --verify
+    /// --quiet <ref>^{commit}`, a local read within 10 s (why not
+    /// `--end-of-options`: a ref starting with `-` is refused first, as
+    /// branch names are, repo decision 3).
+    ///
+    /// # Errors
+    ///
+    /// [`RepoError::Ref`] for a ref starting with `-` or one git doesn't
+    /// know as a commit (`rev-parse` exiting 1); [`RepoError::Git`] when
+    /// git can't run or fails otherwise.
+    pub async fn commit(
+        &self,
+        reference: &str,
+        token: &CancellationToken,
+    ) -> Result<String, RepoError> {
+        let unknown = || RepoError::Ref {
+            reference: reference.escape_debug().to_string(),
+            path: self.path.clone(),
+        };
+        if reference.starts_with('-') {
+            return Err(unknown());
+        }
+        let cmd = self
+            .git()
+            .arg("rev-parse")
+            .arg("--verify")
+            .arg("--quiet")
+            .shown_value(format!("{reference}^{{commit}}"));
+        // `--verify --quiet` exits 1 for a ref that isn't a commit; any
+        // other failure (no repository, git's dubious-ownership refusal,
+        // 128; a timeout) is git's own, its words kept.
+        let commit = self.read(cmd, token).await?;
+        if commit.outcome.ending == Ending::Exited(1) {
+            return Err(unknown());
+        }
+        let commit = commit
+            .check()
+            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        Ok(commit.stdout.trim().to_owned())
+    }
+
+    /// Whether the commit `ancestor` is in `descendant`'s history (itself
+    /// included; repo spec, amended 2026-12-14 for ops' update records):
+    /// `git merge-base --is-ancestor`, which exits 0 when it is and 1
+    /// when it isn't
+    /// (<https://git-scm.com/docs/git-merge-base#Documentation/git-merge-base.txt---is-ancestor>),
+    /// a local read within 10 s. Both are full commit ids the caller
+    /// read, never an option.
+    ///
+    /// # Errors
+    ///
+    /// [`RepoError::Git`] for any other ending: a commit git doesn't have
+    /// (128), no repository, a timeout.
+    pub async fn is_ancestor(
+        &self,
+        ancestor: &str,
+        descendant: &str,
+        token: &CancellationToken,
+    ) -> Result<bool, RepoError> {
+        let cmd = self
+            .git()
+            .arg("merge-base")
+            .arg("--is-ancestor")
+            .shown_value(ancestor)
+            .shown_value(descendant);
+        let ran = self.read(cmd, token).await?;
+        if ran.outcome.ending == Ending::Exited(1) {
+            return Ok(false);
+        }
+        let _ran = ran
+            .check()
+            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        Ok(true)
     }
 
     /// Refuse a branch name before it reaches any other git command

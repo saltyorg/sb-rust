@@ -90,12 +90,19 @@ you could trip over.
   commits and the tag changes. When an update stops after a pull and
   before it compared the announcements, a checkout whose announcements
   changed gets the `sb announcements preview` command that shows them,
-  since the next update won't.
+  even when the failure came after its reset (a submodule update).
 - **Migrations sb didn't run are named:** after a failed or interrupted
   migration, Ctrl-C in the announcement viewer, or the `Run all
   migration tags?` question left without an answer, a warning lists
-  each one as the `sb install` line that runs it, since the next update
-  won't offer them again.
+  each one as the `sb install` line that runs it, or says to run `sb
+  update` again, which offers them.
+- **An update that stops before its migrations question is answered
+  offers them again:** sb records each checkout's commit before its
+  pull in `/var/lib/sb`, and the next update compares the announcements
+  from there, so a failed pull, tag listing or interrupted question
+  doesn't lose a required migration. `sb setup` and a successful `sb
+  announcements preview --run-migrations` from the recorded commit
+  remove the record. sb-go offered them once.
 - **`sb update` asks before discarding local work** in the Saltbox and
   Sandbox checkouts: local commits, tracked changes (staged ones too,
   even when the file on disk matches the last commit) and untracked

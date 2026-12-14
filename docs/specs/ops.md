@@ -888,12 +888,14 @@ migrations question) and below for the migrations' playbooks.
      question accepted, or `--discard-local`) make the checkout due as
      one left as it is, whether or not the pull moved it: an earlier
      run that left it as it is cached the tags of its local roles under
-     its commit. Its entry is dropped from the file right after the git
-     phases (ansible's `forget`), before the runtime and the listing, so
-     a run that fails before the new entry is written leaves none valid;
-     and nothing is compared, so a local tag isn't shown as one the pull
-     removed. A clean checkout that didn't move keeps its entry and
-     isn't listed, as before.
+     its commit. Its entry is dropped from the file (ansible's `forget`)
+     before the git phases start (amended 2026-12-14), so a run that
+     fails anywhere after the discard, the other checkout's git phase
+     included, leaves none valid, and a retry at the same HEAD lists it
+     again; a run that fails before the discard costs the next run a
+     listing only. Nothing is compared, so a local tag isn't shown as
+     one the pull removed. A clean checkout that didn't move keeps its
+     entry and isn't listed, as before.
 10. **Announcements after**, the diff, then the announcements shown and
     the migrations (below).
 11. **"Validating Saltbox configuration"**: validate-config's checks, as
@@ -1096,12 +1098,25 @@ the mock-ups; decisions 36 to 38). sb-go printed none of this.
     then the command on a line of its own, indented four spaces, inside
     the block's 80 columns: `sb announcements preview --repo
     <saltbox|sandbox> --since <old>`, each checkout with its own
-    repository and old commit (the command in Code). The next update
-    compares the new file with itself, so it would offer none of them.
+    repository and old commit (the command in Code). *Amended
+    2026-12-14:* the next update offers them as well, compared from the
+    commit its record keeps (decision 54); the line says what is
+    pending now, and names that recorded commit when this run compared
+    from one (an earlier run ended before comparing), not this run's
+    old commit.
     Not after the comparison ran: the migrations' warnings and errors
     cover a run that ends later (difference 43). The run log gets
     `announcements not compared` with `repo` and the same text, the
     full old commit in it.
+  - *added 2026-12-14:* a checkout whose git phase failed after its
+    reset moved it (the submodule update or the ownership failing) is
+    shown as moved, with the same pointer: its HEAD is read again after
+    the failure, in turn or at once. One whose HEAD didn't move (a
+    failed fetch) gets no line, as before. One whose HEAD can't be read
+    after the failure shows `Saltbox  a1b2c3d → unknown` and the pointer
+    whatever its announcements file reads, and the run log gets `new
+    commit unreadable after a failed git phase` with `repo`, `old` and
+    git's error. The run's error and exit status are the git phase's.
 - **The tags** as the user types them: Saltbox's as listed, Sandbox's
   with `sandbox-`; the new ones in the new listing's order, the removed
   ones in the old one's; each escaped (cli-core's `escaped`: a tag is
@@ -1144,7 +1159,10 @@ the mock-ups; decisions 36 to 38). sb-go printed none of this.
   and `new` (the full ids); after a rebuild `tags compared` with `repo`,
   `added` and `removed` (`, `-joined, every tag), or `tags not compared`
   with `repo` and the reason (`no valid cache entry for the old
-  commit`).
+  commit`); with decision 54's records, `comparison record written`,
+  `kept` or `cleared` with `repo`, and `announcements compared since a
+  recorded commit` with `repo` and `since`, their failures as warnings
+  with `file` and `error`.
 - **The hint** (decision 36), the commands in Code:
   - when Saltbox moved (whether or not Sandbox did), hint H2:
     ```
@@ -1549,6 +1567,12 @@ resolved paths are never logged.
     and the closing hint"), since its announcements weren't offered.
     sb-go said nothing in either case: its table stayed in the
     scrollback, its comparison was lost.
+    *Amended 2026-12-14:* a question left without an answer, or a run
+    that ended before the comparison, no longer loses the migrations:
+    the next update offers them again (decision 54), and the warning
+    after the viewer or the question ends `..., or run sb update again,
+    which offers them`. A migration interrupted while it runs keeps the
+    warning without it: its question was answered.
 
 `restore` (module build M76):
 44. `restore` refuses a decrypted file that isn't UTF-8 text as a wrong
@@ -2758,6 +2782,53 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     `<name>` exists ("The old hooks' cleanup", `sb setup`). A dangling
     link is harmless to Git, but it and a hook stranded as `.local`
     were left for each operator to find.
+54. **A run that ends before its migrations question is answered
+    offers them again** (the maintainer, 2026-12-14): before a
+    checkout's git phase can move it, `update` records the commit it is
+    on in `/var/lib/sb/announcements-since-<saltbox|sandbox>`
+    (python-env's `Layout::state`, sb's root-owned state directory,
+    made 0755 when missing): the commit's full id and a newline, 0644,
+    written through a temporary file in the directory, synced, renamed
+    over the record, then the directory synced. A record already there
+    is kept: it holds the oldest commit not yet compared. The next
+    update compares that checkout's announcements from the recorded
+    commit's `announcements.yml` (repo's `file_at`) in place of the
+    file read before its pull, with the notice `<Repo>: announcements
+    compared since <id>, where an earlier update ended before comparing
+    them` under "Updating Saltbox and Sandbox"; a commit with no such
+    file is no announcements (every entry new), with a notice saying so.
+    A record is used only when its commit is in the checkout and in the
+    history of its HEAD before the pull (repo's `is_ancestor`, `git
+    merge-base --is-ancestor`); a commit the checkout doesn't have
+    (pruned after an upstream history rewrite, or a re-clone), or one
+    off that history, is not taken as none, which would offer every old
+    migration again: a warning names the record and the commit, the
+    checkout is compared with the file read before its pull, as without
+    a record, and the record is removed, so the git phase records this
+    run's HEAD before its pull in its place. A git failure while
+    checking (transient) keeps the record, with a warning, for the next
+    run. A run that ends before the comparison names the commit the
+    next update compares from in its "What moved" pointer (`--since
+    <commit>`): the record's when this run compared from it, else this
+    run's HEAD before the pull. The records are removed once the
+    comparison returned and its migrations question was answered (run
+    or declined, `--migrations` included) or not needed; a question
+    left without an answer, or a viewer left by Ctrl-C or a failure,
+    keeps them, as does any failure before the comparison, and the
+    warning that names the migrations then says `or run sb update
+    again, which offers them`. A git phase that fails before its HEAD
+    moved (a failed fetch) removes the record it wrote, none being
+    there before, so a network failure leaves none. `sb announcements
+    preview --run-migrations --since <commit>` that ran every migration
+    removes the record of each checkout they came from when it holds
+    that commit, so the next update doesn't run them again; `sb setup`,
+    forced or not, removes both records once its checkout is prepared.
+    A record that can't be read (not a commit id, or not readable),
+    written or removed is a warning naming the file, and the update
+    goes on as without records. `--skip-git` and a checkout left as it
+    is neither write, use nor remove that checkout's record. The "What
+    moved" pointer stays, for what is pending now. sb-go kept nothing
+    across runs.
 
 ## Known limits
 
@@ -2802,17 +2873,25 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
   empty next time); the warning lists them, and `sb install <tag>`
   (`sb install sandbox-<tag>` for Sandbox's) runs one by hand. sb-go is
   the same. After a failed or interrupted migration, its error or warning
-  gives those lines for it and the ones left (difference 43).
-- *Added 2026-12-13:* a run that ends before the announcements are
-  compared doesn't offer them on the next run either: the block points
-  to `sb announcements preview --repo <repo> --since <old>`, which shows
-  them and offers `--run-migrations`. A second failed run before that
-  shows the checkout as already up to date, without the line (the first
-  run's line and the run log's `checkout pulled` keep the commit);
-  SIGKILL or a power loss prints nothing (the run log has `checkout
-  pulled`); and a local edit to `announcements.yml` before the pull
-  can't be shown from a commit. sb-go is the same, without the
-  pointer.
+  gives those lines for it and the ones left (difference 43); its
+  question was answered, so the next update doesn't offer it again.
+- *Amended 2026-12-14 (decision 54):* a run that ends before its
+  migrations question is answered offers them on the next update,
+  compared from the commit its record keeps; the block also points to
+  `sb announcements preview --repo <repo> --since <commit>`, the
+  recorded commit. A second failed run shows the checkout as already
+  up to date, without the line, and the record still holds the first
+  commit. A record that can't be written (a warning) loses the
+  re-offer, as before decision 54; an entry that was new at the
+  recorded commit and was edited by hand in the checkout before the
+  pull isn't compared with that edit; and a recorded commit the
+  checkout no longer has (pruned after an upstream history rewrite, or
+  a re-clone), or one off its history, falls back to the file before
+  the pull, with a warning, so what an earlier failed run missed is
+  lost then, as before decision 54. Running a migration by hand (`sb
+  install <tag>`) after an interrupted question doesn't remove the
+  record, so the next update offers it again; declining it there is
+  enough.
 - A Sandbox checkout that doesn't exist fails `update` with repo's
   `inspect required directory` error, as sb-go.
 - `update --skip-git` compares no announcements: one a developer pulled
@@ -2849,6 +2928,14 @@ the commit has no blob at the path, held to 1 MiB and UTF-8 (exec's
 lossy capture: a U+FFFD counts as not UTF-8); `RepoError::Ref` (`'<ref>'
 isn't a commit in <path>`) when `rev-parse` exits 1, and git's own error
 for any other failure (no repository, its dubious-ownership refusal).
+
+**Repo spec (2026-12-14, decision 54):** `Repo::commit(ref)`, the
+full commit id `ref` names, by `file_at`'s `rev-parse` (its errors
+too), which `file_at` now calls; and `Repo::is_ancestor(ancestor,
+descendant)`, `git merge-base --is-ancestor` within 10 s: exit 0 is
+true, exit 1 false
+(https://git-scm.com/docs/git-merge-base#Documentation/git-merge-base.txt---is-ancestor),
+and any other exit git's own error.
 
 **term-ui spec (2026-11-18, `update`'s end):** `wrap_line(line, width,
 words)`, the tree's wrap (tabled's `Wrap::wrap` by display width, a

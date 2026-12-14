@@ -806,6 +806,17 @@ fn migrations_world() -> (World, PathBuf) {
     (world, cwd)
 }
 
+/// `repo`'s comparison record (ops decision 54) in the world's state
+/// directory.
+fn record(world: &World, repo: &str) -> PathBuf {
+    world
+        .sb
+        .tree
+        .layout
+        .state
+        .join(format!("announcements-since-{repo}"))
+}
+
 /// The runs by tag the stand-in saw.
 fn tag_runs(world: &World) -> Vec<String> {
     world
@@ -972,10 +983,15 @@ fn on_a_terminal_the_viewer_then_the_migrations_question() {
     pty.send(b"q");
     assert!(pty.showing("Run all migration tags?"), "{}", pty.text());
     assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+    // Both comparison records written before the pulls (ops decision 54).
+    assert!(record(&world, "saltbox").exists() && record(&world, "sandbox").exists());
     pty.send(b"n\r");
     let status = pty.exit();
     let text = pty.text();
     assert!(status.success(), "{text}");
+    // Answered no: the records are gone, nothing is offered again.
+    assert!(!record(&world, "saltbox").exists(), "{text}");
+    assert!(!record(&world, "sandbox").exists(), "{text}");
     in_order(
         &text,
         &[
@@ -990,8 +1006,9 @@ fn on_a_terminal_the_viewer_then_the_migrations_question() {
 
 /// Ctrl-C in the viewer ends sb with 130, as on the log screens (tui
 /// spec, "Keys and mouse"): no migration question, nothing run, and the
-/// pending migrations named as the lines that run them by hand, since
-/// the next update won't offer them again (decision 22, difference 43).
+/// pending migrations named as the lines that run them by hand, or the
+/// next update, which offers them again from the comparison records it
+/// keeps (decision 22, difference 43, decision 54).
 #[test]
 fn on_a_terminal_ctrl_c_in_the_viewer_ends_with_130() {
     if !root_gate::requested() {
@@ -1007,13 +1024,16 @@ fn on_a_terminal_ctrl_c_in_the_viewer_ends_with_130() {
     let text = pty.text();
     assert_eq!(status.exit_code(), 130, "{text}");
     assert!(!text.contains("Run all migration tags?"), "{text}");
-    assert!(
-        text.contains(
-            "Migrations interrupted; to run by hand: sb install sandbox-migrate-b, sb install migrate-a"
-        ),
-        "{text}"
-    );
+    // The warning wraps at the PTY's width: its two halves.
+    for part in [
+        "Migrations interrupted; to run by hand: sb install sandbox-migrate-b, sb install migrate-a",
+        "which offers them",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
     assert!(tag_runs(&world).is_empty(), "{:?}", world.host.calls());
+    assert!(record(&world, "saltbox").exists(), "{text}");
+    assert!(record(&world, "sandbox").exists(), "{text}");
 }
 
 /// Ctrl-C at the migrations question, after `q` closed the viewer: no

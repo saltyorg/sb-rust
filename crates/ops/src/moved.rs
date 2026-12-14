@@ -35,9 +35,11 @@ const NAME: usize = 9;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Moved {
     pub checkout: Checkout,
-    /// HEAD before the fetch and after it (full ids).
+    /// HEAD before the fetch (a full id).
     pub old: String,
-    pub new: String,
+    /// HEAD after it (a full id); `None` when it couldn't be read after
+    /// a failed git phase (shown as `unknown`, taken as moved).
+    pub new: Option<String>,
     /// The tags the pull added and removed, when the old cache entry was
     /// valid for `old` and the rebuild finished; else `None`.
     pub tags: Option<TagDiff>,
@@ -45,9 +47,17 @@ pub(crate) struct Moved {
     /// declined; ops decisions 40 and 41): no pull, `old` its HEAD.
     pub left: Option<Left>,
     /// The run ended before the announcements were compared, and this
-    /// checkout's file changed in the pull: the line that shows them
-    /// goes under its range.
-    pub uncompared: bool,
+    /// checkout's file changed in the pull: the commit they are new
+    /// since (its comparison record's, else `old`), for the line under
+    /// its range that shows them.
+    pub uncompared: Option<String>,
+}
+
+impl Moved {
+    /// Whether its HEAD moved, or may have (`new` unread).
+    pub(crate) fn moved(&self) -> bool {
+        self.new.as_deref() != Some(self.old.as_str())
+    }
 }
 
 /// A checkout left as it is: its branch (`HEAD` when detached) and its
@@ -107,7 +117,8 @@ pub(crate) fn render(moved: &[Moved], finished: bool, theme: &Theme) -> String {
     let mut out = String::from("\n");
     for one in moved {
         let name = one.checkout.name();
-        let (old, new) = (short(&one.old), short(&one.new));
+        let old = short(&one.old);
+        let new = one.new.as_deref().map_or_else(|| UNKNOWN.to_owned(), short);
         if let Some(left) = &one.left {
             let branch = if left.branch == "HEAD" {
                 "detached HEAD".to_owned()
@@ -124,7 +135,7 @@ pub(crate) fn render(moved: &[Moved], finished: bool, theme: &Theme) -> String {
             );
             continue;
         }
-        if one.old == one.new {
+        if !one.moved() {
             let _ = writeln!(
                 out,
                 "{name:<NAME$}already up to date ({muted}{new}{muted:#})"
@@ -149,11 +160,11 @@ pub(crate) fn render(moved: &[Moved], finished: bool, theme: &Theme) -> String {
         }
         // The command on a line of its own, inside the block's 80
         // columns.
-        if one.uncompared {
+        if let Some(since) = &one.uncompared {
             let _ = writeln!(
                 out,
                 "  {UNCOMPARED}; to see them:\n    {code}{}{code:#}",
-                preview_since(one.checkout, &old),
+                preview_since(one.checkout, &short(since)),
                 code = theme.style(Role::Code)
             );
         }
@@ -164,6 +175,10 @@ pub(crate) fn render(moved: &[Moved], finished: bool, theme: &Theme) -> String {
     out
 }
 
+/// What a range shows for a HEAD that couldn't be read after a failed
+/// git phase.
+const UNKNOWN: &str = "unknown";
+
 /// The line's start under a moved checkout whose announcements weren't
 /// compared.
 pub(crate) const UNCOMPARED: &str = "Announcements not compared";
@@ -172,15 +187,14 @@ pub(crate) const UNCOMPARED: &str = "Announcements not compared";
 /// commit `since`: `sb announcements preview` for that repository alone,
 /// since the other checkout's commit is another.
 pub(crate) fn preview_since(checkout: Checkout, since: &str) -> String {
-    let repo = match checkout {
-        Checkout::Saltbox => "saltbox",
-        Checkout::Sandbox => "sandbox",
-    };
-    format!("sb announcements preview --repo {repo} --since {since}")
+    format!(
+        "sb announcements preview --repo {} --since {since}",
+        checkout.repo_flag()
+    )
 }
 
-/// A commit's id as the block shows it: its first 7 characters.
-fn short(id: &str) -> String {
+/// A commit's id as sb shows it: its first 7 characters.
+pub(crate) fn short(id: &str) -> String {
     id.chars().take(7).collect()
 }
 
@@ -230,7 +244,7 @@ fn hint(moved: &[Moved], theme: &Theme) -> String {
     let moved_one = |checkout| {
         moved
             .iter()
-            .any(|one| one.checkout == checkout && one.old != one.new)
+            .any(|one| one.checkout == checkout && one.moved())
     };
     let (heading, commands): (&str, [(&str, &str); 2]) = if moved_one(Checkout::Saltbox) {
         (
@@ -288,10 +302,10 @@ mod tests {
         Moved {
             checkout,
             old: old.repeat(40),
-            new: new.repeat(40),
+            new: Some(new.repeat(40)),
             tags,
             left: None,
-            uncompared: false,
+            uncompared: None,
         }
     }
 

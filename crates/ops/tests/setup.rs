@@ -545,6 +545,39 @@ async fn a_forced_run_over_a_directory_makes_it_a_checkout() {
     assert_eq!(world.branch(), ("master".to_owned(), "master".to_owned()));
 }
 
+/// `update`'s comparison records (ops decision 54) belong to the
+/// checkouts setup replaces: a forced setup removes both.
+#[tokio::test]
+async fn setup_removes_updates_comparison_records() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new();
+    std::fs::create_dir_all(world.root()).expect("root");
+    std::fs::write(
+        world.root().join("accounts.yml"),
+        format!("user:\n  name: {USER}\n"),
+    )
+    .expect("accounts");
+    let state = &world.tree.layout.state;
+    std::fs::create_dir_all(state).expect("state");
+    // Invented commit ids.
+    for (repo, digit) in [("saltbox", "1"), ("sandbox", "2")] {
+        let record = state.join(format!("announcements-since-{repo}"));
+        std::fs::write(record, format!("{}\n", digit.repeat(40))).expect("record");
+    }
+    let plan = Plan {
+        found: Found::Directory,
+        branch: "master".to_owned(),
+        notices: Vec::new(),
+        reset: true,
+    };
+    let (ok, screen) = world.run(&plan, supported).await;
+    assert!(ok, "{screen}");
+    for repo in ["saltbox", "sandbox"] {
+        let record = state.join(format!("announcements-since-{repo}"));
+        assert!(!record.exists(), "{repo}: {screen}");
+    }
+}
+
 /// A failing phase ends setup with its failing step's words (the
 /// phase's own wrap a quiet exit, as gha's); nothing after it runs.
 #[tokio::test]

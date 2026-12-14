@@ -24,7 +24,7 @@ use crate::completions::{self, Refresh};
 use crate::discard::{self, DiscardFlag, Purpose};
 use crate::locale::Locale;
 use crate::prereq::Dirs;
-use crate::{branch, configs, hooks, locale, prereq};
+use crate::{branch, configs, hooks, locale, prereq, since};
 
 /// Saltbox's repository (sb-go's `layout.SaltboxRepoURL`).
 pub const SALTBOX_URL: &str = "https://github.com/saltyorg/saltbox.git";
@@ -312,7 +312,17 @@ pub async fn run(runner: &mut Runner, setup: &Setup<'_>, plan: &Plan) -> Result<
             phase(step, "Preparing Saltbox repository", async |step| {
                 saltbox_repo(step, setup, plan)
                     .await
-                    .context("error setting up Saltbox repository")
+                    .context("error setting up Saltbox repository")?;
+                // update's comparison records (decision 54) are about the
+                // checkouts as they were: a fresh or forced setup starts
+                // without them. One that can't be removed is a warning.
+                for checkout in [crate::Checkout::Saltbox, crate::Checkout::Sandbox] {
+                    let record = since::path(&setup.python.layout.state, checkout);
+                    if let Some(warning) = since::removed(checkout, &record) {
+                        step.warn(warning);
+                    }
+                }
+                Ok(())
             })
             .await?;
             phase(step, "Installing Python runtime", async |step| {
