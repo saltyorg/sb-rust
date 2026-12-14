@@ -314,6 +314,11 @@ you could trip over.
   loop, a permission error, a failing mount) as `unable to check disk
   usage for <path>`, where sb-go measured a parent folder's filesystem
   instead. Only a folder that doesn't exist yet is checked at its parent.
+- **A failed Ansible virtual environment rebuild leaves every command
+  wrapper in `/usr/local/bin` as it was.** sb-go replaced the wrappers
+  one by one, so a failure at a later one left the earlier ones
+  replaced; sb puts them all back, and removes new ones, also when the
+  switch to the new environment fails.
 
 ### Removed
 

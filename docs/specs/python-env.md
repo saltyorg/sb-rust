@@ -294,7 +294,14 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
     rebuilds the venv even when the Python and lock are the same.
 12. **Wrappers,** written before activation, each through `tempfile` in
     `/usr/local/bin` (prefix `.sb-wrapper-`), mode 0755, byte for byte
-    sb-go's (wrappers.go:75-86):
+    sb-go's (wrappers.go:75-86). They go in as one set (difference 22):
+    every new wrapper is written to its temporary file first, each
+    wrapper already there is kept as a hard link beside it, and only then
+    is each temporary file renamed into place. A failure at any point,
+    or a failed activation in step 13, removes the temporary files and
+    the new wrappers and renames the kept ones back. Before it writes,
+    the set removes the `.sb-wrapper-*` entries a crash left (Known
+    limits). The text:
     ```
     #!/bin/sh
     # Managed by sb-go Saltbox venv
@@ -658,6 +665,12 @@ moved), so `ops` callers and the tests can read them.
     it (`python/venv.go:109-124`); sb doesn't. A host that has it keeps
     it. (This entry replaces 2026-11-20's, which let that install follow
     an earlier refresh in the run.)
+22. **The wrapper set is replaced all or nothing** (step 12; the
+    maintainer, 2026-12-13): sb-go's `installWrappers` replaces the
+    wrappers one by one, so a failure at a later one (a directory at its
+    path, a full disk) leaves the earlier ones replaced; sb puts every
+    wrapper back as it was, byte for byte, and removes the new ones, also
+    when the activation then fails. The active link isn't touched.
 
 ### Scope
 
@@ -870,9 +883,11 @@ developer's host. Every path is a `Layout` field on a `tempfile` root.
    the cases under Testing.
 4. Each difference 1-12 is pinned by a named unit, stand-in or end-to-end
    test.
-5. A cancel or failure at any step from 7 to 12 leaves the active link,
+5. A cancel or failure at any step from 7 to 13 leaves the active link,
    the wrappers and the previous generation unchanged, and removes the new
-   generation (stand-in tests at each step).
+   generation (stand-in tests at each step). A failure at the last
+   wrapper leaves every earlier wrapper the same file, byte for byte
+   (difference 22).
 6. A fact edited by one byte at the released version is replaced by
    `sb update-venv` with no extra network request (fake server request
    count).
@@ -1057,6 +1072,13 @@ developer's host. Every path is a `Layout` field on a `tempfile` root.
   spec, "Run lock").*
 - **A broken published fact release** is installed and kept; the fix is a
   new release.
+- **A wrapper set interrupted by a crash or power loss** between its
+  renames can be left part new, part old, with `.sb-wrapper-*` files
+  beside it. The next venv reconcile writes the set again, and its first
+  step removes every `.sb-wrapper-*` entry in `/usr/local/bin`, logging
+  each. A wrapper that can't be put back after a failure keeps its old
+  copy as a `.sb-wrapper-*` file, and the error names the wrapper and
+  that copy beside the first failure.
 
 ## Verification notes
 

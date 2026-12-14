@@ -472,6 +472,14 @@ pub enum VenvError {
     /// it was.
     #[error(transparent)]
     Activate(ActivateError),
+    /// The new generation couldn't be activated, and putting the wrappers
+    /// back left some out: `restore` names each, and where a replaced
+    /// one's old copy is kept.
+    #[error("{cause}; {restore}")]
+    ActivateNotRestored {
+        cause: ActivateError,
+        restore: String,
+    },
     /// Ctrl-C came after the build, before activation: the build is
     /// removed and the active venv kept (spec, step 17).
     #[error("interrupted before activating the new Ansible virtual environment")]
@@ -787,8 +795,9 @@ async fn cleanup(layout: &Layout) -> Result<(), VenvError> {
 /// The staged generation's wrappers written, then the generation
 /// activated (spec, steps 12 and 13; sb-go's `installWrappers` and
 /// `activateGeneration`), unless Ctrl-C came first, which leaves both as
-/// they were. On any failure the
-/// build is removed and the active venv is as it was.
+/// they were. On any failure the build is removed, and the active venv
+/// and the wrappers are as they were: the wrapper set goes in as one
+/// ([`wrappers::publish`]) and is put back when the activation fails.
 async fn activate_staged(
     env: &Env<'_>,
     staged: Staged<'_>,
@@ -803,12 +812,24 @@ async fn activate_staged(
     };
     let activated = activated
         .and_then(|()| {
-            wrappers::write_all(env.layout, &staged.manifest.exported_commands)
+            wrappers::publish(env.layout, &staged.manifest.exported_commands)
                 .map_err(VenvError::InstallWrappers)
         })
-        .and_then(|()| {
-            activate::activate_generation(env.layout, &staged.venv).map_err(VenvError::Activate)
-        });
+        .and_then(
+            |published| match activate::activate_generation(env.layout, &staged.venv) {
+                Ok(()) => {
+                    published.commit();
+                    Ok(())
+                }
+                Err(err) => match published.rollback() {
+                    Ok(()) => Err(VenvError::Activate(err)),
+                    Err(restore) => Err(VenvError::ActivateNotRestored {
+                        cause: err,
+                        restore,
+                    }),
+                },
+            },
+        );
     match activated {
         Ok(()) => Ok(staged.keep()),
         Err(err) => {
@@ -1581,12 +1602,18 @@ mod tests {
     /// A tree with an active `old` generation and a staged `new` one
     /// exporting `ansible`.
     fn staged_tree(layout: &Layout) -> (PathBuf, Staged<'_>) {
+        let (old, staged) = staged_tree_at(layout);
+        std::os::unix::fs::symlink(&old, &layout.active_venv).expect("link");
+        (old, staged)
+    }
+
+    /// [`staged_tree`] without the active link.
+    fn staged_tree_at(layout: &Layout) -> (PathBuf, Staged<'_>) {
         let old = layout.ansible_releases.join("old/venv");
         let generation = layout.ansible_releases.join("new");
         std::fs::create_dir_all(&old).expect("old");
         std::fs::create_dir_all(generation.join("venv")).expect("new");
         std::fs::create_dir_all(&layout.wrappers).expect("bin");
-        std::os::unix::fs::symlink(&old, &layout.active_venv).expect("link");
         let staged = Staged {
             leftovers: Leftovers {
                 layout,
@@ -1659,6 +1686,42 @@ mod tests {
             "{err}"
         );
         assert_eq!(std::fs::read_link(&layout.active_venv).expect("link"), old);
+        assert!(!generation.exists());
+    }
+
+    /// A failed activation puts the wrappers back: a replaced one is the
+    /// same file again and a new one is gone, as the active link stays.
+    #[tokio::test]
+    async fn a_failed_activation_puts_the_wrappers_back() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut layout = Layout::under(dir.path());
+        // The switch makes its new link beside the active one: in a
+        // folder that isn't there, it fails.
+        layout.active_venv = dir.path().join("gone/venv");
+        let (_, mut staged) = staged_tree_at(&layout);
+        staged.manifest.exported_commands = vec!["ansible".to_string(), "ansible-new".to_string()];
+        let generation = staged.generation.clone();
+        let wrapper = layout.wrappers.join("ansible");
+        std::fs::write(&wrapper, "before").expect("old wrapper");
+        let inode = std::fs::metadata(&wrapper).expect("meta").ino();
+        let fake = sb_release::testing::Fake::start().expect("fake");
+        let releases = fake.releases("sb/test").expect("client");
+        let env = Env::new(&layout, &releases, "0.13.4", sb_release::Arch::Amd64);
+        let err = activate_staged(&env, staged, &CancellationToken::new())
+            .await
+            .expect_err("no folder for the link");
+        assert!(matches!(err, VenvError::Activate(_)), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&wrapper).expect("wrapper"),
+            "before"
+        );
+        assert_eq!(std::fs::metadata(&wrapper).expect("meta").ino(), inode);
+        let left: Vec<_> = std::fs::read_dir(&layout.wrappers)
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(left, ["ansible"], "the new wrapper and every copy went");
         assert!(!generation.exists());
     }
 

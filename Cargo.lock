@@ -3577,6 +3577,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "walkdir",
 ]
 

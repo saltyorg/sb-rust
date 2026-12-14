@@ -1200,3 +1200,47 @@ async fn cleanup_refuses_a_python_outside_releases() {
         assert!(kept.exists(), "{}", kept.display());
     }
 }
+
+/// A rebuild whose last wrapper can't be written (a directory at certbot's
+/// path) replaces none of the earlier ones: the ansible wrapper is the
+/// same file, byte for byte, and the active link stays (spec, success
+/// criterion 5).
+#[tokio::test]
+async fn a_failed_rebuild_keeps_every_wrapper() {
+    let _spawns = SPAWNS.lock().await;
+    let tree = Tree::new();
+    let old = tree.healthy();
+    let first = tree.layout.wrappers.join("ansible");
+    std::fs::write(&first, "before").expect("old wrapper");
+    let inode = std::fs::metadata(&first).expect("meta").ino();
+    std::fs::create_dir(tree.layout.wrappers.join("certbot")).expect("dir");
+    let env = tree.env();
+    let ran = in_step(async |step| {
+        reconcile_venv(step, &env, None, Force::Venv).await?;
+        Ok(())
+    })
+    .await;
+    assert!(
+        ran.error.is_some() && ran.screen.contains("certbot"),
+        "{}",
+        ran.screen
+    );
+    assert_eq!(
+        std::fs::read_link(&tree.layout.active_venv).expect("link"),
+        old.venv
+    );
+    assert_eq!(std::fs::read_to_string(&first).expect("wrapper"), "before");
+    assert_eq!(std::fs::metadata(&first).expect("meta").ino(), inode);
+    let left: Vec<String> = std::fs::read_dir(&tree.layout.wrappers)
+        .expect("list")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with(".sb-wrapper-"))
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
+}

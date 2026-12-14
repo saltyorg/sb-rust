@@ -74,6 +74,8 @@ sb-term-ui = { workspace = true, features = ["testing"] }
 indicatif.workspace = true
 # The lock digest's test compares with sha2's own.
 sha2.workspace = true
+# The wrapper tests' log capture.
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

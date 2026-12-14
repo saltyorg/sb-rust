@@ -4,8 +4,11 @@
 //! and replaces the other's (decision 7).
 
 use std::io::{self, Read as _, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+
+use tempfile::TempPath;
 
 use crate::Layout;
 
@@ -28,6 +31,13 @@ pub enum WrapperError {
     Remove { path: PathBuf, cause: io::Error },
     #[error("read wrapper {}: {cause}", path.display())]
     Inspect { path: PathBuf, cause: io::Error },
+    /// The set failed, and putting it back left wrappers out: `restore`
+    /// names each, and where a replaced one's old copy is kept.
+    #[error("{failed}; {restore}")]
+    NotRestored {
+        failed: Box<WrapperError>,
+        restore: String,
+    },
 }
 
 /// `name`'s wrapper path in `dir`, refusing a name that isn't one plain
@@ -58,49 +68,228 @@ fn content(layout: &Layout, name: &str) -> String {
 }
 
 /// Write the wrapper of each of `names` into the layout's wrapper
-/// directory (sb-go's `installWrappers`): each through a temporary file
-/// beside it (`.sb-wrapper-*`, tempfile's `Builder`,
-/// <https://docs.rs/tempfile/3.27.0/tempfile/struct.Builder.html>), mode
-/// 0755 set on the open file (why not `Builder::permissions`: the umask
-/// applies to it), then renamed over the old one
-/// (`TempPath::persist`).
+/// directory (sb-go's `installWrappers`), all or none: [`publish`], then
+/// the old wrappers' copies dropped ([`Published::commit`]).
 ///
 /// # Errors
 ///
-/// [`WrapperError`]: the first name that's unsafe or can't be written.
+/// As [`publish`], which leaves every wrapper as it was.
 pub fn write_all(layout: &Layout, names: &[String]) -> Result<(), WrapperError> {
+    publish(layout, names).map(Published::commit)
+}
+
+/// The wrappers of `names` put in place as one set (spec, step 12): each
+/// written to a temporary file beside it first (`.sb-wrapper-*`,
+/// tempfile's `Builder`,
+/// <https://docs.rs/tempfile/3.27.0/tempfile/struct.Builder.html>), mode
+/// 0755 set on the open file (why not `Builder::permissions`: the umask
+/// applies to it); then each existing wrapper kept as a hard link beside
+/// it (std's `hard_link`, which doesn't follow a link,
+/// <https://doc.rust-lang.org/std/fs/fn.hard_link.html>, named by
+/// tempfile's `Builder::make_in`); and only then each temporary file
+/// renamed over its wrapper (`TempPath::persist`,
+/// <https://docs.rs/tempfile/3.27.0/tempfile/struct.TempPath.html#method.persist>).
+/// A failure at any point removes the temporary files and puts back the
+/// wrappers already renamed (sb-go replaced them one by one, leaving the
+/// earlier ones replaced). The returned set keeps the old wrappers' copies
+/// until it is committed or rolled back. First, `.sb-wrapper-*` entries
+/// a crash left in the folder are removed ([`sweep`]).
+///
+/// # Errors
+///
+/// [`WrapperError`]: the first name that's unsafe, a wrapper path that's
+/// a directory or can't be looked up, or the first file that can't be
+/// written, kept or renamed; [`WrapperError::NotRestored`] around it when
+/// a wrapper then couldn't be put back.
+pub(crate) fn publish(layout: &Layout, names: &[String]) -> Result<Published, WrapperError> {
+    publish_with(layout, names, |temporary, path| {
+        temporary.persist(path).map_err(|err| err.error)
+    })
+}
+
+/// [`publish`] with the final rename given (a test's seam for a rename
+/// that fails partway through the set, as `activate_with`'s).
+fn publish_with(
+    layout: &Layout,
+    names: &[String],
+    mut rename: impl FnMut(TempPath, &Path) -> io::Result<()>,
+) -> Result<Published, WrapperError> {
+    sweep(&layout.wrappers);
+    let mut written = Vec::with_capacity(names.len());
     for name in names {
         let path = wrapper_path(&layout.wrappers, name)?;
-        let text = content(layout, name);
-        // Opened, written and closed (`into_temp_path` closes it,
-        // <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.into_temp_path>)
-        // under cli-core's fork lock, so no child sb starts meanwhile
-        // holds it open when sb runs ansible-playbook through it
-        // (ETXTBSY, `fork_lock`).
-        let file = sb_cli_core::fork_lock::writing(|| {
-            let mut file = tempfile::Builder::new()
-                .prefix(".sb-wrapper-")
-                .tempfile_in(&layout.wrappers)
-                .map_err(|cause| WrapperError::Create {
-                    path: path.clone(),
-                    cause,
-                })?;
-            let written = file.write_all(text.as_bytes()).and_then(|()| {
-                file.as_file()
-                    .set_permissions(std::fs::Permissions::from_mode(0o755))
+        let temporary = write_temporary(layout, name, &path)?;
+        written.push((path, temporary));
+    }
+    let mut kept = Vec::with_capacity(written.len());
+    for (path, _) in &written {
+        kept.push(keep_old(&layout.wrappers, path)?);
+    }
+    let mut published = Published {
+        replaced: Vec::with_capacity(written.len()),
+    };
+    for ((path, temporary), old) in written.into_iter().zip(kept) {
+        if let Err(cause) = rename(temporary, &path) {
+            let failed = WrapperError::Activate { path, cause };
+            return Err(match published.rollback() {
+                Ok(()) => failed,
+                Err(restore) => WrapperError::NotRestored {
+                    failed: Box::new(failed),
+                    restore,
+                },
             });
-            written.map_err(|cause| WrapperError::Write {
-                path: path.clone(),
+        }
+        published.replaced.push((path, old));
+    }
+    Ok(published)
+}
+
+/// The `.sb-wrapper-*` entries in `dir` removed, each logged: the
+/// temporary files and old wrappers' copies a crash between a set's renames
+/// left (sb's own names, from tempfile's `Builder::prefix`). Under
+/// cli-core's fork lock, as the writes. A folder that can't be listed is
+/// left to the write that follows, whose error names it; an entry that
+/// can't be removed is logged and left.
+fn sweep(dir: &Path) {
+    sb_cli_core::fork_lock::writing(|| {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_name().as_bytes().starts_with(b".sb-wrapper-") {
+                continue;
+            }
+            let path = entry.path();
+            match std::fs::remove_file(&path) {
+                Ok(()) => tracing::info!(path = %path.display(), "removed a leftover wrapper file"),
+                Err(err) => {
+                    tracing::warn!(%err, path = %path.display(), "could not remove a leftover wrapper file");
+                }
+            }
+        }
+    });
+}
+
+/// `name`'s wrapper text in a new temporary file beside `path`, mode 0755.
+fn write_temporary(layout: &Layout, name: &str, path: &Path) -> Result<TempPath, WrapperError> {
+    let text = content(layout, name);
+    // Opened, written and closed (`into_temp_path` closes it,
+    // <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.into_temp_path>)
+    // under cli-core's fork lock, so no child sb starts meanwhile holds it
+    // open when sb runs ansible-playbook through it (ETXTBSY,
+    // `fork_lock`).
+    sb_cli_core::fork_lock::writing(|| {
+        let mut file = tempfile::Builder::new()
+            .prefix(".sb-wrapper-")
+            .tempfile_in(&layout.wrappers)
+            .map_err(|cause| WrapperError::Create {
+                path: path.to_path_buf(),
                 cause,
             })?;
-            Ok::<_, WrapperError>(file.into_temp_path())
+        let written = file.write_all(text.as_bytes()).and_then(|()| {
+            file.as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o755))
+        });
+        written.map_err(|cause| WrapperError::Write {
+            path: path.to_path_buf(),
+            cause,
         })?;
-        file.persist(&path).map_err(|err| WrapperError::Activate {
-            path: path.clone(),
-            cause: err.error,
-        })?;
+        Ok(file.into_temp_path())
+    })
+}
+
+/// The entry at `path` kept as a hard link beside it, removed when the
+/// returned path drops; none when nothing is there. A directory is
+/// refused: a wrapper never replaces one.
+fn keep_old(dir: &Path, path: &Path) -> Result<Option<TempPath>, WrapperError> {
+    let failed = |cause| WrapperError::Activate {
+        path: path.to_path_buf(),
+        cause,
+    };
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(failed(err)),
+        Ok(meta) if meta.is_dir() => {
+            return Err(failed(io::Error::from(rustix::io::Errno::ISDIR)));
+        }
+        Ok(_) => {}
     }
-    Ok(())
+    tempfile::Builder::new()
+        .prefix(".sb-wrapper-")
+        .make_in(dir, |copy| std::fs::hard_link(path, copy))
+        .map(|kept| Some(kept.into_temp_path()))
+        .map_err(failed)
+}
+
+/// A wrapper set in place, with what each wrapper replaced kept until
+/// [`Published::commit`] drops it or [`Published::rollback`] puts it back.
+/// Dropped without either, it is committed: each copy is a `TempPath`,
+/// removed on drop, only without [`Published::commit`]'s log line for one
+/// that can't be.
+#[derive(Debug)]
+#[must_use = "commit the set or roll it back"]
+pub(crate) struct Published {
+    /// Each wrapper renamed into place, in order, with the hard link to
+    /// the entry it replaced (none where there was none).
+    replaced: Vec<(PathBuf, Option<TempPath>)>,
+}
+
+impl Published {
+    /// Keep the new set: the old wrappers' copies are removed. One that
+    /// can't be is left as a `.sb-wrapper-*` file, and the run log names
+    /// it.
+    pub(crate) fn commit(self) {
+        for (_, old) in self.replaced {
+            if let Some(old) = old {
+                let left = old.to_path_buf();
+                if let Err(err) = old.close() {
+                    tracing::warn!(%err, path = %left.display(), "could not remove an old wrapper's copy");
+                }
+            }
+        }
+    }
+
+    /// Put every wrapper back as it was, latest first: a replaced one
+    /// renamed back from its copy, a new one removed. A step that fails
+    /// is logged and the rest go on; a replaced wrapper's copy is then
+    /// kept (`TempPath::keep`,
+    /// <https://docs.rs/tempfile/3.27.0/tempfile/struct.TempPath.html#method.keep>),
+    /// so its old bytes aren't lost.
+    ///
+    /// # Errors
+    ///
+    /// What couldn't be put back, each wrapper with its cause and where
+    /// its old copy is kept, for the caller's error.
+    pub(crate) fn rollback(self) -> Result<(), String> {
+        let mut failures = Vec::new();
+        for (path, old) in self.replaced.into_iter().rev() {
+            let failure = match old {
+                Some(old) => old.persist(&path).err().map(|err| {
+                    let copy = match err.path.keep() {
+                        Ok(copy) => format!("its old copy is kept at {}", copy.display()),
+                        Err(kept) => format!("its old copy is lost: {}", kept.error),
+                    };
+                    format!(
+                        "could not put back {}: {}; {copy}",
+                        path.display(),
+                        err.error
+                    )
+                }),
+                None => std::fs::remove_file(&path).err().map(|err| {
+                    format!("could not remove the new wrapper {}: {err}", path.display())
+                }),
+            };
+            if let Some(failure) = failure {
+                tracing::warn!(failure, "could not put a wrapper back");
+                failures.push(failure);
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
+        }
+    }
 }
 
 /// Whether the file at `path` starts with the exact two-line header
@@ -213,6 +402,270 @@ mod tests {
             .map(|entry| entry.expect("entry").file_name())
             .collect();
         assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    /// The entries of the wrapper directory: each name with its bytes (a
+    /// link's target, a directory's as none) and inode.
+    fn entries(layout: &Layout) -> Vec<(String, Option<Vec<u8>>, u64)> {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let mut found: Vec<_> = std::fs::read_dir(&layout.wrappers)
+            .expect("list")
+            .map(|entry| {
+                let entry = entry.expect("entry");
+                let meta = entry.metadata().expect("meta");
+                let bytes = if meta.is_symlink() {
+                    let target = std::fs::read_link(entry.path()).expect("link");
+                    Some(target.as_os_str().as_bytes().to_vec())
+                } else {
+                    (!meta.is_dir()).then(|| std::fs::read(entry.path()).expect("read"))
+                };
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    bytes,
+                    meta.ino(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// A rename that fails at the last wrapper puts every earlier one
+    /// back: a replaced wrapper is the same file again, byte for byte, and
+    /// a new one is gone; no temporary file or copy is left.
+    #[test]
+    fn a_failure_at_the_last_wrapper_puts_every_earlier_one_back() {
+        let (_dir, layout) = tree();
+        std::fs::write(layout.wrappers.join("ansible"), "old ansible").expect("old");
+        std::fs::write(layout.wrappers.join("certbot"), "old certbot").expect("old");
+        let before = entries(&layout);
+        let set = names(&["ansible", "ansible-new", "certbot"]);
+        let mut renamed = Vec::new();
+        let err = publish_with(&layout, &set, |temporary, path| {
+            if path.ends_with("certbot") {
+                // Every earlier wrapper is in place, new, at this point.
+                for name in ["ansible", "ansible-new"] {
+                    let text = std::fs::read_to_string(layout.wrappers.join(name)).expect("new");
+                    assert_eq!(text, content(&layout, name));
+                }
+                return Err(io::Error::from_raw_os_error(28));
+            }
+            renamed.push(path.to_path_buf());
+            temporary.persist(path).map_err(|err| err.error)
+        })
+        .expect_err("no space");
+        assert_eq!(renamed.len(), 2);
+        let path = layout.wrappers.join("certbot");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "activate wrapper {}: No space left on device (os error 28)",
+                path.display()
+            )
+        );
+        assert_eq!(entries(&layout), before);
+    }
+
+    /// A directory at the last wrapper's path stops the set before any
+    /// wrapper is replaced.
+    #[test]
+    fn a_directory_at_the_last_wrapper_replaces_none() {
+        let (_dir, layout) = tree();
+        std::fs::write(layout.wrappers.join("ansible"), "old ansible").expect("old");
+        std::fs::create_dir(layout.wrappers.join("certbot")).expect("dir");
+        let before = entries(&layout);
+        let err = write_all(&layout, &names(&["ansible", "certbot"])).expect_err("a directory");
+        assert!(
+            matches!(&err, WrapperError::Activate { path, cause }
+                if path.ends_with("certbot") && cause.raw_os_error() == Some(21)),
+            "{err:?}"
+        );
+        assert_eq!(entries(&layout), before);
+    }
+
+    /// A set rolled back after it was put in place (the activation
+    /// failed) is the old one again; a committed one leaves no copy.
+    #[test]
+    fn a_published_set_rolls_back_or_commits() {
+        let (_dir, layout) = tree();
+        std::fs::write(layout.wrappers.join("ansible"), "old ansible").expect("old");
+        std::os::unix::fs::symlink("elsewhere", layout.wrappers.join("certbot")).expect("link");
+        let before = entries(&layout);
+        let set = names(&["ansible", "certbot", "ansible-new"]);
+        publish(&layout, &set)
+            .expect("published")
+            .rollback()
+            .expect("all put back");
+        assert_eq!(entries(&layout), before);
+        publish(&layout, &set).expect("published").commit();
+        let after = entries(&layout);
+        assert_eq!(after.len(), 3, "{after:?}");
+        for (name, bytes, _) in after {
+            assert_eq!(bytes, Some(content(&layout, &name).into_bytes()), "{name}");
+        }
+    }
+
+    /// This thread's log records, written by the one global subscriber
+    /// [`capture`] installs.
+    struct ThreadCapture;
+
+    thread_local! {
+        static CAPTURE: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    impl io::Write for ThreadCapture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            CAPTURE.with_borrow_mut(|buffer| {
+                if let Some(buffer) = buffer {
+                    buffer.extend_from_slice(bytes);
+                }
+            });
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Runs `body` with this thread's log records captured, and returns
+    /// its result with their text, as sb-host's apt sources tests do: one
+    /// global subscriber for the test binary, installed once
+    /// (<https://docs.rs/tracing/0.1.44/tracing/subscriber/fn.set_global_default.html>),
+    /// because callsite interest is process-wide and a scoped one can
+    /// miss records another thread's test cached as "never"
+    /// (<https://docs.rs/tracing-core/0.1.36/tracing_core/callsite/index.html>).
+    /// No other test in this binary installs a subscriber.
+    fn capture<T>(body: impl FnOnce() -> T) -> (T, String) {
+        static GLOBAL: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        GLOBAL.get_or_init(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(|| ThreadCapture)
+                .with_ansi(false)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("the only global subscriber");
+        });
+        CAPTURE.set(Some(Vec::new()));
+        let result = body();
+        let bytes = CAPTURE.take().unwrap_or_default();
+        (result, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The `.sb-wrapper-*` entries in the wrapper directory.
+    fn leftovers(layout: &Layout) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(&layout.wrappers)
+            .expect("list")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(".sb-wrapper-"))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// A wrapper that can't be put back keeps its old copy, and the
+    /// error names both the first failure and the wrapper left out, with
+    /// where its copy is.
+    #[test]
+    fn a_wrapper_that_cant_be_put_back_keeps_its_copy_and_is_in_the_error() {
+        let (_dir, layout) = tree();
+        let ansible = layout.wrappers.join("ansible");
+        std::fs::write(&ansible, "old ansible").expect("old");
+        let set = names(&["ansible", "certbot"]);
+        let err = publish_with(&layout, &set, |temporary, path| {
+            if path.ends_with("certbot") {
+                // The new ansible wrapper turned into a folder with an
+                // entry: the rename back can't replace it.
+                std::fs::remove_file(&ansible).expect("rm");
+                std::fs::create_dir(&ansible).expect("dir");
+                std::fs::write(ansible.join("inside"), "x").expect("inside");
+                return Err(io::Error::from_raw_os_error(28));
+            }
+            temporary.persist(path).map_err(|err| err.error)
+        })
+        .expect_err("no space");
+        let left = leftovers(&layout);
+        assert_eq!(left.len(), 1, "the old copy stays: {left:?}");
+        assert_eq!(std::fs::read(&left[0]).expect("copy"), b"old ansible");
+        let text = err.to_string();
+        let certbot = layout.wrappers.join("certbot");
+        assert!(
+            text.starts_with(&format!(
+                "activate wrapper {}: No space left on device (os error 28); could not put back {}: ",
+                certbot.display(),
+                ansible.display()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(&format!("; its old copy is kept at {}", left[0].display())),
+            "{text}"
+        );
+    }
+
+    /// A copy commit can't remove is named in the run log (an implicit
+    /// drop removes the copies too, but says nothing).
+    #[test]
+    fn a_copy_commit_cant_remove_is_logged() {
+        let (_dir, layout) = tree();
+        std::fs::write(layout.wrappers.join("ansible"), "old ansible").expect("old");
+        let published = publish(&layout, &names(&["ansible"])).expect("published");
+        let copies = leftovers(&layout);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        std::fs::remove_file(&copies[0]).expect("rm copy");
+        let ((), log) = capture(|| published.commit());
+        assert!(
+            log.contains("could not remove an old wrapper's copy")
+                && log.contains(&copies[0].display().to_string()),
+            "{log}"
+        );
+    }
+
+    /// A wrapper path that can't be looked up (a name too long for the
+    /// filesystem) stops the set before any rename.
+    #[test]
+    fn a_wrapper_that_cant_be_looked_up_stops_the_set_before_any_rename() {
+        let (_dir, layout) = tree();
+        let long = "x".repeat(300);
+        let mut renames = 0;
+        let err = publish_with(&layout, &names(&["ansible", &long]), |temporary, path| {
+            renames += 1;
+            temporary.persist(path).map_err(|err| err.error)
+        })
+        .expect_err("too long");
+        assert_eq!(renames, 0);
+        assert!(
+            matches!(&err, WrapperError::Activate { cause, .. } if cause.raw_os_error() == Some(36)),
+            "ENAMETOOLONG: {err:?}"
+        );
+        assert_eq!(leftovers(&layout), Vec::<PathBuf>::new());
+    }
+
+    /// `.sb-wrapper-*` entries a crash left between renames are removed
+    /// at the next publish, each logged; nothing else in the folder is.
+    #[test]
+    fn a_crashs_leftovers_are_swept_at_the_next_publish() {
+        let (_dir, layout) = tree();
+        let temporary = layout.wrappers.join(".sb-wrapper-AbC123");
+        let copy = layout.wrappers.join(".sb-wrapper-xYz789");
+        std::fs::write(&temporary, "half a wrapper").expect("temporary");
+        std::fs::write(&copy, "old ansible").expect("copy");
+        let other = layout.wrappers.join(".sb-other");
+        std::fs::write(&other, "mine").expect("other");
+        let (written, log) = capture(|| write_all(&layout, &names(&["ansible"])));
+        written.expect("written");
+        assert_eq!(leftovers(&layout), Vec::<PathBuf>::new());
+        assert!(other.exists());
+        for path in [&temporary, &copy] {
+            assert!(
+                log.contains("removed a leftover wrapper file")
+                    && log.contains(&path.display().to_string()),
+                "{log}"
+            );
+        }
     }
 
     #[test]
