@@ -4,7 +4,9 @@
 //! (`/var/lib/sb`), so a run that ends before the announcements are
 //! compared leaves the next update the commit to compare from. The
 //! record is cleared once a comparison has returned and its migrations
-//! question was answered.
+//! question was answered, but for one kept when its check in git was
+//! stopped (cancelled, or past repo's read limit): what it holds wasn't
+//! compared, so it stays for the next update.
 //!
 //! One file per checkout, `announcements-since-<repo>`, holding the
 //! commit's full id and a newline, 0644 and root's, written whole or not
@@ -77,38 +79,73 @@ pub(crate) fn write(path: &Path, commit: &str) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// The removal, but for a record that isn't there, or the directory's
-/// sync.
-pub(crate) fn clear(path: &Path) -> io::Result<()> {
+/// The removal, but for a record that isn't there ([`ClearError::Remove`]),
+/// or the directory's sync after it ([`ClearError::Sync`]).
+pub(crate) fn clear(path: &Path) -> Result<(), ClearError> {
     match std::fs::remove_file(path) {
-        Ok(()) => File::open(directory(path)).and_then(|dir| dir.sync_all()),
+        Ok(()) => File::open(directory(path))
+            .and_then(|dir| dir.sync_all())
+            .map_err(ClearError::Sync),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
+        Err(err) => Err(ClearError::Remove(err)),
     }
 }
+
+/// Why [`clear`] failed.
+#[derive(Debug)]
+pub(crate) enum ClearError {
+    /// The record couldn't be removed.
+    Remove(io::Error),
+    /// The record was removed, but its directory's sync then failed.
+    Sync(io::Error),
+}
+
+/// What a record that can't be removed leads to, in most places.
+const AGAIN: &str = "the next update compares since it again";
 
 /// `checkout`'s record at `path` removed ([`clear`]), the run log told;
 /// when it can't be, the warning to show, naming it (the next update
 /// compares since it again).
 pub(crate) fn removed(checkout: Checkout, path: &Path) -> Option<String> {
+    removed_then(checkout, path, AGAIN)
+}
+
+/// [`removed`], its warning ending with `then`, what follows from the
+/// record left; a directory in the record's place gets its own ending,
+/// since no update can read or write it.
+pub(crate) fn removed_then(checkout: Checkout, path: &Path, then: &str) -> Option<String> {
     let name = checkout.name();
     match clear(path) {
         Ok(()) => {
             tracing::info!(repo = name, "comparison record cleared");
             None
         }
-        Err(err) => {
-            tracing::warn!(
-                repo = name,
-                file = %path.display(),
-                error = %err,
-                "comparison record not cleared"
-            );
-            Some(format!(
-                "{name}: comparison record {} not removed ({err}); the next update compares \
-                 since it again",
-                path.display()
-            ))
+        Err(err) => Some(not_cleared(checkout, path, &err, then)),
+    }
+}
+
+/// The warning for `checkout`'s record at `path` that [`clear`] failed
+/// with `err`, the run log told: a failed sync after the removal says
+/// so; a record not removed ends with `then`, or, a directory in its
+/// place, with how to fix that.
+fn not_cleared(checkout: Checkout, path: &Path, err: &ClearError, then: &str) -> String {
+    let (name, file) = (checkout.name(), path.display());
+    match err {
+        ClearError::Sync(err) => {
+            tracing::warn!(repo = name, file = %file, error = %err, "comparison record cleared, directory not synced");
+            format!(
+                "{name}: comparison record {file} removed, but its directory's sync failed ({err})"
+            )
+        }
+        ClearError::Remove(err) => {
+            tracing::warn!(repo = name, file = %file, error = %err, "comparison record not cleared");
+            let directory = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+            let then = if directory {
+                "it is a directory, which no update can read or write: remove it"
+            } else {
+                then
+            };
+            format!("{name}: comparison record {file} not removed ({err}); {then}")
         }
     }
 }
@@ -148,6 +185,47 @@ mod tests {
         clear(&file).expect("cleared");
         assert_eq!(read(&file), Ok(None));
         clear(&file).expect("nothing to clear");
+    }
+
+    /// A record removed whose directory's sync then failed is said to be
+    /// removed, with the failed sync, not "not removed"; one that
+    /// couldn't be removed ends with what follows.
+    #[test]
+    fn a_failed_sync_after_the_removal_is_named_as_one() {
+        let file = Path::new("/invented/announcements-since-saltbox");
+        let synced = ClearError::Sync(io::Error::other("invented sync failure"));
+        assert_eq!(
+            not_cleared(Checkout::Saltbox, file, &synced, AGAIN),
+            "Saltbox: comparison record /invented/announcements-since-saltbox removed, but its \
+             directory's sync failed (invented sync failure)"
+        );
+        let removal = ClearError::Remove(io::Error::other("invented removal failure"));
+        assert_eq!(
+            not_cleared(Checkout::Saltbox, file, &removal, AGAIN),
+            "Saltbox: comparison record /invented/announcements-since-saltbox not removed \
+             (invented removal failure); the next update compares since it again"
+        );
+    }
+
+    /// A directory where the record goes can't be removed, read or
+    /// written: the warning says so, not that the next update compares
+    /// since it.
+    #[test]
+    fn a_directory_at_the_record_is_named_as_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = path(dir.path(), Checkout::Saltbox);
+        std::fs::create_dir(&file).expect("a directory in its place");
+        let warning = removed(Checkout::Saltbox, &file).expect("not removed");
+        let start = format!(
+            "Saltbox: comparison record {} not removed (",
+            file.display()
+        );
+        assert!(warning.starts_with(&start), "{warning}");
+        assert!(
+            warning.ends_with("); it is a directory, which no update can read or write: remove it"),
+            "{warning}"
+        );
+        assert!(file.is_dir());
     }
 
     #[test]

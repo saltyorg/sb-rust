@@ -94,3 +94,40 @@ async fn whether_a_commit_is_an_ancestor() {
         .expect_err("a commit git doesn't have");
     assert!(matches!(err, RepoError::Git(_)), "{err:?}");
 }
+
+/// A read stopped before git answered (its token cancelled; past the
+/// read limit the same) is [`RepoError::Stopped`] around the error it
+/// would otherwise be, its words those: the commit, its file, HEAD and
+/// the ancestor check.
+#[tokio::test]
+async fn a_stopped_read_is_told_apart() {
+    let dir = fixture();
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = open(dir.path(), bin.path());
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let errors = [
+        repo.commit("HEAD", &cancelled).await.expect_err("commit"),
+        repo.file_at(&head, "one", &cancelled)
+            .await
+            .expect_err("file_at"),
+        repo.head(&cancelled).await.expect_err("head"),
+        repo.is_ancestor(&head, &head, &cancelled)
+            .await
+            .expect_err("is_ancestor"),
+    ];
+    for err in &errors {
+        let RepoError::Stopped(inner) = err else {
+            panic!("not stopped: {err:?}");
+        };
+        assert_eq!(err.to_string(), inner.to_string());
+    }
+    assert!(
+        errors[2]
+            .to_string()
+            .starts_with("error occurred while trying to get the git commit hash: "),
+        "{}",
+        errors[2]
+    );
+}

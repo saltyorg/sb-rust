@@ -1104,8 +1104,8 @@ the mock-ups; decisions 36 to 38). sb-go printed none of this.
     2026-12-14:* the next update offers them as well, compared from the
     commit its record keeps (decision 54); the line says what is
     pending now, and names that recorded commit when this run compared
-    from one (an earlier run ended before comparing), not this run's
-    old commit.
+    from one (an earlier run ended before comparing), or kept one git
+    failed to check, not this run's old commit.
     Not after the comparison ran: the migrations' warnings and errors
     cover a run that ends later (difference 43). The run log gets
     `announcements not compared` with `repo` and the same text, the
@@ -1164,7 +1164,10 @@ the mock-ups; decisions 36 to 38). sb-go printed none of this.
   commit`); with decision 54's records, `comparison record written`,
   `kept` or `cleared` with `repo`, and `announcements compared since a
   recorded commit` with `repo` and `since`, their failures as warnings
-  with `file` and `error`.
+  with `file` and `error`; `comparison record kept, not used` (a check
+  stopped) with `file` and `error`, `comparison record voided` with
+  `file` and `why`, and `comparison record cleared, directory not
+  synced` with `file` and `error`.
 - **The hint** (decision 36), the commands in Code:
   - when Saltbox moved (whether or not Sandbox did), hint H2:
     ```
@@ -2807,14 +2810,23 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     migration again: a warning names the record and the commit, the
     checkout is compared with the file read before its pull, as without
     a record, and the record is removed, so the git phase records this
-    run's HEAD before its pull in its place. A git failure while
-    checking (transient) keeps the record, with a warning, for the next
-    run. A run that ends before the comparison names the commit the
-    next update compares from in its "What moved" pointer (`--since
-    <commit>`): the record's when this run compared from it, else this
-    run's HEAD before the pull. The records are removed once the
-    comparison returned and its migrations question was answered (run
-    or declined, `--migrations` included) or not needed; a question
+    run's HEAD before its pull in its place (*amended 2026-12-14:* over
+    it, if it can be, when it couldn't be removed, the warning that
+    names it saying so). *Amended 2026-12-14:* git failing otherwise
+    while checking (a corrupt object) is the same. A check stopped
+    before git answered (Ctrl-C, or past repo's 10 s read limit:
+    repo's `Stopped`) neither uses nor removes the record: the checkout
+    is compared with the file read before its pull, with a warning
+    naming the record, saying it is kept for the next update, and
+    `remove it to stop`; it stays through an answered question too. A
+    run that ends before the comparison names the commit the next
+    update compares from in its "What moved" pointer (`--since
+    <commit>`): the record's when this run compared from it or kept it,
+    else this run's HEAD before the pull; a kept record's checkout gets
+    the pointer whatever its file now says, since what it was compared
+    with isn't the record's. The records are removed once the comparison
+    returned and its migrations question was answered (run or
+    declined, `--migrations` included) or not needed; a question
     left without an answer, or a viewer left by Ctrl-C or a failure,
     keeps them, as does any failure before the comparison, and the
     warning that names the migrations then says `or run sb update
@@ -2825,9 +2837,12 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     removes the record of each checkout they came from when it holds
     that commit, so the next update doesn't run them again; `sb setup`,
     forced or not, removes both records once its checkout is prepared.
-    A record that can't be read (not a commit id, or not readable),
-    written or removed is a warning naming the file, and the update
-    goes on as without records. `--skip-git` and a checkout left as it
+    A record that can't be read (not a
+    commit id, or not readable), written or removed is a warning naming
+    the file, and the update goes on as without records; a directory in
+    a record's place, which no update can read or write, is named as
+    one, with `remove it`; a record removed whose directory's sync then
+    failed says that, not that it wasn't removed. `--skip-git` and a checkout left as it
     is neither write, use nor remove that checkout's record. The "What
     moved" pointer stays, for what is pending now. sb-go kept nothing
     across runs.
@@ -2937,7 +2952,12 @@ too), which `file_at` now calls; and `Repo::is_ancestor(ancestor,
 descendant)`, `git merge-base --is-ancestor` within 10 s: exit 0 is
 true, exit 1 false
 (https://git-scm.com/docs/git-merge-base#Documentation/git-merge-base.txt---is-ancestor),
-and any other exit git's own error.
+and any other exit git's own error. *Amended 2026-12-14:* a read of
+`commit`, `file_at`, `head` or `is_ancestor` stopped before git
+answered (its token cancelled, or past the 10 s limit) is
+`RepoError::Stopped`, around the error it is otherwise and showing its
+words, so update can tell a read that may answer next time from git's
+refusal.
 
 **term-ui spec (2026-11-18, `update`'s end):** `wrap_line(line, width,
 words)`, the tree's wrap (tabled's `Wrap::wrap` by display width, a

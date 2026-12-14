@@ -2843,6 +2843,165 @@ async fn a_record_off_the_pre_pull_history_is_replaced() {
     assert_eq!(recorded(&world, "saltbox"), Some(old));
 }
 
+/// A commit object in `checkout` whose history git can't read: HEAD's
+/// tree, an invented parent whose loose object is corrupt. `file_at`
+/// reads it, `merge-base --is-ancestor` fails on it (git's error, not
+/// "off the history"); fetches never reach it, no ref naming it. Its id.
+fn unreadable_history(checkout: &Path) -> String {
+    let git_dir = checkout.join(".git");
+    // An invented object id, its loose object garbage.
+    let parent = "4".repeat(40);
+    let objects = git_dir.join("objects").join(&parent[..2]);
+    std::fs::create_dir_all(&objects).expect("objects");
+    std::fs::write(objects.join(&parent[2..]), "garbage\n").expect("corrupt object");
+    let tree = sb_ops::testing::git(checkout, &["rev-parse", "HEAD^{tree}"]);
+    let body = git_dir.join("invented-commit");
+    std::fs::write(
+        &body,
+        format!(
+            "tree {tree}\nparent {parent}\nauthor sb <sb> 1700000000 +0000\ncommitter sb <sb> \
+             1700000000 +0000\n\ninvented\n"
+        ),
+    )
+    .expect("commit body");
+    let body = body.to_str().expect("a UTF-8 path");
+    sb_ops::testing::git(
+        checkout,
+        &["hash-object", "-t", "commit", "-w", "--literally", body],
+    )
+}
+
+/// A record git can't check (its ancestor check git's own error, a
+/// corrupt object, not a stopped read) is voided (decision 54): the
+/// update compares with the file before its pull, with a warning; the
+/// question answered, the record is gone, and a run that fails before
+/// the comparison has this run's HEAD before its pull written over it,
+/// and names that commit in the pointer.
+#[tokio::test]
+async fn a_record_git_cant_check_is_voided() {
+    let _spawns = SPAWNS.lock().await;
+    for fails in [false, true] {
+        let (world, _, _) = migrations_world();
+        let old = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
+        let unusable = unreadable_history(&world.saltbox());
+        let file = record(&world, "saltbox");
+        std::fs::create_dir_all(file.parent().expect("state")).expect("state");
+        std::fs::write(&file, format!("{unusable}\n")).expect("record");
+        if fails {
+            world.host.fail("ansible-playbook");
+        }
+        let ran = world
+            .run(
+                &args(&MIGRATING),
+                Err("piped".to_owned()),
+                &[],
+                None,
+                &roomy(),
+            )
+            .await;
+        assert!(
+            ran.screen.contains(&format!(
+                "! Saltbox: comparison record {} not used (",
+                file.display()
+            )) && ran
+                .screen
+                .contains("and this run's commit recorded in its place"),
+            "{fails}: {}",
+            ran.screen
+        );
+        if fails {
+            assert!(ran.error.is_some(), "{}", ran.screen);
+            assert_eq!(recorded(&world, "saltbox").as_ref(), Some(&old));
+            assert!(
+                ran.lines.contains(&not_compared("saltbox", &old[..7])),
+                "{}",
+                ran.lines
+            );
+        } else {
+            assert_eq!(ran.error, None, "{}", ran.screen);
+            assert_eq!(tag_runs(&world).len(), 2, "{:?}", world.host.calls());
+            assert_eq!(recorded(&world, "saltbox"), None);
+            assert_eq!(recorded(&world, "sandbox"), None);
+        }
+    }
+}
+
+/// Saltbox's checkout a shallow clone (`git clone --depth 1`, as setup
+/// makes it), its HEAD the shallow root: a run that fails at the tag
+/// listing records that commit; the retry compares from it (in the
+/// checkout and in its HEAD's history, though its parents aren't) and
+/// runs its migration; a third run offers nothing.
+#[tokio::test]
+async fn a_record_at_a_shallow_clones_root_is_used() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    let remote = &world.sb.saltbox_remote;
+    let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
+    remote.commit("notes.txt", "below it, the commit the clone cuts\n");
+    let saltbox = world.saltbox();
+    let shallow = world.sb.tree.root.path().join("shallow");
+    let _ = sb_ops::testing::git(
+        world.sb.tree.root.path(),
+        &[
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            "-b",
+            "master",
+            &remote.url,
+            shallow.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    std::fs::remove_dir_all(saltbox.join(".git")).expect("full clone's .git");
+    std::fs::rename(shallow.join(".git"), saltbox.join(".git")).expect("shallow .git");
+    let _ = sb_ops::testing::git(&saltbox, &["reset", "--quiet", "--hard"]);
+    let old = sb_ops::testing::git(&saltbox, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        std::fs::read_to_string(saltbox.join(".git/shallow")).expect("shallow"),
+        format!("{old}\n")
+    );
+    remote.commit(
+        "announcements.yml",
+        "announcements:\n- date: '2026-11-02'\n  title: Moved\n  message: Run it\n  \
+         migration:\n    required: true\n    tag: migrate-a\n",
+    );
+    world.host.fail("ansible-playbook");
+    let flags = args(&MIGRATING);
+    let first = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert!(first.error.is_some(), "{}", first.screen);
+    assert_eq!(recorded(&world, "saltbox").as_ref(), Some(&old));
+    std::fs::remove_file(world.host.path("fail/ansible-playbook")).expect("unfail");
+    let migrate_a = |world: &World| {
+        tag_runs(world)
+            .iter()
+            .filter(|run| run.contains("migrate-a"))
+            .count()
+    };
+    let retry = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(retry.error, None, "{}", retry.screen);
+    assert!(
+        retry.screen.contains(&format!(
+            "Saltbox: announcements compared since {}, which has no announcements.yml: every \
+             announcement is new",
+            &old[..7]
+        )),
+        "{}",
+        retry.screen
+    );
+    assert_eq!(migrate_a(&world), 1, "{:?}", world.host.calls());
+    assert_eq!(recorded(&world, "saltbox"), None);
+    let third = world
+        .run(&flags, Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    assert_eq!(third.error, None, "{}", third.screen);
+    assert_eq!(migrate_a(&world), 1, "{:?}", world.host.calls());
+}
+
 /// The migrations question answered no on a terminal clears the records,
 /// as `--migrations skip` does.
 #[tokio::test]

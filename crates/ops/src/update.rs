@@ -459,8 +459,8 @@ async fn checkouts_onward(
     let state = &update.python.layout.state;
     let token = shutdown.token();
     let mut before: Vec<(Checkout, announcements::Before)> = Vec::new();
-    let mut updated = Vec::new();
-    let mut sinces = Vec::new();
+    // Each updated checkout's record, as this run found it.
+    let mut records: Vec<(Checkout, Recorded)> = Vec::new();
     for (checkout, opened) in [
         (Checkout::Saltbox, &mut saltbox),
         (Checkout::Sandbox, &mut sandbox),
@@ -470,13 +470,10 @@ async fn checkouts_onward(
         }
         let recorded = match opened {
             Ok((repo, planned)) if matches!(planned.git, Git::Update(_)) => {
-                updated.push(checkout);
-                recorded_before(repo, state, checkout, planned, &token)
-                    .await
-                    .map(|(before, since)| {
-                        sinces.push((checkout, since));
-                        before
-                    })
+                let (record, read) = recorded_before(repo, state, checkout, planned, &token).await;
+                planned.voided = record == Recorded::Voided;
+                records.push((checkout, record));
+                read
             }
             _ => None,
         };
@@ -524,7 +521,7 @@ async fn checkouts_onward(
     let announcements::Found { shown, listed } = match found {
         Ok(found) => found,
         Err(err) => {
-            uncompared(update.checkouts, &kept, &sinces, pulled);
+            uncompared(update.checkouts, &kept, &records, pulled);
             return Err(err.into());
         }
     };
@@ -546,8 +543,9 @@ async fn checkouts_onward(
     }
     // The records go once the question is answered (or wasn't needed):
     // an interrupted one keeps them, so the next update offers its
-    // migrations again (decision 54).
-    let settled = |steps: &mut Runner| clear_records(steps, state, &updated);
+    // migrations again (decision 54). One kept ([`Recorded::Kept`])
+    // stays: what it holds wasn't compared.
+    let settled = |steps: &mut Runner| clear_records(steps, state, &records);
     migrations(update, &shown, confirm, settled, steps, shutdown, lines).await?;
     let validated = sb_config::run::run(steps, update.settings, update.backups).await;
     // Then the completion refresh, under a step of its own, a failure a
@@ -565,17 +563,19 @@ async fn checkouts_onward(
 /// The run ended before the announcements were compared (ops spec,
 /// "What moved, and the closing hint"): each checkout whose pull moved
 /// it and whose announcements file now differs from what was read before
-/// it (`before`; one that couldn't be read, then or now, may differ) is
+/// it (`before`; one that couldn't be read, then or now, may differ; so
+/// may one whose record was kept, which `before` wasn't read from) is
 /// marked in `pulled` with the commit they are new since (its record's,
-/// in `sinces`, when it was compared from one; else its HEAD before the
-/// pull), so the block names the command that shows them, and the run
+/// in `records`, when it was compared from or kept: [`Recorded::since`];
+/// else its HEAD before the pull), so the block names the command that
+/// shows them, and the run
 /// log records it with the full commit (after a hangup the log is all
 /// that's left). The next update offers them too, from the checkout's
 /// comparison record (decision 54).
 fn uncompared(
     checkouts: &Checkouts,
     before: &[(Checkout, announcements::Before)],
-    sinces: &[(Checkout, String)],
+    records: &[(Checkout, Recorded)],
     pulled: &mut [Moved],
 ) {
     // A checkout left as it is has its HEAD as both ids: only the moved.
@@ -587,29 +587,35 @@ fn uncompared(
             continue;
         };
         let now = announcements::load(&announcements::own_file(moved.checkout, checkouts));
-        // An unread new HEAD may have moved anywhere: pointed to always.
+        let record = records
+            .iter()
+            .find(|(checkout, _)| *checkout == moved.checkout)
+            .map(|(_, record)| record);
+        // An unread new HEAD may have moved anywhere, and a kept record's
+        // commit wasn't what `before` was read from: pointed to always.
         let changed = match (before, now) {
             _ if moved.new.is_none() => true,
+            _ if matches!(record, Some(Recorded::Kept(_))) => true,
             (Ok(before), Ok(now)) => *before != now,
             _ => true,
         };
         if changed {
-            // The record's commit when it was compared from (decision
-            // 54): what the next update compares from too.
-            let since = sinces
-                .iter()
-                .find(|(checkout, _)| *checkout == moved.checkout)
-                .map_or(&moved.old, |(_, since)| since);
+            // The record's commit when it was compared from or kept
+            // (decision 54): what the next update compares from too.
+            let since = record
+                .and_then(Recorded::since)
+                .unwrap_or(&moved.old)
+                .to_owned();
             tracing::warn!(
                 repo = moved.checkout.name(),
                 text = %format!(
                     "{}; to see them: {}",
                     moved::UNCOMPARED,
-                    moved::preview_since(moved.checkout, since)
+                    moved::preview_since(moved.checkout, &since)
                 ),
                 "announcements not compared"
             );
-            moved.uncompared = Some(since.clone());
+            moved.uncompared = Some(since);
         }
     }
 }
@@ -923,13 +929,16 @@ struct Planned {
     /// announcements are compared from, when its record says.
     notices: Vec<String>,
     /// The warnings for its step: a comparison record that couldn't be
-    /// read.
+    /// read or used.
     warnings: Vec<String>,
     /// Its git steps.
     git: Git,
     /// Its update discards local changes (its local changes question
     /// accepted, or `--discard-local`, with something to discard).
     discards: bool,
+    /// Its comparison record was voided ([`Recorded::Voided`]): its git
+    /// phase writes over it, removed or not ([`remember`]).
+    voided: bool,
 }
 
 /// A checkout's git steps.
@@ -971,6 +980,7 @@ async fn plan(
             warnings: Vec::new(),
             git: Git::Left("--skip-git"),
             discards: false,
+            voided: false,
         };
         return Ok(Ok((opened.repo, planned)));
     }
@@ -1032,6 +1042,7 @@ async fn plan(
             warnings: Vec::new(),
             git: Git::Update(branch),
             discards,
+            voided: false,
         }
     } else {
         Planned {
@@ -1039,6 +1050,7 @@ async fn plan(
             warnings: Vec::new(),
             git: Git::Left("declined"),
             discards: false,
+            voided: false,
         }
     };
     Ok(Ok((opened.repo, planned)))
@@ -1297,8 +1309,8 @@ async fn git_phases(
         ];
         let state = &update.python.layout.state;
         let wrote = [
-            remember(step, state, Checkout::Saltbox, &olds[0]),
-            remember(step, state, Checkout::Sandbox, &olds[1]),
+            remember(step, state, Checkout::Saltbox, &olds[0], saltbox.1.voided),
+            remember(step, state, Checkout::Sandbox, &olds[1], sandbox.1.voided),
         ];
         // Each sibling reads its HEAD after its own pull, so a pull that
         // finished is known (and recorded below) even when the other is
@@ -1386,7 +1398,7 @@ async fn phase(
     let old = old_head(&repo, step).await?;
     match &planned.git {
         Git::Update(branch) => {
-            let wrote = remember(step, state, checkout, &old);
+            let wrote = remember(step, state, checkout, &old, planned.voided);
             let updated = async {
                 branch::update(step, &repo, branch, user).await?;
                 repo.head(&step.token())
@@ -1470,12 +1482,14 @@ fn pulled(
 
 /// `checkout`'s comparison record (decision 54) before its git phase can
 /// move it: `old`, its HEAD now, unless the record already holds a
-/// commit, the oldest one not yet compared, which it keeps. One that
-/// can't be written is a warning under `step` naming it; the update
-/// goes on as without records. Whether this run wrote it.
-fn remember(step: &mut Step, state: &Path, checkout: Checkout, old: &str) -> bool {
+/// commit, the oldest one not yet compared, which it keeps; a record
+/// `voided` ([`Recorded::Voided`]) is written over, its removal having
+/// failed or not. One that can't be written is a warning under `step`
+/// naming it; the update goes on as without records. Whether this run
+/// wrote it.
+fn remember(step: &mut Step, state: &Path, checkout: Checkout, old: &str, voided: bool) -> bool {
     let (name, path) = (checkout.name(), since::path(state, checkout));
-    if let Ok(Some(kept)) = since::read(&path) {
+    if !voided && let Ok(Some(kept)) = since::read(&path) {
         tracing::info!(repo = name, since = %kept, "comparison record kept");
         return false;
     }
@@ -1496,25 +1510,67 @@ fn remember(step: &mut Step, state: &Path, checkout: Checkout, old: &str) -> boo
     }
 }
 
+/// What a checkout's comparison record (decision 54) is to this run
+/// ([`recorded_before`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Recorded {
+    /// There is none, or it can't be read: the announcements are compared
+    /// with the file before the pull, and the git phase records its HEAD
+    /// (over a record that can't be read).
+    None,
+    /// Compared from: its commit.
+    Used(String),
+    /// Kept, not used: its check in git was stopped (cancelled, or past
+    /// repo's read limit), so it may answer next time. The announcements
+    /// are compared with the file before the pull; the record isn't
+    /// removed when the question is answered, and a run that ends before
+    /// the comparison points to its commit whatever the file says.
+    Kept(String),
+    /// Voided: its commit isn't in the checkout, isn't in the history of
+    /// its HEAD before the pull, or git can't check it (a corrupt
+    /// object). Removed, and written over by the git phase if it can be
+    /// ([`remember`]).
+    Voided,
+}
+
+impl Recorded {
+    /// The commit a run that ends before the comparison names, when the
+    /// record decides it: its own, compared from or kept.
+    fn since(&self) -> Option<&str> {
+        match self {
+            Self::Used(commit) | Self::Kept(commit) => Some(commit),
+            Self::None | Self::Voided => None,
+        }
+    }
+
+    /// Whether the record goes once the question is answered: all but a
+    /// kept one, whose commit wasn't compared.
+    fn cleared(&self) -> bool {
+        !matches!(self, Self::Kept(_))
+    }
+}
+
 /// What `checkout`'s announcements are compared with when its comparison
 /// record holds a commit (decision 54): that commit's `announcements.yml`
-/// (repo's `file_at`), a notice in `planned` saying so, and the commit
-/// handed back with it; a commit with no such file is none (every entry
-/// new), with a notice. `None`, the file before the pull as without a
-/// record, when there is no record or it can't be read, or git fails (a
-/// warning in `planned` naming the record, which is kept for the next
-/// run); and when the record's commit isn't in the checkout (pruned after
-/// an upstream history rewrite, or a re-clone) or isn't in the history of
-/// its HEAD before the pull, where none would offer every old migration
-/// again: a warning, and the record is removed, so the git phase records
-/// this run's HEAD in its place.
+/// (repo's `file_at`), a notice in `planned` saying so
+/// ([`Recorded::Used`]); a commit with no such file is none (every entry
+/// new), with a notice. Otherwise `None`, the file before the pull, as
+/// without a record: when there is no record, or it can't be read (a
+/// warning in `planned` naming it); when its check in git was stopped,
+/// the record kept for the next run ([`Recorded::Kept`], a warning
+/// naming it and how to stop that); and when the record's commit isn't
+/// in the checkout (pruned after an upstream history rewrite, or a
+/// re-clone), isn't in the history of its HEAD before the pull, where
+/// none would offer every old migration again, or git fails otherwise
+/// (a corrupt object) ([`Recorded::Voided`]): a warning, and the record
+/// is removed, so the git phase records this run's HEAD in its place.
 async fn recorded_before(
     repo: &Repo,
     state: &Path,
     checkout: Checkout,
     planned: &mut Planned,
     token: &CancellationToken,
-) -> Option<(announcements::Before, String)> {
+) -> (Recorded, Option<announcements::Before>) {
     let (name, path) = (checkout.name(), since::path(state, checkout));
     let unread = |planned: &mut Planned, err: &dyn std::fmt::Display| {
         tracing::warn!(repo = name, file = %path.display(), error = %err, "comparison record not used");
@@ -1524,55 +1580,64 @@ async fn recorded_before(
             path.display()
         ));
     };
-    let void = |planned: &mut Planned, why: &str| {
-        tracing::warn!(repo = name, file = %path.display(), why, "comparison record voided");
+    let void = |planned: &mut Planned, why: &dyn std::fmt::Display| {
+        tracing::warn!(repo = name, file = %path.display(), why = %why, "comparison record voided");
         planned.warnings.push(format!(
             "{name}: comparison record {} not used ({why}); announcements compared with the \
              file before this pull, and this run's commit recorded in its place",
             path.display()
         ));
-        planned.warnings.extend(since::removed(checkout, &path));
+        planned.warnings.extend(since::removed_then(
+            checkout,
+            &path,
+            "this run's commit is written over it if it can be",
+        ));
+        (Recorded::Voided, None)
+    };
+    // A check stopped before git answered keeps the record; git's own
+    // failure voids it.
+    let failed = |planned: &mut Planned, err: RepoError, commit: String| {
+        if !matches!(err, RepoError::Stopped(_)) {
+            return void(planned, &err);
+        }
+        tracing::warn!(repo = name, file = %path.display(), error = %err, "comparison record kept, not used");
+        planned.warnings.push(format!(
+            "{name}: comparison record {} not used ({err}); announcements compared with \
+             the file before this pull, and the record kept for the next update (remove it to \
+             stop)",
+            path.display()
+        ));
+        (Recorded::Kept(commit), None)
     };
     let commit = match since::read(&path) {
         Ok(Some(commit)) => commit,
-        Ok(None) => return None,
+        Ok(None) => return (Recorded::None, None),
         Err(err) => {
             unread(planned, &err);
-            return None;
+            return (Recorded::None, None);
         }
     };
     let short = moved::short(&commit);
     let file = announcements::FILE;
     let read = match repo.file_at(&commit, file, token).await {
         Err(RepoError::Ref { .. }) => {
-            void(planned, &format!("{short} isn't a commit in the checkout"));
-            return None;
+            return void(planned, &format!("{short} isn't a commit in the checkout"));
         }
         Err(RepoError::Blob(err)) => Err(announcements::LoadError::Read(err)),
-        Err(err) => {
-            unread(planned, &err);
-            return None;
-        }
+        Err(err) => return failed(planned, err, commit),
         Ok(read) => Ok(read),
     };
     let head = match repo.head(token).await {
         Ok(head) => head,
-        Err(err) => {
-            unread(planned, &err);
-            return None;
-        }
+        Err(err) => return failed(planned, err, commit),
     };
     match repo.is_ancestor(&commit, &head, token).await {
         Ok(true) => {}
         Ok(false) => {
             let why = format!("{short} isn't in the history of {}", moved::short(&head));
-            void(planned, &why);
-            return None;
+            return void(planned, &why);
         }
-        Err(err) => {
-            unread(planned, &err);
-            return None;
-        }
+        Err(err) => return failed(planned, err, commit),
     }
     tracing::info!(repo = name, since = %commit, "announcements compared since a recorded commit");
     let text = match read {
@@ -1582,9 +1647,9 @@ async fn recorded_before(
                 "{name}: announcements compared since {short}, which has no {file}: every \
                  announcement is new"
             ));
-            return Some((Ok(None), commit));
+            return (Recorded::Used(commit), Some(Ok(None)));
         }
-        Err(err) => return Some((Err(err), commit)),
+        Err(err) => return (Recorded::Used(commit), Some(Err(err))),
     };
     planned.notices.push(format!(
         "{name}: announcements compared since {short}, where an earlier update ended before \
@@ -1593,16 +1658,17 @@ async fn recorded_before(
     let parsed = announcements::parse_file(&format!("{short}:{file}"), &text)
         .map(Some)
         .map_err(|issues| announcements::LoadError::Parse(announcements::joined(&issues)));
-    Some((parsed, commit))
+    (Recorded::Used(commit), Some(parsed))
 }
 
-/// The comparison records of the checkouts `updated` removed (decision
-/// 54), once their comparison returned and its migrations question was
-/// answered or not needed. One that can't be removed is a warning under
-/// `steps`' newest step naming it: the next update compares since it
-/// again.
-fn clear_records(steps: &mut Runner, state: &Path, updated: &[Checkout]) {
-    for checkout in updated {
+/// The comparison records of the updated checkouts (`records`) removed
+/// (decision 54), but kept ones ([`Recorded::cleared`]), once their
+/// comparison returned and its migrations question was answered or not
+/// needed. One that can't be removed is a warning under `steps`' newest
+/// step naming it: the next update compares since it again.
+fn clear_records(steps: &mut Runner, state: &Path, records: &[(Checkout, Recorded)]) {
+    let cleared = records.iter().filter(|(_, record)| record.cleared());
+    for (checkout, _) in cleared {
         if let Some(warning) = since::removed(*checkout, &since::path(state, *checkout)) {
             steps.warn(warning);
         }
@@ -1856,6 +1922,104 @@ mod tests {
                  sb announcements preview --repo saltbox --since {short}\n"
             )
         );
+    }
+
+    /// A voided record still in place (its removal failed: decision 54)
+    /// is written over with this run's HEAD before its pull, not kept as
+    /// the oldest commit not compared; a record not voided is kept.
+    #[tokio::test]
+    async fn a_voided_record_left_in_place_is_written_over() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = dir.path().join("var/lib/sb");
+        let path = since::path(&state, Checkout::Saltbox);
+        // Invented commit ids.
+        let (voided, old, later) = ("3".repeat(40), "4".repeat(40), "5".repeat(40));
+        since::write(&path, &voided).expect("record");
+        let options = sb_term_ui::Options {
+            target: sb_term_ui::Target::InMemory {
+                term: indicatif::InMemoryTerm::new(40, 200),
+                colour: false,
+            },
+        };
+        let shutdown = Shutdown::new();
+        let mut steps = Runner::start("sb update", &shutdown, None, options);
+        steps
+            .step(Labels::new("Recording", "Recorded"), async |step| {
+                assert!(remember(step, &state, Checkout::Saltbox, &old, true));
+                assert!(!remember(step, &state, Checkout::Saltbox, &later, false));
+                Ok(())
+            })
+            .await
+            .expect("step");
+        assert_eq!(since::read(&path), Ok(Some(old)));
+    }
+
+    /// A kept record's checkout ([`Recorded::Kept`]) was compared with
+    /// the file before its pull, not the record's: the pointer names the
+    /// kept commit though the file reads the same now. A record used,
+    /// with the file the same, gets none.
+    #[test]
+    fn a_kept_record_gets_the_pointer_whatever_the_file_says() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let checkouts = Checkouts::new(dir.path(), None);
+        let file = announcements::own_file(Checkout::Saltbox, &checkouts);
+        std::fs::write(&file, "announcements: []\n").expect("announcements");
+        let before = vec![(Checkout::Saltbox, announcements::load(&file))];
+        // Invented commit ids.
+        let (old, new, kept) = ("1".repeat(40), "2".repeat(40), "3".repeat(40));
+        for (record, pointer) in [
+            (Recorded::Kept(kept.clone()), Some(kept.clone())),
+            (Recorded::Used(kept.clone()), None),
+        ] {
+            let mut pulled = vec![Moved {
+                checkout: Checkout::Saltbox,
+                old: old.clone(),
+                new: Some(new.clone()),
+                tags: None,
+                left: None,
+                uncompared: None,
+            }];
+            let records = vec![(Checkout::Saltbox, record.clone())];
+            uncompared(&checkouts, &before, &records, &mut pulled);
+            assert_eq!(pulled[0].uncompared, pointer, "{record:?}");
+        }
+    }
+
+    /// A record whose check in git is stopped (the token cancelled; past
+    /// repo's read limit the same) is kept, not used: a warning names it
+    /// and how to stop that, and nothing is removed.
+    #[tokio::test]
+    async fn a_stopped_check_keeps_the_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let checkout = clean_checkout(dir.path());
+        let repo = Repo::open("Saltbox", &checkout).expect("open");
+        let state = dir.path().join("var/lib/sb");
+        let path = since::path(&state, Checkout::Saltbox);
+        let commit = git(&checkout, &["rev-parse", "HEAD"]);
+        since::write(&path, &commit).expect("record");
+        let mut planned = Planned {
+            notices: Vec::new(),
+            warnings: Vec::new(),
+            git: Git::Update("master".to_owned()),
+            discards: false,
+            voided: false,
+        };
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let (record, read) =
+            recorded_before(&repo, &state, Checkout::Saltbox, &mut planned, &cancelled).await;
+        assert_eq!(record, Recorded::Kept(commit.clone()));
+        assert!(read.is_none());
+        let [warning] = planned.warnings.as_slice() else {
+            panic!("{:?}", planned.warnings);
+        };
+        let start = format!("Saltbox: comparison record {} not used (", path.display());
+        assert!(warning.starts_with(&start), "{warning}");
+        assert!(
+            warning.ends_with("and the record kept for the next update (remove it to stop)"),
+            "{warning}"
+        );
+        assert_eq!(since::read(&path), Ok(Some(commit)));
     }
 
     /// `plan` for the clean checkout at `path` on master, with

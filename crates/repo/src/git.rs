@@ -21,6 +21,21 @@ const ROOT_ANSWER: &str = "true\n\n";
 /// A local read's limit.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `ran` checked, its failure `wrap`ped around git's words, and that
+/// inside [`RepoError::Stopped`] when the read was stopped before git
+/// answered (its token cancelled, or past [`READ_TIMEOUT`]).
+fn checked(ran: Captured, wrap: impl FnOnce(String) -> RepoError) -> Result<Captured, RepoError> {
+    let stopped = matches!(ran.outcome.ending, Ending::Interrupted | Ending::TimedOut);
+    ran.check().map_err(|failed| {
+        let err = wrap(failure(&failed));
+        if stopped {
+            RepoError::Stopped(Box::new(err))
+        } else {
+            err
+        }
+    })
+}
+
 impl Repo {
     /// `git` in the checkout, with `LC_ALL=C`, and without the variables
     /// that point git at a repository, a working tree or an index other
@@ -157,16 +172,15 @@ impl Repo {
     /// # Errors
     ///
     /// [`RepoError::Head`] with git's failure: an unborn branch, no
-    /// repository, or no git.
+    /// repository, or no git; inside [`RepoError::Stopped`] for a
+    /// cancelled or timed-out read.
     pub async fn head(&self, token: &CancellationToken) -> Result<String, RepoError> {
         let cmd = self.git().arg("rev-parse").arg("HEAD");
         let ran = self
             .read(cmd, token)
             .await
             .map_err(|err| RepoError::Head(err.to_string()))?;
-        let ran = ran
-            .check()
-            .map_err(|failed| RepoError::Head(failure(&failed)))?;
+        let ran = checked(ran, RepoError::Head)?;
         Ok(ran.stdout.trim().to_string())
     }
 
@@ -187,7 +201,8 @@ impl Repo {
     ///
     /// [`RepoError::Ref`] for a ref starting with `-` or one git doesn't
     /// know as a commit (`rev-parse` exiting 1); [`RepoError::Blob`] for a file too big or not
-    /// UTF-8; [`RepoError::Git`] when git can't run or fails otherwise.
+    /// UTF-8; [`RepoError::Git`] when git can't run or fails otherwise,
+    /// inside [`RepoError::Stopped`] for a cancelled or timed-out read.
     pub async fn file_at(
         &self,
         reference: &str,
@@ -206,9 +221,7 @@ impl Repo {
             .arg("--")
             .shown_value(path);
         let listed = self.read(cmd, token).await?;
-        let listed = listed
-            .check()
-            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        let listed = checked(listed, RepoError::Git)?;
         let blob = listed.stdout.split_whitespace().nth(1) == Some("blob");
         if !blob {
             return Ok(None);
@@ -216,9 +229,7 @@ impl Repo {
         let shown = format!("{reference}:{path}");
         let cmd = self.git().arg("cat-file").arg("-s").shown_value(&object);
         let size = self.read(cmd, token).await?;
-        let size = size
-            .check()
-            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        let size = checked(size, RepoError::Git)?;
         let size: usize =
             size.stdout.trim().parse().map_err(|_| {
                 RepoError::Git(format!("git cat-file -s {shown}: {:?}", size.stdout))
@@ -230,9 +241,7 @@ impl Repo {
         }
         let cmd = self.git().arg("cat-file").arg("blob").shown_value(&object);
         let blob = self.read(cmd, token).await?;
-        let blob = blob
-            .check()
-            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        let blob = checked(blob, RepoError::Git)?;
         if blob.stdout.len() != size || blob.stdout.contains('\u{fffd}') {
             return Err(RepoError::Blob(format!("{shown} isn't UTF-8")));
         }
@@ -249,7 +258,8 @@ impl Repo {
     ///
     /// [`RepoError::Ref`] for a ref starting with `-` or one git doesn't
     /// know as a commit (`rev-parse` exiting 1); [`RepoError::Git`] when
-    /// git can't run or fails otherwise.
+    /// git can't run or fails otherwise, inside [`RepoError::Stopped`]
+    /// for a cancelled or timed-out read.
     pub async fn commit(
         &self,
         reference: &str,
@@ -275,9 +285,7 @@ impl Repo {
         if commit.outcome.ending == Ending::Exited(1) {
             return Err(unknown());
         }
-        let commit = commit
-            .check()
-            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        let commit = checked(commit, RepoError::Git)?;
         Ok(commit.stdout.trim().to_owned())
     }
 
@@ -292,7 +300,8 @@ impl Repo {
     /// # Errors
     ///
     /// [`RepoError::Git`] for any other ending: a commit git doesn't have
-    /// (128), no repository, a timeout.
+    /// (128), no repository; inside [`RepoError::Stopped`] for a
+    /// cancelled or timed-out read.
     pub async fn is_ancestor(
         &self,
         ancestor: &str,
@@ -309,9 +318,7 @@ impl Repo {
         if ran.outcome.ending == Ending::Exited(1) {
             return Ok(false);
         }
-        let _ran = ran
-            .check()
-            .map_err(|failed| RepoError::Git(failure(&failed)))?;
+        let _ran = checked(ran, RepoError::Git)?;
         Ok(true)
     }
 

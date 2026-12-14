@@ -101,6 +101,14 @@ pub enum RepoError {
     /// over cli-core's 1 MiB, or not UTF-8.
     #[error("{0}")]
     Blob(String),
+    /// A read stopped before git answered: its token cancelled, or past
+    /// the 10 s read limit (exec's `Interrupted` and `TimedOut`), around
+    /// the error it is otherwise, whose words it shows
+    /// ([`Repo::commit`], [`Repo::file_at`], [`Repo::head`],
+    /// [`Repo::is_ancestor`]). A caller can tell a read that may answer
+    /// next time from git's own refusal.
+    #[error(transparent)]
+    Stopped(Box<RepoError>),
 }
 
 /// The user's answer to "reset to the wanted branch?", from a flag or the
