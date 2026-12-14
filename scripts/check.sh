@@ -489,7 +489,7 @@ fast() {
   # The workflows and their actions (CONSTRAINTS.md, Workflows), which
   # only GitHub can run: check-jsonschema against the GitHub workflow and
   # action schemas it ships (no network, no settings file:
-  # https://github.com/python-jsonschema/check-jsonschema/blob/0.39.0/docs/usage.rst#builtin-schema-choices),
+  # https://github.com/python-jsonschema/check-jsonschema/blob/0.40.0/docs/usage.rst#builtin-schema-choices),
   # after its own tests, that those schemas still refuse a broken key or
   # value; then zizmor's offline audits at its auditor persona, which flags
   # everything, likely false positives too
