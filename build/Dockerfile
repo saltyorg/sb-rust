@@ -9,7 +9,7 @@
 # pulled on 2026-11-18 (image created 2026-11-10). It is bumped by hand
 # (or by Renovate once configured), with build/qemu.Dockerfile's beside it.
 # https://docs.docker.com/reference/dockerfile/#from
-FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c
+FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 ARG DEBIAN_FRONTEND=noninteractive
 # gcc and libc6-dev: the C compiler and glibc headers aws-lc-sys builds
 # with, and the linker cargo calls (`cc`).
