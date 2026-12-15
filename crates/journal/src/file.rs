@@ -1120,7 +1120,8 @@ fn array_items(b: &[u8], compact: bool) -> impl Iterator<Item = u64> + '_ {
 
 /// Items read per `pread` when walking a chain backwards: 4 KiB of regular
 /// items. The arrays double in size, so the newest few hundred entries sit
-/// in the last one or two arrays and one read usually covers a page.
+/// in the last one or two arrays and one read usually covers a page. A
+/// follow's forward read (`entries_since`) takes at most this many too.
 const CHUNK_ITEMS: u64 = 512;
 
 /// An entry-array chain ("Entry Array Objects") walked from its end,
@@ -2044,11 +2045,21 @@ pub struct ArrayCursor {
     base: u64,
 }
 
+impl ArrayCursor {
+    /// The chain's item number of its array's first item: a read from an
+    /// item before it starts again from the chain's head.
+    pub(crate) fn base(self) -> u64 {
+        self.base
+    }
+}
+
 /// The follow's reads.
 impl JournalFile {
     /// The offsets of the entries numbered `from` up to the header's
     /// `n_entries` in the file's entry array chain (the list of every
-    /// entry, in file order), reading only those items. `cursor` is where
+    /// entry, in file order), reading only those items, at most
+    /// `CHUNK_ITEMS` (512) of them: a longer backlog is read a chunk per call,
+    /// so neither the read nor the list grows with it. `cursor` is where
     /// the last call stopped, and is updated. The header must be fresh
     /// (`refresh`): journald writes the item before it raises `n_entries`
     /// (`journal_file_link_entry`), so every item below it is there.
@@ -2069,11 +2080,8 @@ impl JournalFile {
     /// An entry array that can't be read, a link that doesn't point
     /// forward, or items out of order.
     pub fn entries_since(&self, cursor: &mut Option<ArrayCursor>, from: u64) -> Result<Vec<u64>> {
-        self.entries_between(
-            cursor,
-            from,
-            (self.header.n_entries, self.header.entry_array_offset),
-        )
+        let to = self.header.n_entries.min(from.saturating_add(CHUNK_ITEMS));
+        self.entries_between(cursor, from, (to, self.header.entry_array_offset))
     }
 
     /// `entries_since`, up to the count and from the list head `now` gives
@@ -4985,6 +4993,23 @@ mod tests {
         assert_eq!(f.entries_since(&mut c, 0).expect("reads"), [] as [u64; 0]);
         set_list(&t, &mut f, 2, 272);
         assert_eq!(f.entries_since(&mut c, 0).expect("reads"), vec![1000, 1104]);
+    }
+
+    /// A read gives at most one chunk (`CHUNK_ITEMS`) of offsets, across
+    /// arrays, and the next read goes on from there: a follow behind a
+    /// long backlog holds one chunk at a time.
+    #[test]
+    fn entries_since_reads_at_most_one_chunk() {
+        let long: Vec<u64> = (0..600).map(|k| 2000 + 104 * k).collect();
+        let (t, mut f) = file_with_chain(&[&[1000, 1104], &long]);
+        set_list(&t, &mut f, 602, 272);
+        let mut c = None;
+        let first = f.entries_since(&mut c, 0).expect("reads");
+        assert_eq!(first.len(), 512);
+        assert_eq!(first[..2], [1000, 1104]);
+        assert_eq!(first[2..], long[..510]);
+        assert_eq!(f.entries_since(&mut c, 512).expect("reads"), long[510..]);
+        assert_eq!(f.entries_since(&mut c, 602).expect("idle"), [] as [u64; 0]);
     }
 
     #[test]

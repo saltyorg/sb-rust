@@ -96,6 +96,10 @@ are tagged `X.Y.Z-rc.N`.
   `.uv-version`) and its manifest are read only as plain files of at
   most 1 MiB: a link, a FIFO or a device there is an error instead of
   being read until it ends.
+- **`sb logs`' follow** reads a journal file's new entries 512 at a
+  time and keeps its place when a burst fills a poll, where it read the
+  whole backlog's list at once and, after a full poll, walked the list
+  from its start again: a large burst slowed each poll down.
 
 ## [1.0.0] - 2026-12-15
 

@@ -781,10 +781,12 @@ impl Followed {
         let mut out = Vec::new();
         let same_dir = read.last.is_some_and(|l| l.in_dir_of(&self.file));
         let mut resolved = false;
-        // Rounds: an item that can't be an entry ends a read
-        // (`entries_since`); once it is skipped, the entries after it are
-        // read in the same poll.
+        // Rounds, until a read comes back empty or the poll stops: a read
+        // gives a chunk of the list at most, and an item that can't be an
+        // entry ends one (`entries_since`); once it is skipped, the entries
+        // after it are read in the same poll.
         loop {
+            let before = self.cursor;
             let offsets = match self.file.entries_since(&mut self.cursor, self.pos) {
                 Ok(o) => o,
                 // An array out of order (a stale slot, Difference 17), or
@@ -805,7 +807,7 @@ impl Followed {
                 self.resolve(read.groups, errors);
                 resolved = true;
             }
-            let mut skipped_slot = false;
+            let mut stopped = false;
             for (k, &off) in offsets.iter().enumerate() {
                 // Entries never overlap (journald appends): one must end
                 // before the next, checked before its body is read.
@@ -828,10 +830,10 @@ impl Followed {
                         }
                         self.failed = [None; 4];
                         self.pos += 1;
-                        skipped_slot = true;
                         continue;
                     }
-                    return out;
+                    stopped = true;
+                    break;
                 }
                 let left_before = budget.left;
                 match self.read_entry(read, (off, end), same_dir, payloads, &mut budget.left) {
@@ -842,7 +844,8 @@ impl Followed {
                     Err(e) if e.is_over_limit() => {
                         if left_before < budget.limit {
                             budget.reached = true;
-                            return out;
+                            stopped = true;
+                            break;
                         }
                         errors.add(ReadError {
                             kind: ReadErrorKind::TooLarge {
@@ -864,14 +867,22 @@ impl Followed {
                     // Skipped once reported.
                     Err(e) => {
                         if !self.failure(Wait::Entry, e, errors) {
-                            return out;
+                            stopped = true;
+                            break;
                         }
                     }
                 }
                 self.failed = [None; 4];
                 self.pos += 1;
             }
-            if !skipped_slot {
+            if stopped {
+                // Stopped short of what was read: the cursor the read left
+                // can be on a later array than the position, where the next
+                // read couldn't start (it would walk the chain from its
+                // head); the one it started from still can.
+                if self.cursor.is_some_and(|c| c.base() > self.pos) {
+                    self.cursor = before;
+                }
                 return out;
             }
         }
@@ -1587,6 +1598,90 @@ mod tests {
         assert!(f.more, "the limit stopped the poll");
         assert_eq!(messages(&f.poll(&[])), ["m8", "m9"]);
         assert!(!f.more, "read to the end");
+    }
+
+    /// A poll the output limit stops keeps the file's place in its entry
+    /// list at or before its position, though the list was read into the
+    /// next array: each poll goes on from there, not from the list's head,
+    /// and every entry comes once, in order.
+    #[test]
+    fn a_limited_poll_keeps_its_place_in_the_entry_list() {
+        let (mut c, l) = crafted::journal(40);
+        // The main list again, as two linked arrays of 20.
+        let first = c.array(&l.entries[..20], 20, 0);
+        let second = c.array(&l.entries[20..], 20, 0);
+        c.set(first + A_NEXT, second);
+        c.set(H_ENTRY_ARRAY_OFFSET, first);
+        let (t, mut f) = followed(&mut c, 1);
+        f.limit = per_record(3) + 5;
+        grow(&c, &t);
+        let mut got = Vec::new();
+        loop {
+            got.extend(messages(&f.poll(&[])));
+            let file = &f.f.files[0];
+            let base = file.cursor.map(crate::file::ArrayCursor::base);
+            assert!(
+                base.is_none_or(|base| base <= file.pos),
+                "cursor at {base:?}, position {}",
+                file.pos
+            );
+            if !f.more {
+                break;
+            }
+        }
+        let want: Vec<String> = (1..40).map(|i| format!("m{i}")).collect();
+        assert_eq!(got, want);
+        assert!(f.errors.is_empty(), "{:?}", f.errors);
+    }
+
+    /// After a poll the output limit stopped, past an array it had read
+    /// into, the next poll goes on from the array it started in: the
+    /// list's first array, damaged by then, is never read again.
+    #[test]
+    fn a_limited_poll_goes_on_without_the_lists_head() {
+        let (mut c, l) = crafted::journal(40);
+        // The main list again, as linked arrays of 2, 8 and 30.
+        let head = c.array(&l.entries[..2], 2, 0);
+        let middle = c.array(&l.entries[2..10], 8, 0);
+        let last = c.array(&l.entries[10..], 30, 0);
+        c.set(head + A_NEXT, middle);
+        c.set(middle + A_NEXT, last);
+        c.set(H_ENTRY_ARRAY_OFFSET, head);
+        let (t, mut f) = followed(&mut c, 1);
+        // Entries 1 to 4: the read ends in the middle array.
+        c.set(H_N_ENTRIES, 5);
+        grow(&c, &t);
+        assert_eq!(messages(&f.poll(&[])), ["m1", "m2", "m3", "m4"]);
+        // All 40, three a poll: the read reaches the last array, the poll
+        // stops in the middle one.
+        c.set(H_N_ENTRIES, 40);
+        f.limit = per_record(3) + 5;
+        grow(&c, &t);
+        assert_eq!(messages(&f.poll(&[])), ["m5", "m6", "m7"]);
+        assert!(f.more);
+        c.b[usize::try_from(head).expect("small")] = 0; // the head's type byte
+        grow(&c, &t);
+        let mut got = Vec::new();
+        while f.more {
+            got.extend(messages(&f.poll(&[])));
+            assert!(f.errors.is_empty(), "{:?}", f.errors);
+        }
+        let want: Vec<String> = (8..40).map(|i| format!("m{i}")).collect();
+        assert_eq!(got, want);
+    }
+
+    /// Within the limit, one poll reads past a chunk of the entry list:
+    /// a backlog of more than 512 entries comes in one batch.
+    #[test]
+    fn a_poll_within_the_limit_reads_every_chunk() {
+        let (mut c, _l) = crafted::journal(600);
+        let (t, mut f) = followed(&mut c, 0);
+        grow(&c, &t);
+        let got = messages(&f.poll(&[]));
+        assert_eq!(got.len(), 600);
+        assert_eq!(got.last().map(String::as_str), Some("m599"));
+        assert!(!f.more);
+        assert!(f.poll(&[]).is_empty());
     }
 
     /// An entry larger than the whole limit is skipped, reported, and the
