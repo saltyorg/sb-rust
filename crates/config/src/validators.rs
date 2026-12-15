@@ -557,7 +557,9 @@ fn survives_int64(f: f64) -> bool {
 
 /// sb-go's `validatePositiveNumber`: Go's `int` (an integer within i64; a
 /// larger one is a `uint64` its switch doesn't take), a float (printed
-/// with `%f`), or a string `Atoi` reads; each above 0.
+/// with `%f`), or a string `Atoi` reads; each above 0. A float must also
+/// be finite: sb-go's `<= 0` passed NaN and +Inf (config spec,
+/// Differences).
 fn positive_number(value: &Node, secret: bool) -> Result<(), String> {
     let above_zero = |got: String| {
         Err(format!(
@@ -574,15 +576,15 @@ fn positive_number(value: &Node, secret: bool) -> Result<(), String> {
             }
         }
         Data::Scalar(Value::Float(f)) => {
-            if *f <= 0.0 {
-                // Go's %f: six decimals, or -Inf.
-                above_zero(if f.is_infinite() {
-                    go_float(*f)
-                } else {
-                    format!("{f:.6}")
-                })
-            } else {
+            if f.is_finite() && *f > 0.0 {
                 Ok(())
+            } else {
+                // Go's %f: six decimals, or NaN, +Inf, -Inf.
+                above_zero(if f.is_finite() {
+                    format!("{f:.6}")
+                } else {
+                    go_float(*f)
+                })
             }
         }
         Data::Scalar(Value::Str(text)) => match text.parse::<i64>() {
@@ -952,6 +954,31 @@ mod tests {
         assert_eq!(
             invalid(Validator::ValidateWholeNumber, &boolean(true)),
             "must be a whole number (integer), got: true (type: bool)"
+        );
+    }
+
+    /// NaN and +Inf aren't numbers above 0 a value can use: refused, as
+    /// -Inf is, in Go's `%f`; sb-go's `<= 0` passed them (config spec,
+    /// Differences). At the edge, 0.0 is refused and the smallest
+    /// positive float passes.
+    #[test]
+    fn positive_numbers_refuse_nan_and_infinity() {
+        assert_eq!(
+            invalid(Validator::ValidatePositiveNumber, &float(0.0)),
+            "must be greater than 0, got: 0.000000"
+        );
+        valid(Validator::ValidatePositiveNumber, &float(f64::MIN_POSITIVE));
+        assert_eq!(
+            invalid(Validator::ValidatePositiveNumber, &float(f64::NAN)),
+            "must be greater than 0, got: NaN"
+        );
+        assert_eq!(
+            invalid(Validator::ValidatePositiveNumber, &float(f64::INFINITY)),
+            "must be greater than 0, got: +Inf"
+        );
+        assert_eq!(
+            invalid(Validator::ValidatePositiveNumber, &float(f64::NEG_INFINITY)),
+            "must be greater than 0, got: -Inf"
         );
     }
 
@@ -1391,7 +1418,6 @@ mod tests {
             invalid(Validator::ValidatePositiveNumber, &float(f64::NEG_INFINITY)),
             "must be greater than 0, got: -Inf"
         );
-        valid(Validator::ValidatePositiveNumber, &float(f64::NAN));
     }
 
     /// A zone file over 10 MB (Go's limit) moves on to the next place.

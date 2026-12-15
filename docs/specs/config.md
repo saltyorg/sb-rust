@@ -620,6 +620,10 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   base URL is ever loopback.
 - A `!!binary` scalar keeps its text (yaml.v3 decodes the base64); no
   Saltbox file uses one.
+- `validate_positive_number` refuses a float that is NaN or +Inf
+  (`.nan`, `.inf`), as it refuses -Inf: `must be greater than 0, got:
+  NaN` (or `+Inf`). sb-go's `v <= 0` passed both. No pinned schema uses
+  the validator.
 - Plain scalars resolve as yaml.v3's (YAML 1.2 core, as sb-go), not as
   Ansible's PyYAML resolver (YAML 1.1): `yes`, `no`, `on` and `off` stay
   strings, which the schema rules read as Ansible booleans anyway;
