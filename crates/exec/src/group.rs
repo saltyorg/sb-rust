@@ -73,21 +73,37 @@ pub fn on_forced_exit(shutdown: &Shutdown) -> RestoreHook {
 }
 
 /// The forced exit's hook: SIGKILL each running attached child (through
-/// its pidfd) and each live group that has members. Each signal goes
-/// before its log line: a stuck log writer can hold the hook past its
-/// deadline, and the kill mustn't wait on it.
+/// its pidfd) and each live group that has members. Every signal goes
+/// before any log line, and the sets' locks are let go first: a stuck log
+/// writer can hold the hook past its deadline, and no kill may wait on
+/// it.
 fn kill_live_groups() {
-    for (&raw, pidfd) in attached().iter() {
-        let _ = pidfd_send_signal(pidfd, Signal::KILL);
+    let children: Vec<i32> = attached()
+        .iter()
+        .map(|(&raw, pidfd)| {
+            let _ = pidfd_send_signal(pidfd, Signal::KILL);
+            raw
+        })
+        .collect();
+    let groups: Vec<i32> = live()
+        .iter()
+        .copied()
+        .filter(|&raw| {
+            let Some(group) = Pid::from_raw(raw) else {
+                return false;
+            };
+            let members = test_kill_process_group(group).is_ok();
+            if members {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+            members
+        })
+        .collect();
+    for raw in children {
         tracing::debug!(pid = raw, "forced exit: SIGKILL to the attached child");
     }
-    for &raw in live().iter() {
-        if let Some(group) = Pid::from_raw(raw)
-            && test_kill_process_group(group).is_ok()
-        {
-            let _ = kill_process_group(group, Signal::KILL);
-            tracing::debug!(group = raw, "forced exit: SIGKILL to the child's group");
-        }
+    for raw in groups {
+        tracing::debug!(group = raw, "forced exit: SIGKILL to the child's group");
     }
 }
 
@@ -271,5 +287,79 @@ mod tests {
         let status = child.wait().expect("wait");
         assert_eq!(status.signal(), Some(9), "{status:?}");
         assert!(!attached().contains_key(&pid));
+    }
+
+    /// A log writer that blocks until its gate opens (or 10 s pass): a
+    /// stuck disk under the run log.
+    struct Stuck(std::sync::Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+    impl std::io::Write for Stuck {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let (open, opened) = &*self.0;
+            let guard = open.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = opened
+                .wait_timeout_while(guard, Duration::from_secs(10), |open| !*open)
+                .unwrap_or_else(PoisonError::into_inner);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// `child`'s status once it has ended, or `None` after 5 s.
+    fn ended(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < until {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                return Some(status);
+            }
+            std::thread::sleep(POLL);
+        }
+        None
+    }
+
+    /// With the hook's first log line stuck in its writer, the attached
+    /// child and the live group have both had their SIGKILL. Both
+    /// children expect SIGKILL, as the tests above say.
+    #[test]
+    fn the_forced_exit_kills_everything_before_it_logs() {
+        let mut attached_child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep");
+        let registered = AttachedPid::new(Some(attached_child.id()));
+        let mut grouped = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("sleep");
+        let mut group = Group::of(grouped.id()).expect("group");
+        let gate = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let writer_gate = std::sync::Arc::clone(&gate);
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || Stuck(std::sync::Arc::clone(&writer_gate)))
+            .finish();
+        let hook = std::thread::spawn(move || {
+            tracing::subscriber::with_default(subscriber, kill_live_groups);
+        });
+        let attached_status = ended(&mut attached_child);
+        let grouped_status = ended(&mut grouped);
+        // Open the gate, so a hook still stuck finishes its kills.
+        *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        gate.1.notify_all();
+        hook.join().expect("hook");
+        let attached_status =
+            attached_status.unwrap_or_else(|| attached_child.wait().expect("wait"));
+        drop(registered);
+        let grouped_end = grouped_status.ok_or("not killed while the log was stuck");
+        let grouped_status = grouped.wait().expect("wait");
+        group.reaped();
+        drop(group);
+        assert_eq!(attached_status.signal(), Some(9), "{attached_status:?}");
+        assert_eq!(grouped_status.signal(), Some(9), "{grouped_status:?}");
+        assert!(grouped_end.is_ok(), "the group: {grouped_end:?}");
     }
 }
