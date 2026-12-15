@@ -23,6 +23,9 @@ are tagged `X.Y.Z-rc.N`.
 - **`sb completion install` keeps a completion file it won't read** (a
   link, something that isn't a regular file, or a file over 1 MiB) with
   a `Preserved …; not read: …` line, instead of reading it whole.
+- **`sb restore` refuses a Saltbox root that is a symbolic link,** and
+  writes each restored file relative to the opened root, so a link can't
+  redirect them.
 
 ### Fixed
 

@@ -3497,6 +3497,7 @@ dependencies = [
  "cbc",
  "clap",
  "console",
+ "fastrand",
  "flate2",
  "futures-util",
  "hex",

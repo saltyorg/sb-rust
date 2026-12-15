@@ -501,6 +501,12 @@ The password, the derived key and IV, and each plaintext are held in
   (0600, exclusive, unpredictable name) and persisted over
   `<root>/<file>` with `rename`, so a destination symlink is replaced,
   never followed, and a reader sees the old file or the new one;
+  *amended 2026-12-15:* the root is opened once per file with
+  `O_DIRECTORY | O_NOFOLLOW` (a link there is refused, so root's files
+  can't be redirected through one), and the temporary file (`O_CREAT |
+  O_EXCL | O_NOFOLLOW`, a fastrand name as tempfile's), the rename
+  (`renameat`) and the directory's sync all go relative to that
+  descriptor; tempfile, which works by path, is no longer used;
 - root-owned, mode 0600, no chown, every file at the root level
   (Saltbox's restore and rclone roles move `localhost.yml` and
   `rclone.conf` from there);

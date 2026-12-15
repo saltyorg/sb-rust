@@ -104,11 +104,13 @@ zeroize.workspace = true
 # The user key's hex (stack table "Versions"; already in the tree), and
 # bench's Speedtest pin digest.
 hex.workspace = true
-# restore's placement: a temporary file in the root, persisted over the
-# destination (ops spec, "Placement"); the `testing` harness's temporary
-# root too; bench's disk test file: 0600, created exclusively, removed on
-# drop (ops spec, "`sb bench`", 2.).
+# The `testing` harness's temporary root; bench's disk test file: 0600,
+# created exclusively, removed on drop (ops spec, "`sb bench`", 2.).
 tempfile.workspace = true
+# restore's temporary file names, unpredictable as tempfile's (tempfile
+# works by path; restore places relative to the root's descriptor);
+# already in the tree through tempfile.
+fastrand.workspace = true
 # restore's fetch (ops spec, "Protocol"): one client, no redirects; tokio's
 # `select!` stops it on a first signal. bench's icanhazip and ipinfo.
 reqwest.workspace = true
