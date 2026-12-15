@@ -3661,3 +3661,266 @@ test('the real Cargo.toml: each workspace lint set to allow is flagged, one rais
   }
   assert.ok(lints >= 9, lints + ' lints');
 });
+
+// scripts/ci-rehearsal.sh, run for real against a stubbed docker that
+// starts nothing: each call is logged to DOCKER_LOG as `<seconds> <args>`;
+// an image is there once a file under DRY names it (made by `docker
+// commit`, or by the case); `docker run` of ci.yml's or release.yml's
+// runners prints their matrix; an image build (`--name
+// sb-rehearsal-build-...`) takes BUILD_SLOW_<release> seconds when set,
+// and waits for the file BUILD_GATE (10 s at most) when the image is
+// BUILD_GATED's; every other run takes a tenth of a second. The limits are
+// read from a cgroup directory of the case's (SB_REHEARSAL_CGROUP): its
+// cpu.max and memory.max.
+const DOCKER_STUB = '#!/bin/bash\n'
+  + 'echo "$(date +%s.%N) $*" >>"$DOCKER_LOG"\n'
+  + 'img() { echo "$DRY/img-${1//[:\\/]/_}"; }\n'
+  + 'case "$1 $2" in "image inspect") [[ -e $(img "$3") ]]; exit ;; esac\n'
+  + 'case $1 in\n'
+  + 'commit) : >"$(img "$3")"; exit 0 ;;\n'
+  + 'inspect) echo true; exit 0 ;;\n'
+  + 'run)\n'
+  + '  if [[ " $* " == *" runners "* ]]; then\n'
+  + '    if [[ " $* " == *release.yml* ]]; then echo "ubuntu-24.04 24.04 amd64"; exit 0; fi\n'
+  + '    printf \'%s\\n\' "ubuntu-22.04 22.04 amd64" "ubuntu-24.04 24.04 amd64" "ubuntu-26.04 26.04 amd64" "ubuntu-24.04-arm 24.04 arm64"; exit 0\n'
+  + '  fi\n'
+  + '  if [[ " $* " =~ \\ --name\\ sb-rehearsal-build-[0-9]+-([0-9.]+)- ]]; then\n'
+  + '    r=${BASH_REMATCH[1]}; v=BUILD_SLOW_${r//./_}; [[ -z ${!v:-} ]] || sleep "${!v}"\n'
+  + '    if [[ $r == "${BUILD_GATED:-none}" ]]; then n=0; while [[ ! -e $BUILD_GATE ]] && ((n++ < 200)); do sleep 0.05; done; fi\n'
+  + '  fi\n'
+  + '  [[ " $* " == *" -d "* ]] || sleep 0.1; exit 0 ;;\n'
+  + 'esac\n'
+  + 'exit 0\n';
+const G = 1024 ** 3;
+// rehearsalDir(): a scratch checkout with ci-rehearsal.sh and what it
+// hashes, the stub, and a cgroup directory.
+const rehearsalDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rehearsal-'));
+  const repo = join(dir, 'repo'), bin = join(dir, 'bin'), dry = join(dir, 'dry'), cg = join(dir, 'cg');
+  for (const d of [repo, bin, dry, cg]) mkdirSync(d, { recursive: true });
+  for (const f of ['ci-rehearsal.sh', 'ci-rehearsal/provision.sh', 'ci-rehearsal/rootfs.sh']) {
+    mkdirSync(dirname(join(repo, 'scripts', f)), { recursive: true });
+    writeFileSync(join(repo, 'scripts', f), readFileSync(join(SCRIPTS, f), 'utf8'), { mode: 0o755 });
+  }
+  writeFileSync(join(bin, 'docker'), DOCKER_STUB, { mode: 0o755 });
+  const scratch = { ...env, HOME: dir, XDG_CONFIG_HOME: dir };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env: scratch, stdio: 'pipe' });
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=test', '-c', 'user.email=test', 'commit', '-q', '-m', 'chore: base');
+  const limits = (cpus, gb) => {
+    writeFileSync(join(cg, 'cpu.max'), (cpus === null ? 'max' : String(cpus * 100000)) + ' 100000\n');
+    writeFileSync(join(cg, 'memory.max'), (gb === null ? 'max' : String(gb * G)) + '\n');
+  };
+  const runEnv = (extra) => ({ ...scratch, PATH: bin + ':' + process.env.PATH, DRY: dry, DOCKER_LOG: join(dir, 'docker.log'),
+    SB_REHEARSAL_CGROUP: cg, ...extra });
+  const calls = () => (existsSync(join(dir, 'docker.log')) ? readFileSync(join(dir, 'docker.log'), 'utf8') : '')
+    .split('\n').filter(Boolean).map((l) => { const i = l.indexOf(' '); return { at: Number(l.slice(0, i)), args: l.slice(i + 1) }; });
+  const run = (args, extra = {}) => {
+    const r = spawnSync('bash', ['scripts/ci-rehearsal.sh', ...args], { cwd: repo, env: runEnv(extra), encoding: 'utf8' });
+    return { status: r.status, output: r.stdout + r.stderr };
+  };
+  // An image the case says is there already.
+  const present = (tag) => writeFileSync(join(dry, 'img-' + tag.replace(/[:/]/g, '_')), '');
+  return { dir, repo, limits, run, runEnv, calls, present, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+};
+// A container's caps in a docker call: `<cpus> <memory>`.
+const capsOf = (args) => (args.match(/--cpus=(\S+)/)?.[1] ?? '-') + ' ' + (args.match(/--memory=(\S+)/)?.[1] ?? '-');
+const runnerRuns = (calls) => calls.filter((c) => /^run --rm --init --name sb-rehearsal-\d+-ubuntu-/.test(c.args));
+
+test('ci-rehearsal.sh: the task runners and the sidecar split the caller\'s limits, the containers job\'s runner a fixed share, within them', () => {
+  const t = rehearsalDir();
+  try {
+    t.limits(36, 64);
+    // ci.yml's three runners alone: a third each. Every image is made in
+    // a container with an init, which a SIGTERM ends.
+    let r = t.run(['--arch', 'amd64']);
+    assert.equal(r.status, 0, r.output);
+    assert.match(r.output, /of 36 CPUs and 64 GB, 3 runner-sized share\(s\) at 12 CPUs and 21 GB each/, r.output);
+    assert.deepEqual(runnerRuns(t.calls()).map((c) => capsOf(c.args)), ['12 21g', '12 21g', '12 21g'], r.output);
+    const builds = t.calls().filter((c) => / --name sb-rehearsal-build-/.test(c.args));
+    assert.equal(builds.length, 4, r.output);
+    for (const c of builds) assert.match(c.args, /^run --init --name sb-rehearsal-build-/, c.args);
+    // Shared with the task job's runners: the containers job's runner, a
+    // driver, 2 CPUs and 4 GB first; the sidecar, where its builds and
+    // suites run, a runner-sized share of the rest, as each task runner,
+    // and what the equal split leaves over.
+    const dind = (calls) => calls.filter((c) => / --name sb-rehearsal-\d+-ubuntu-24\.04-dind /.test(c.args)).map((c) => capsOf(c.args));
+    const shared = { SB_REHEARSAL_RUNNERS: '4', SB_REHEARSAL_DRIVERS: '1' };
+    rmSync(join(t.dir, 'docker.log'));
+    r = t.run(['--containers'], shared);
+    assert.equal(r.status, 0, r.output);
+    assert.match(r.output,
+      /4 runner-sized share\(s\) at 8 CPUs and 15 GB each, the sidecar's at 10 CPUs and 15 GB, 1 driver\(s\) at 2 CPUs and 4 GB/, r.output);
+    const calls = t.calls();
+    assert.deepEqual(runnerRuns(calls).map((c) => capsOf(c.args)), ['2 4g'], r.output);
+    assert.deepEqual(dind(calls), ['10 15g'], r.output);
+    assert.ok(3 * 8 + 10 + 2 === 36 && 3 * 15 + 15 + 4 === 64);
+    // With memory to spare, each share up to 32 GB: the task runners
+    // 8 CPUs and 32 GB each, the sidecar 10 CPUs and 32 GB.
+    t.limits(36, 160);
+    rmSync(join(t.dir, 'docker.log'));
+    r = t.run(['--containers'], shared);
+    assert.equal(r.status, 0, r.output);
+    assert.match(r.output, /of 36 CPUs and 160 GB, 4 runner-sized share\(s\) at 8 CPUs and 32 GB each, the sidecar's at 10 CPUs and 32 GB/, r.output);
+    assert.deepEqual(dind(t.calls()), ['10 32g'], r.output);
+    t.limits(36, 64);
+    // Alone, the sidecar gets the rest.
+    rmSync(join(t.dir, 'docker.log'));
+    r = t.run(['--containers']);
+    assert.equal(r.status, 0, r.output);
+    assert.deepEqual(t.calls().filter((c) => / --name sb-rehearsal-\d+-ubuntu-24\.04-dind /.test(c.args)).map((c) => capsOf(c.args)), ['34 32g'], r.output);
+    // 32 GB a share at most.
+    t.limits(36, 200);
+    assert.match(t.run(['--fits']).output, /3 runner-sized share\(s\) at 12 CPUs and 32 GB each/);
+    // Without a capped cgroup: two quarters of the host in all.
+    t.limits(null, null);
+    const cpus = Number(execFileSync('nproc', ['--all'], { encoding: 'utf8' }));
+    const gb = Math.floor(Number(readFileSync('/proc/meminfo', 'utf8').match(/^MemTotal:\s+(\d+)/m)[1]) / 1024 / 1024 / 2);
+    const each = (n) => Math.min(32, Math.floor(gb / n));
+    assert.match(t.run(['--fits']).output,
+      new RegExp('of ' + Math.floor(cpus / 2) + ' CPUs and ' + gb + ' GB, 3 runner-sized share\\(s\\) at ' + Math.floor(Math.floor(cpus / 2) / 3) + ' CPUs and ' + each(3) + ' GB each'));
+  } finally {
+    t.cleanup();
+  }
+});
+
+// The limits are the lowest on the cgroup's path up to the root (a
+// directory with cgroup.controllers above it), each read where it is.
+test('ci-rehearsal.sh: the limits are the lowest on the cgroup\'s path', () => {
+  const t = rehearsalDir();
+  try {
+    const root = join(t.dir, 'cgroot'), mid = join(root, 'mid'), leaf = join(mid, 'leaf');
+    mkdirSync(leaf, { recursive: true });
+    for (const d of [root, mid, leaf]) writeFileSync(join(d, 'cgroup.controllers'), 'cpu memory\n');
+    writeFileSync(join(root, 'cpu.max'), 'max 100000\n');
+    writeFileSync(join(mid, 'cpu.max'), '100000 100000\n');
+    writeFileSync(join(mid, 'memory.max'), String(2 * G) + '\n');
+    writeFileSync(join(leaf, 'cpu.max'), '200000 100000\n');
+    writeFileSync(join(leaf, 'memory.max'), String(G) + '\n');
+    const r = t.run(['--fits'], { SB_REHEARSAL_CGROUP: leaf });
+    assert.equal(r.status, 1, r.output);
+    assert.match(r.output, /ci-rehearsal: of 1 CPUs and 1 GB,/, r.output);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('ci-rehearsal.sh: --fits says whether every runner-sized share gets its floor of 4 CPUs and 8 GB', () => {
+  const t = rehearsalDir();
+  try {
+    const both = { SB_REHEARSAL_RUNNERS: '4', SB_REHEARSAL_DRIVERS: '1' };
+    for (const [cpus, gb, status] of [[18, 36, 0], [17, 36, 1], [18, 35, 1], [36, 64, 0]]) {
+      t.limits(cpus, gb);
+      const r = t.run(['--fits'], both);
+      assert.equal(r.status, status, cpus + ' CPUs, ' + gb + ' GB:\n' + r.output);
+    }
+    // It runs nothing.
+    assert.deepEqual(t.calls(), []);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('ci-rehearsal.sh: below the floor, fewer runners at once at the floor, and none is refused', () => {
+  const t = rehearsalDir();
+  try {
+    // 9 CPUs: two runners of 4 at once, never three of 3.
+    t.limits(9, 64);
+    let r = t.run(['--arch', 'amd64']);
+    assert.equal(r.status, 0, r.output);
+    assert.match(r.output, /below a runner's floor of 4 CPUs and 8 GB; 2 at once at the floor/, r.output);
+    assert.deepEqual(runnerRuns(t.calls()).map((c) => capsOf(c.args)), ['4 8g', '4 8g', '4 8g'], r.output);
+    assert.match(r.output, /ubuntu-2\d\.04: passed in 0 min\n.*ubuntu-26\.04: started/, r.output);
+    // Shared four ways beside a driver, 17 CPUs don't give every
+    // runner-sized share its floor.
+    t.limits(17, 64);
+    r = t.run(['--fits'], { SB_REHEARSAL_RUNNERS: '4', SB_REHEARSAL_DRIVERS: '1' });
+    assert.equal(r.status, 1, r.output);
+    // Not even one runner: refused, nothing run.
+    for (const [cpus, gb] of [[3, 64], [36, 7]]) {
+      rmSync(join(t.dir, 'docker.log'), { force: true });
+      t.limits(cpus, gb);
+      r = t.run(['--arch', 'amd64']);
+      assert.equal(r.status, 2, r.output);
+      assert.match(r.output, /not even one runner gets it/, r.output);
+      assert.deepEqual(t.calls(), [], r.output);
+    }
+    // The containers job alone: 6 CPUs and 12 GB give the sidecar its
+    // floor beside the driver; 5 CPUs don't.
+    rmSync(join(t.dir, 'docker.log'), { force: true });
+    t.limits(6, 12);
+    r = t.run(['--containers']);
+    assert.equal(r.status, 0, r.output);
+    assert.deepEqual(t.calls().filter((c) => / --name sb-rehearsal-\d+-ubuntu-24\.04-dind /.test(c.args)).map((c) => capsOf(c.args)), ['4 8g'], r.output);
+    assert.deepEqual(runnerRuns(t.calls()).map((c) => capsOf(c.args)), ['2 4g'], r.output);
+    t.limits(5, 64);
+    r = t.run(['--containers']);
+    assert.equal(r.status, 2, r.output);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('ci-rehearsal.sh: malformed or impossible shares are refused before anything runs', () => {
+  const t = rehearsalDir();
+  try {
+    t.limits(36, 64);
+    for (const [extra, pattern] of [
+      [{ SB_REHEARSAL_RUNNERS: '0' }, /SB_REHEARSAL_RUNNERS is a whole number/],
+      [{ SB_REHEARSAL_RUNNERS: '08' }, /SB_REHEARSAL_RUNNERS is a whole number/],
+      [{ SB_REHEARSAL_DRIVERS: 'x' }, /SB_REHEARSAL_DRIVERS is a whole number/],
+      [{ SB_REHEARSAL_RUNNERS: '2' }, /count this run's own too \(3 and 0\)/],
+      [{ SB_REHEARSAL_CPUS: '3' }, /a runner needs 4 CPUs and 8 GB at least/],
+      [{ SB_REHEARSAL_MEMORY_GB: '7' }, /a runner needs 4 CPUs and 8 GB at least/],
+      [{ SB_REHEARSAL_CPUS: 'many' }, /are whole numbers/],
+    ]) {
+      const r = t.run(['--arch', 'amd64'], extra);
+      assert.equal(r.status, 2, JSON.stringify(extra) + ':\n' + r.output);
+      assert.match(r.output, pattern, r.output);
+    }
+    const r = t.run(['--containers'], { SB_REHEARSAL_DRIVERS: '0' });
+    assert.match(r.output, /count this run's own too \(1 and 1\)/, r.output);
+    assert.deepEqual(t.calls(), []);
+  } finally {
+    t.cleanup();
+  }
+});
+
+// Two rehearsals of one checkout at once make each image once: one
+// waits for the image the other is making, and only for the images it
+// uses. The task job's makes 22.04's (slow), while the containers job's
+// makes 24.04's (held until the case lets it go), which the task job's
+// then waits for.
+test('ci-rehearsal.sh: two rehearsals at once make each image once, waiting only for the image they need', async () => {
+  const t = rehearsalDir();
+  const { setTimeout: pause } = await import('node:timers/promises');
+  try {
+    t.limits(36, 64);
+    const gate = join(t.dir, 'go');
+    const stub = t.runEnv({ BUILD_SLOW_22_04: '2', BUILD_GATED: '24.04', BUILD_GATE: gate });
+    // The launcher is there; the runner images aren't.
+    const script = readFileSync(join(SCRIPTS, 'ci-rehearsal.sh'), 'utf8');
+    const from = script.match(/^LAUNCHER_FROM=(\S+)$/m)[1], packages = script.match(/^LAUNCHER_PACKAGES="([^"]*)"$/m)[1];
+    const sum = createHash('sha256').update(from + ' ' + packages + '\n').digest('hex');
+    t.present('sb-rust-rehearsal/launcher:' + sum.slice(0, 12));
+    const start = (args, name) => {
+      const out = join(t.dir, name + '.out');
+      const child = spawn('bash', ['-c', 'exec bash scripts/ci-rehearsal.sh "$@" >"$0" 2>&1', out, ...args], { cwd: t.repo, env: stub });
+      const done = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+      return { out: () => (existsSync(out) ? readFileSync(out, 'utf8') : ''), done };
+    };
+    const task = start(['--arch', 'amd64'], 'task');
+    const containers = start(['--containers'], 'containers');
+    for (let n = 0; n < 400 && !/waiting for another rehearsal/.test(task.out()); n++) await pause(50);
+    writeFileSync(gate, '');
+    assert.equal(await task.done, 0, task.out());
+    assert.equal(await containers.done, 0, containers.out());
+    assert.match(task.out(), /waiting for another rehearsal to finish making sb-rust-rehearsal\/runner:24\.04-amd64-/, task.out());
+    assert.doesNotMatch(containers.out(), /waiting/, containers.out());
+    const builds = t.calls().filter((c) => /^run --init --name sb-rehearsal-build-/.test(c.args)).map((c) => c.args.match(/sb-rehearsal-build-\d+-(\S+)/)[1]);
+    assert.deepEqual(builds.sort(), ['22.04-amd64', '24.04-amd64', '26.04-amd64'], task.out() + containers.out());
+  } finally {
+    t.cleanup();
+  }
+});

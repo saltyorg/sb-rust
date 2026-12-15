@@ -5,6 +5,7 @@
 #
 #   scripts/ci-rehearsal.sh [--rebuild] [--arch amd64|arm64] [--base REV] [RUNNER...]
 #   scripts/ci-rehearsal.sh --containers [--tag VERSION] [--rebuild]
+#   scripts/ci-rehearsal.sh [--containers] --fits
 #
 # --containers rehearses release.yml's `containers` job instead (the
 # by-hand container suites a release runs: the completion shells, the
@@ -93,15 +94,45 @@
 # job's timeout-minutes is only printed.
 #
 # The containers run under Docker's own cgroups, outside a scope around
-# this script, so they are capped here: each on the first three quarters
-# of the host's CPUs, at the lowest CPU weight and I/O weight, with
-# SB_REHEARSAL_CPUS CPUs as its quota (by default the CPU quota of the
-# cgroup this script runs in, a systemd-run scope's, shared by the two
-# containers; without one, a quarter of the host's),
-# SB_REHEARSAL_MEMORY_GB of memory (the same, from its memory limit; a
-# quarter of the host's, 32
-# at most, by default) and no swap; two at once. Logs:
-# target/ci-rehearsal/<runner>.log.
+# this script, so they are capped here, each on the first three quarters
+# of the host's CPUs, at the lowest CPU weight and I/O weight, with no
+# swap. Their CPU quotas and memory limits add up to no more than the
+# limits of the cgroup this script runs in (a systemd-run scope's: the
+# lowest cpu.max and memory.max on its path), or without one, half the
+# host's CPUs and memory:
+# - the containers job's runner gets a small fixed share, 2 CPUs and
+#   4 GB: it drives, and builds and tests nothing itself. Its steps run
+#   rustup's toolchain install, cross's host side, the docker CLI, bash
+#   and job.py; every build and suite container they start (cross's
+#   production build, the journal example's cross build, the completion
+#   shells, the journal matrix, the install-script containers) runs in
+#   its Docker sidecar (DOCKER_HOST), in the sidecar's cgroup, nested
+#   under it. Decided as two CPUs, so the toolchain's unpack and a
+#   client don't wait on each other, and 4 GB, room for that unpack and
+#   the clients with no build in it;
+# - the task job's runners and the containers job's sidecar split the
+#   rest equally, 32 GB each at most: the sidecar is the containers
+#   job's runner-sized share, and takes what the equal split leaves over
+#   too, so never less than a task runner's. Their
+#   floor is decided as a GitHub-hosted runner's 4 CPUs and half its
+#   16 GB, 8 GB: 2 GB a CPU for the builds and the tests, the page
+#   cache past the limit reclaimed rather than ending the container.
+# The task job's runners run three at once (PARALLEL), so ci.yml's three
+# amd64 runners together; the containers job's runner runs with its
+# sidecar. A caller that runs more than one rehearsal at once in its
+# limits says how many runner-sized shares (SB_REHEARSAL_RUNNERS: task
+# runners and sidecars) and drivers (SB_REHEARSAL_DRIVERS: the containers
+# job's runners) share them in all, this run's own included (check.sh
+# full, the task job's and the containers job's together: four and one);
+# by default this run's own. When the runner-sized shares at once can't
+# each have their floor, this run's take the floor and fewer run at once,
+# the others' counted at their floor too; when not even one can, the
+# rehearsal can't run (2). SB_REHEARSAL_CPUS and SB_REHEARSAL_MEMORY_GB
+# set each runner-sized share instead (not below the floor). --fits
+# prints the split and exits 0 when every runner-sized share at once gets
+# its floor, 1 when not, running nothing. SB_REHEARSAL_CGROUP names
+# another cgroup directory to read the limits from (the floor guard's
+# tests). Logs: target/ci-rehearsal/<runner>.log.
 # Exit: 0 every runner passed, 1 one failed, 2 the rehearsal could not
 # run.
 set -euo pipefail
@@ -115,7 +146,14 @@ out=target/ci-rehearsal
 # ci.yml.
 LAUNCHER_FROM=ubuntu:26.04
 LAUNCHER_PACKAGES="qemu-user ca-certificates curl gpgv ubuntu-keyring python3 python3-yaml util-linux util-linux-extra"
-PARALLEL=2
+# The task job's runners at once: ci.yml's three amd64 runners together.
+PARALLEL=3
+# The containers' shares (above): the containers job's runner's, and the
+# floor of a runner-sized share (a task runner, the sidecar).
+DRIVER_CPUS=2
+DRIVER_GB=4
+RUNNER_MIN_CPUS=4
+RUNNER_MIN_GB=8
 
 die() {
   echo "ci-rehearsal: $*" >&2
@@ -159,7 +197,7 @@ containers_daemon() {
   docker volume create "$vol" >/dev/null || die "could not make the volume $vol"
   volumes+=("$vol")
   names+=("$base-seed")
-  docker run --rm -v "$vol:/home/runner" "${caps[@]}" --name "$base-seed" "${image_of[$label]}" true ||
+  docker run --rm -v "$vol:/home/runner" "${job_caps[@]}" --name "$base-seed" "${image_of[$label]}" true ||
     die "could not seed $vol from ${image_of[$label]}"
   docker volume create "$certs" >/dev/null || die "could not make the volume $certs"
   volumes+=("$certs")
@@ -171,7 +209,7 @@ containers_daemon() {
   # sits on, the host's or a container's, can't drive it; the runner gets
   # the client's certificate and key, read-only.
   docker run -d --privileged --name "$dind" --hostname docker --network "$net" --network-alias docker \
-    -e DOCKER_TLS_CERTDIR=/certs -v "$certs:/certs/client" "${caps[@]}" -v "$vol:/home/runner" "$DIND" >/dev/null ||
+    -e DOCKER_TLS_CERTDIR=/certs -v "$certs:/certs/client" "${sidecar_caps[@]}" -v "$vol:/home/runner" "$DIND" >/dev/null ||
     die "could not start $dind"
   for n in $(seq 1 120); do
     docker exec "$dind" docker info >/dev/null 2>&1 && break
@@ -196,6 +234,16 @@ containers_daemon() {
 # (REPOSITORY:PREFIX<hash>); the repository's other tags with the same
 # PREFIX and no further dash, older images of the same kind, go (left
 # when Docker refuses: an image another one was made from).
+#
+# The containers that make an image run with --init: an init as their
+# PID 1 passes on the SIGTERM their attached docker client passes on
+# (--sig-proxy), where a shell as PID 1 ignores it ("A process running
+# as PID 1 inside a container is treated specially by Linux: it ignores
+# any signal with the default action":
+# https://docs.docker.com/reference/cli/docker/container/run/#attach,
+# #init), so a stopped rehearsal ends its build and cleans up, not after
+# the build. The image saved is the same: the init is the container's
+# option, not its configuration's.
 commit_image() {
   local tag=$1 name=$2 repo prefix old
   docker commit "$name" "$tag" >/dev/null || die "could not save $tag"
@@ -210,18 +258,48 @@ commit_image() {
   done < <(docker images "$repo" --format '{{.Repository}}:{{.Tag}}')
 }
 
+# image_lock TAG: waits until no other rehearsal in this checkout is
+# making the image TAG, then holds it for this one, until image_unlock:
+# flock(1) on a file of the output directory, one per image
+# (https://man7.org/linux/man-pages/man1/flock.1.html). check.sh full
+# runs the task job's and the containers job's rehearsals at once, both
+# with ubuntu-24.04's runner, and two runs making one image would make it
+# twice and write the same build log; each run waits only for the images
+# it uses. An exit, die's included, closes the lock.
+image_lock() {
+  local file
+  file="$out/locks/${1//[:\/]/_}.lock"
+  mkdir -p "$out/locks"
+  exec {lock_fd}>"$file"
+  if ! flock -n "$lock_fd"; then
+    echo "ci-rehearsal: waiting for another rehearsal to finish making $1"
+    flock "$lock_fd" || die "could not lock $file"
+  fi
+}
+image_unlock() {
+  flock -u "$lock_fd"
+  exec {lock_fd}>&-
+}
+
 ensure_launcher() {
   if ((rebuild == 0)) && docker image inspect "$launcher" >/dev/null 2>&1; then return; fi
+  image_lock "$launcher"
+  # Made by another rehearsal while this one waited.
+  if ((rebuild == 0)) && docker image inspect "$launcher" >/dev/null 2>&1; then
+    image_unlock
+    return
+  fi
   local name="sb-rehearsal-build-$$-launcher" log="$out/launcher.build.log"
   names+=("$name")
   echo "ci-rehearsal: making $launcher ($log)"
-  docker run --name "$name" "${caps[@]}" -e DEBIAN_FRONTEND=noninteractive "$LAUNCHER_FROM" bash -c \
+  docker run --init --name "$name" "${caps[@]}" -e DEBIAN_FRONTEND=noninteractive "$LAUNCHER_FROM" bash -c \
     "apt-get update && apt-get install -y --no-install-recommends $LAUNCHER_PACKAGES && rm -rf /var/lib/apt/lists/*" \
     >"$log" 2>&1 || {
     tail -n 30 "$log" >&2
     die "could not make $launcher"
   }
   commit_image "$launcher" "$name"
+  image_unlock
 }
 
 # ensure_runner RELEASE ARCH: sets `image` to the runner image, made
@@ -232,15 +310,20 @@ ensure_runner() {
   local release=$1 arch=$2 name log status=0
   image="sb-rust-rehearsal/runner:$release-$arch-${runner_sum[$arch]}"
   if ((rebuild == 0)) && docker image inspect "$image" >/dev/null 2>&1; then return; fi
+  image_lock "$image"
+  if ((rebuild == 0)) && docker image inspect "$image" >/dev/null 2>&1; then
+    image_unlock
+    return
+  fi
   name="sb-rehearsal-build-$$-$release-$arch"
   log="$out/ubuntu-$release-$arch.build.log"
   names+=("$name")
   echo "ci-rehearsal: making $image ($log)"
   if [[ $arch == amd64 ]]; then
-    docker run --name "$name" "${caps[@]}" -v "$root/$here:/src:ro" "ubuntu:$release" \
+    docker run --init --name "$name" "${caps[@]}" -v "$root/$here:/src:ro" "ubuntu:$release" \
       bash /src/provision.sh "$release" "$arch" >"$log" 2>&1 || status=$?
   else
-    docker run --name "$name" "${caps[@]}" "${arm64_privileges[@]}" -v "$root/$here:/src:ro" "$launcher" \
+    docker run --init --name "$name" "${caps[@]}" "${arm64_privileges[@]}" -v "$root/$here:/src:ro" "$launcher" \
       bash -c "bash /src/rootfs.sh fetch $release $arch /rootfs && bash /src/rootfs.sh enter $arch /rootfs bash /src/provision.sh $release $arch" \
       >"$log" 2>&1 || status=$?
   fi
@@ -249,6 +332,7 @@ ensure_runner() {
     die "could not make $image"
   fi
   commit_image "$image" "$name"
+  image_unlock
 }
 
 # The runners' /etc/resolv.conf, made first in each runner's container:
@@ -284,10 +368,10 @@ run_one() {
     ${tag:+--tag "$tag"})
   inner="$(printf '%q ' "${layout_cmd[@]}") || exit 2; $(printf '%q ' "${test_cmd[@]}") && $(printf '%q ' "${job_cmd[@]}")"
   if [[ ${arch_of[$label]} == amd64 ]]; then
-    docker run --rm --init --name "$name" --hostname rehearsal "${caps[@]}" "${amd64_privileges[@]}" \
+    docker run --rm --init --name "$name" --hostname rehearsal "${job_caps[@]}" "${amd64_privileges[@]}" \
       "${daemon_args[@]}" -v "$root:/src:ro" "${git_mount[@]}" "${image_of[$label]}" bash -c "$inner"
   else
-    docker run --rm --init --name "$name" --hostname rehearsal "${caps[@]}" "${arm64_privileges[@]}" \
+    docker run --rm --init --name "$name" --hostname rehearsal "${job_caps[@]}" "${arm64_privileges[@]}" \
       -v "$root:/src:ro" "${git_mount[@]}" -e ROOTFS_BINDS="${git_common:-}" "${image_of[$label]}" \
       bash "/src/$here/rootfs.sh" enter arm64 /rootfs bash -c "$inner"
   fi
@@ -323,6 +407,7 @@ main() {
   cd "$root"
   rebuild=0
   containers=0
+  local fits_only=0
   # The containers job's logs apart from the task job's.
   log_prefix=''
   tag=''
@@ -331,6 +416,7 @@ main() {
     case $1 in
     --rebuild) rebuild=1 ;;
     --containers) containers=1 ;;
+    --fits) fits_only=1 ;;
     --tag)
       [[ ${2:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || die "--tag takes a release tag (1.0.0, 1.0.0-rc.1)"
       tag=$2
@@ -369,37 +455,94 @@ main() {
   elif [[ -n $tag ]]; then
     die "--tag goes with --containers"
   fi
-  [[ $(uname -m) == x86_64 ]] || die "runs on an x86_64 host (arm64 is emulated from there)"
-  command -v docker >/dev/null || die "docker not installed"
-
-  # The caps (CLAUDE.md, Running things), from this host's size.
-  local cpus_all pinned quota mem_gb
+  # The caps (CLAUDE.md, Running things; above), from this host's size and
+  # the caller's limits: cgroup v2's cpu.max ("QUOTA PERIOD" or "max
+  # PERIOD") and memory.max ("max" or bytes). Docker's cgroups are outside
+  # the caller's, so the containers' caps are what keeps them within it.
+  # https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files
+  local cpus_all pinned total_cpus='' total_gb='' cg max period runners drivers own_runners own_drivers
   cpus_all=$(nproc --all)
   pinned=$((cpus_all * 3 / 4))
   ((pinned >= 1)) || pinned=1
-  quota=$((cpus_all / 4))
-  mem_gb=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024 / 1024 / 4))
-  # The caller's own limits, when it runs in a capped cgroup (cgroup v2's
-  # cpu.max, "QUOTA PERIOD" or "max PERIOD", and memory.max), shared by
-  # the containers at once: Docker's cgroups are outside it.
-  # https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files
-  local cg max period
-  cg=/sys/fs/cgroup$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)
-  if read -r max period <"$cg/cpu.max" 2>/dev/null && [[ $max =~ ^[0-9]+$ && $period =~ ^[1-9][0-9]*$ ]]; then
-    quota=$((max / period / PARALLEL))
+  # The lowest limit on the path from this script's cgroup up to the root
+  # bounds it, as std's available_parallelism reads the quota
+  # (https://doc.rust-lang.org/std/thread/fn.available_parallelism.html).
+  cg=${SB_REHEARSAL_CGROUP:-/sys/fs/cgroup$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)}
+  while :; do
+    if read -r max period <"$cg/cpu.max" 2>/dev/null && [[ $max =~ ^[0-9]+$ && $period =~ ^[1-9][0-9]*$ ]]; then
+      max=$((max / period))
+      if [[ -z $total_cpus ]] || ((max < total_cpus)); then total_cpus=$max; fi
+    fi
+    if read -r max <"$cg/memory.max" 2>/dev/null && [[ $max =~ ^[0-9]+$ ]]; then
+      max=$((max / 1024 / 1024 / 1024))
+      if [[ -z $total_gb ]] || ((max < total_gb)); then total_gb=$max; fi
+    fi
+    [[ -f $cg/../cgroup.controllers ]] || break
+    cg=$(cd "$cg/.." && pwd)
+  done
+  # Without a capped cgroup, two quarters of the host in all.
+  total_cpus=${total_cpus:-$((cpus_all / 2))}
+  total_gb=${total_gb:-$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024 / 1024 / 2))}
+  if ((containers)); then own_runners=1 own_drivers=1; else own_runners=$PARALLEL own_drivers=0; fi
+  runners=${SB_REHEARSAL_RUNNERS:-$own_runners}
+  drivers=${SB_REHEARSAL_DRIVERS:-$own_drivers}
+  [[ $runners =~ ^[1-9][0-9]*$ ]] || die "SB_REHEARSAL_RUNNERS is a whole number of runner-sized shares, 1 or more"
+  [[ $drivers =~ ^(0|[1-9][0-9]*)$ ]] || die "SB_REHEARSAL_DRIVERS is a whole number of drivers"
+  ((runners >= own_runners && drivers >= own_drivers)) ||
+    die "SB_REHEARSAL_RUNNERS and SB_REHEARSAL_DRIVERS count this run's own too ($own_runners and $own_drivers)"
+  local spare_cpus=$((total_cpus - drivers * DRIVER_CPUS)) spare_gb=$((total_gb - drivers * DRIVER_GB))
+  local runner_cpus=$((spare_cpus / runners)) runner_gb=$((spare_gb / runners)) fits=1 at_once
+  ((runner_gb <= 32)) || runner_gb=32
+  # The sidecar, where the containers job's builds and suites run, takes
+  # what the equal split leaves over too, 32 GB at most: never less than
+  # a task runner.
+  local sidecar_cpus=$((spare_cpus - (runners - 1) * runner_cpus)) sidecar_gb=$((spare_gb - (runners - 1) * runner_gb))
+  ((sidecar_gb <= 32)) || sidecar_gb=32
+  local split="of $total_cpus CPUs and $total_gb GB, $runners runner-sized share(s) at $runner_cpus CPUs and $runner_gb GB each"
+  ((containers == 0)) || split+=", the sidecar's at $sidecar_cpus CPUs and $sidecar_gb GB"
+  ((drivers == 0)) || split+=", $drivers driver(s) at $DRIVER_CPUS CPUs and $DRIVER_GB GB"
+  if ((runner_cpus < RUNNER_MIN_CPUS || runner_gb < RUNNER_MIN_GB)); then
+    fits=0
+    split+="; below a runner's floor of $RUNNER_MIN_CPUS CPUs and $RUNNER_MIN_GB GB"
   fi
-  if read -r max <"$cg/memory.max" 2>/dev/null && [[ $max =~ ^[0-9]+$ ]]; then
-    mem_gb=$((max / 1024 / 1024 / 1024 / PARALLEL))
+  if ((fits_only)); then
+    echo "ci-rehearsal: $split"
+    ((fits)) && exit 0
+    exit 1
   fi
-  ((quota >= 1)) || quota=1
-  ((mem_gb <= 32)) || mem_gb=32
-  quota=${SB_REHEARSAL_CPUS:-$quota}
-  mem_gb=${SB_REHEARSAL_MEMORY_GB:-$mem_gb}
-  [[ $quota =~ ^[1-9][0-9]*$ && $mem_gb =~ ^[1-9][0-9]*$ ]] ||
+  if ((fits == 0)); then
+    # Every runner at its floor, the others' too: as many of this run's
+    # at once as the rest leaves room for.
+    at_once=$((spare_cpus / RUNNER_MIN_CPUS))
+    ((spare_gb / RUNNER_MIN_GB >= at_once)) || at_once=$((spare_gb / RUNNER_MIN_GB))
+    at_once=$((at_once - (runners - own_runners)))
+    ((at_once <= own_runners)) || at_once=$own_runners
+    ((at_once >= 1)) || die "$split: not even one runner gets it"
+    runner_cpus=$RUNNER_MIN_CPUS runner_gb=$RUNNER_MIN_GB sidecar_cpus=$RUNNER_MIN_CPUS sidecar_gb=$RUNNER_MIN_GB
+    PARALLEL=$at_once
+    split+="; $at_once at once at the floor"
+  fi
+  runner_cpus=${SB_REHEARSAL_CPUS:-$runner_cpus} sidecar_cpus=${SB_REHEARSAL_CPUS:-$sidecar_cpus}
+  runner_gb=${SB_REHEARSAL_MEMORY_GB:-$runner_gb} sidecar_gb=${SB_REHEARSAL_MEMORY_GB:-$sidecar_gb}
+  [[ $runner_cpus =~ ^[1-9][0-9]*$ && $runner_gb =~ ^[1-9][0-9]*$ ]] ||
     die "SB_REHEARSAL_CPUS and SB_REHEARSAL_MEMORY_GB are whole numbers"
-  ((mem_gb >= 4)) || die "a rehearsal needs 4 GB of memory at least"
-  caps=(--cpuset-cpus="0-$((pinned - 1))" --cpus="$quota" --cpu-shares=2 --blkio-weight=10
-    --memory="${mem_gb}g" --memory-swap="${mem_gb}g" --ulimit nofile=65536:65536)
+  ((runner_cpus >= RUNNER_MIN_CPUS && runner_gb >= RUNNER_MIN_GB)) ||
+    die "a runner needs $RUNNER_MIN_CPUS CPUs and $RUNNER_MIN_GB GB at least"
+  echo "ci-rehearsal: $split"
+  [[ $(uname -m) == x86_64 ]] || die "runs on an x86_64 host (arm64 is emulated from there)"
+  command -v docker >/dev/null || die "docker not installed"
+  # caps: a runner-sized share (the image builds, the task job's
+  # runners); sidecar_caps: the containers job's sidecar's; job_caps: the
+  # job's own runner, the small driver share for the containers job.
+  caps=(--cpuset-cpus="0-$((pinned - 1))" --cpus="$runner_cpus" --cpu-shares=2 --blkio-weight=10
+    --memory="${runner_gb}g" --memory-swap="${runner_gb}g" --ulimit nofile=65536:65536)
+  sidecar_caps=(--cpuset-cpus="0-$((pinned - 1))" --cpus="$sidecar_cpus" --cpu-shares=2 --blkio-weight=10
+    --memory="${sidecar_gb}g" --memory-swap="${sidecar_gb}g" --ulimit nofile=65536:65536)
+  job_caps=("${caps[@]}")
+  if ((containers)); then
+    job_caps=(--cpuset-cpus="0-$((pinned - 1))" --cpus="$DRIVER_CPUS" --cpu-shares=2 --blkio-weight=10
+      --memory="${DRIVER_GB}g" --memory-swap="${DRIVER_GB}g" --ulimit nofile=65536:65536)
+  fi
   # amd64: the capabilities of the runner's root that the job uses:
   # check.sh's sandbox makes mounts and namespaces (unshare, mount, ip:
   # CAP_SYS_ADMIN and CAP_NET_ADMIN, with which Docker's seccomp profile
