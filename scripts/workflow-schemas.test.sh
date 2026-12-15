@@ -6,7 +6,7 @@
 # workflow-level `cache-mode`, a `$/` self-repository action, the 26.04
 # runner labels), and fails once one key or value is broken.
 # check-jsonschema's built-in schemas:
-# https://github.com/python-jsonschema/check-jsonschema/blob/0.39.0/docs/usage.rst#builtin-schema-choices
+# https://github.com/python-jsonschema/check-jsonschema/blob/0.40.0/docs/usage.rst#builtin-schema-choices
 set -euo pipefail
 
 dir=$(mktemp -d)
