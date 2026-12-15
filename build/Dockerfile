@@ -5,11 +5,11 @@
 # toolchain mounted:
 # https://github.com/cross-rs/cross/blob/v0.2.5/docs/cross_toml.md#targettargetdockerfile
 # Pinned by digest (sb-L8): a tag can be moved to another image, a digest
-# can't. It is the multi-architecture index's digest of ubuntu:22.04 as
-# pulled on 2026-11-18 (image created 2026-11-10). It is bumped by hand
-# (or by Renovate once configured), with build/qemu.Dockerfile's beside it.
+# can't. It is the multi-architecture index's digest of ubuntu:22.04,
+# which Renovate moves with build/qemu.Dockerfile's beside it, the tag
+# never (ADR-026).
 # https://docs.docker.com/reference/dockerfile/#from
-FROM ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c
+FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 ARG DEBIAN_FRONTEND=noninteractive
 # gcc and libc6-dev: the C compiler and glibc headers aws-lc-sys builds
 # with, and the linker cargo calls (`cc`).
