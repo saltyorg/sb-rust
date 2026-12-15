@@ -361,10 +361,13 @@ fn output(failure: &sb_toilet::Failure) -> String {
 }
 
 /// sb-go's `GenerateBanner`: toilet's title, boxed unless the type is
-/// `none`.
+/// `none`. The title goes after `--`, so one that starts with `-` is
+/// drawn rather than read as an option (Difference 45); a failure still
+/// names the command as sb-go ran it, without the `--`.
 fn title(banner: &Banner, tools: &Tools, colour: bool, warnings: &mut Vec<String>) -> String {
     let args = vec!["-f".to_owned(), banner.font.clone(), banner.title.clone()];
-    let drawn = match sb_toilet::run(&args, b"", &tools.fonts) {
+    let run = ["-f", banner.font.as_str(), "--", banner.title.as_str()];
+    let drawn = match sb_toilet::run(&run, b"", &tools.fonts) {
         Ok(out) => String::from_utf8_lossy(&out).into_owned(),
         Err(failure) => {
             tracing::info!(detail = %failure.detail(), "toilet's port didn't draw the title");
@@ -558,6 +561,22 @@ mod tests {
             let drawn = drawn(&titled(kind), &host).await;
             assert_eq!(drawn.text, "Saltbox\n\n", "{kind:?}");
             assert_eq!(drawn.warnings, Vec::<String>::new());
+        }
+    }
+
+    /// A title that starts with `-` is drawn as written, never read as one
+    /// of toilet's options (Difference 45).
+    #[tokio::test]
+    async fn a_title_starting_with_a_dash_is_drawn_as_written() {
+        let host = Host::new();
+        for title in ["-h", "--version", "--", "-w 1", "--- Saltbox ---"] {
+            let banner = Banner {
+                title: title.into(),
+                ..titled("none")
+            };
+            let drawn = drawn(&banner, &host).await;
+            assert_eq!(drawn.text, format!("{title}\n\n"), "{title:?}");
+            assert_eq!(drawn.warnings, Vec::<String>::new(), "{title:?}");
         }
     }
 

@@ -165,6 +165,10 @@ listed below.
        <font> <title> | boxes -d <type> -a hc -p h8`, argument for
        argument, so a title that starts with `-` still reads as an
        option.*
+     - *Amended 2026-12-15 (Difference 45): the title is
+       `sb_toilet::run(["-f", <font>, "--", <title>])`, so a title that
+       starts with `-` is drawn as written. A failure's message still
+       names `toilet -f <font> <title>`, as sb-go ran it.*
      - *A banner file with `--banner-file-toilet` is
        `sb_toilet::run(<shlex's words>, <the file's bytes>)`.*
      - *"The program is missing" becomes "its files aren't there":
@@ -943,6 +947,14 @@ they hold for sb-go too, which ran the same programs.
     boxes config file found, using toilet only`: no command runs any
     more, and installing `toilet` alone doesn't bring `ivrit`, which is
     figlet's.
+45. **A title that starts with `-` is drawn as written** (2026-12-15).
+    sb-go ran `toilet -f <font> <title>` with no `--`, so toilet read
+    such a title as its options: `--title -h` printed toilet's help as
+    the banner, `--title -v` its version, and `--title "--- Saltbox
+    ---"` failed as an unknown option, leaving the fallback banner. sb
+    passes `--` before the title. No title drew a banner through an
+    option: the title is one argument, so an option in it leaves toilet
+    no text to draw.
 
 ### Scope
 

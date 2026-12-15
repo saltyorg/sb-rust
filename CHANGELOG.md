@@ -100,6 +100,9 @@ are tagged `X.Y.Z-rc.N`.
   time and keeps its place when a burst fills a poll, where it read the
   whole backlog's list at once and, after a full poll, walked the list
   from its start again: a large burst slowed each poll down.
+- **`sb motd --title`** draws a title that starts with `-` as written
+  (`--- Saltbox ---`, `-h`), where it was read as one of toilet's
+  options and printed toilet's help or the fallback banner.
 
 ## [1.0.0] - 2026-12-15
 
