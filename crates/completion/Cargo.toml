@@ -12,7 +12,7 @@ publish.workspace = true
 clap.workspace = true
 # The engine and the shells' registration stubs: `unstable-dynamic`,
 # pinned exactly (ADR-001; completion spec, decision 1).
-clap_complete = { version = "=4.6.11", features = ["unstable-dynamic"] }
+clap_complete = { version = "=4.6.12", features = ["unstable-dynamic"] }
 # The Saltbox root and the inventory's appdata root (the cache's keys).
 sb-cli-core.workspace = true
 # The tag cache's reader (`TagCache::load`, `cached_tags`).
