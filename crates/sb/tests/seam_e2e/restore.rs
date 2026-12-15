@@ -79,6 +79,11 @@ impl World {
     /// `sb restore <args>` with no controlling terminal (`setsid -w`),
     /// `stdin` on its standard input.
     fn run(&self, args: &[&str], stdin: &[u8]) -> Output {
+        self.run_with(args, stdin, &[])
+    }
+
+    /// As [`World::run`], with `extra` set in sb's environment last.
+    fn run_with(&self, args: &[&str], stdin: &[u8], extra: &[(&str, &str)]) -> Output {
         let mut cmd = Command::new("setsid");
         common::apply_sb_env(&mut cmd);
         for (k, v) in self.envs() {
@@ -95,6 +100,7 @@ impl World {
         ] {
             cmd.env_remove(var);
         }
+        cmd.envs(extra.iter().copied());
         cmd.arg("-w")
             .arg(env!("CARGO_BIN_EXE_sb"))
             .arg("restore")
@@ -128,6 +134,38 @@ fn both(out: &Output) -> String {
 
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).expect("metadata").mode() & 0o7777
+}
+
+/// A proxy in the environment is not used for the loopback service: the
+/// request goes to it directly (reqwest reads `HTTP_PROXY` with no
+/// loopback exemption of its own, so a host with a proxy set would send
+/// a local debugging service's requests, and the key in their path, to
+/// the proxy).
+#[test]
+fn a_loopback_service_is_reached_without_the_proxy() {
+    if !root_gate::requested() {
+        return;
+    }
+    let world = World::new();
+    world.serve("settings.yml", Reply::Body(fixture("settings.yml.enc")));
+    // Port 0 can't be connected to: a request sent to the proxy fails.
+    let proxy = "http://127.0.0.1:0";
+    let out = world.run_with(
+        &["--user", USER, "--password-file", "-"],
+        format!("{PASSWORD}\n").as_bytes(),
+        &[
+            ("HTTP_PROXY", proxy),
+            ("http_proxy", proxy),
+            ("ALL_PROXY", proxy),
+            ("all_proxy", proxy),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", both(&out));
+    assert!(
+        stdout(&out).contains("settings.yml         [DONE]\n"),
+        "{}",
+        both(&out)
+    );
 }
 
 /// Every outcome in one run: two files restored, a 404 and a redirect

@@ -130,7 +130,7 @@ pub async fn restore(
     shutdown: &Shutdown,
 ) -> anyhow::Result<()> {
     let base = base.trim_end_matches('/');
-    let client = client(user_agent)?;
+    let client = client(user_agent, http_allowed(base)?)?;
     // Both flags given: the line form, screen or not (decision 32).
     let given = args.user.as_deref().filter(|user| !user.is_empty());
     let password = if terminal {
@@ -345,25 +345,78 @@ async fn fetch_all(
     Some(restored)
 }
 
+/// Whether `base` may be plain `http`: only an `http` URL whose host is
+/// loopback (`localhost`, 127.0.0.0/8 or `::1`), which only
+/// `SB_RESTORE_URL` can give (the ops spec: tests and debugging); any
+/// other base gets an `https`-only client, [`SERVICE`] included. The host
+/// is url's typed one (`Url::host`: a domain, or an IPv4 or IPv6 address
+/// in its parsed form;
+/// <https://docs.rs/url/2.5.9/url/struct.Url.html#method.host>), and
+/// loopback is std's
+/// (<https://doc.rust-lang.org/std/net/enum.IpAddr.html#method.is_loopback>).
+/// A base that doesn't parse gets the `https`-only client; its requests
+/// fail as before.
+///
+/// # Errors
+///
+/// An `http` base on any other host, naming the rule; its credentials
+/// and secret query values are not shown (config's `loggable_url`).
+fn http_allowed(base: &str) -> anyhow::Result<bool> {
+    let Ok(url) = url::Url::parse(base) else {
+        return Ok(false);
+    };
+    if url.scheme() != "http" {
+        return Ok(false);
+    }
+    let loopback = match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost",
+        Some(url::Host::Ipv4(ip)) => std::net::IpAddr::from(ip).is_loopback(),
+        Some(url::Host::Ipv6(ip)) => std::net::IpAddr::from(ip).is_loopback(),
+        None => false,
+    };
+    if loopback {
+        return Ok(true);
+    }
+    anyhow::bail!(
+        "SB_RESTORE_URL {}: plain http is allowed only to a loopback host \
+         (localhost, 127.0.0.0/8 or ::1); use https for any other",
+        sb_config::http::loggable_url(base)
+    )
+}
+
 /// The service's client: `TIMEOUT` per request, `user_agent`, no
-/// redirects (difference 13), reqwest's own proxy handling
+/// redirects (difference 13), `https` only unless `http_allowed` (a
+/// loopback base, reached directly, never through a proxy), else
+/// reqwest's own proxy handling
 /// (<https://docs.rs/reqwest/0.13.5/reqwest/struct.ClientBuilder.html>,
-/// <https://docs.rs/reqwest/0.13.5/reqwest/redirect/struct.Policy.html#method.none>).
-fn client(user_agent: &str) -> anyhow::Result<reqwest::Client> {
-    reqwest::Client::builder()
+/// <https://docs.rs/reqwest/0.13.5/reqwest/redirect/struct.Policy.html#method.none>,
+/// <https://docs.rs/reqwest/0.13.5/reqwest/struct.ClientBuilder.html#method.https_only>),
+/// as bench's network client.
+fn client(user_agent: &str, http_allowed: bool) -> anyhow::Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
         .timeout(TIMEOUT)
         .user_agent(user_agent)
         .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|err| {
-            // A missing CA bundle is said with its fix (cli-core's `tls`).
-            let why = if sb_cli_core::tls::is_missing_ca(&err) {
-                sb_cli_core::tls::MISSING_CA.to_owned()
-            } else {
-                error_chain(&err.without_url())
-            };
-            anyhow::anyhow!("can't build the HTTP client: {why}")
-        })
+        .https_only(!http_allowed);
+    // A loopback base goes to it directly: reqwest reads `HTTP_PROXY` and
+    // `ALL_PROXY` with no loopback exemption of its own (hyper-util's
+    // `Matcher::from_system`), which would send a local service's
+    // requests, the key in their path, to the proxy
+    // (<https://docs.rs/reqwest/0.13.5/reqwest/struct.ClientBuilder.html#method.no_proxy>).
+    let builder = if http_allowed {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    builder.build().map_err(|err| {
+        // A missing CA bundle is said with its fix (cli-core's `tls`).
+        let why = if sb_cli_core::tls::is_missing_ca(&err) {
+            sb_cli_core::tls::MISSING_CA.to_owned()
+        } else {
+            error_chain(&err.without_url())
+        };
+        anyhow::anyhow!("can't build the HTTP client: {why}")
+    })
 }
 
 /// The URL as the run log may show it: the key redacted (ops spec,
@@ -481,7 +534,7 @@ mod tests {
     #[test]
     fn without_ca_certificates_the_client_says_so() {
         if let Some(ran) = std::env::var_os(NO_CA_CHILD) {
-            let Err(err) = client("sb/1") else {
+            let Err(err) = client("sb/1", false) else {
                 panic!("the client was built");
             };
             assert_eq!(
@@ -540,7 +593,7 @@ mod tests {
             "/full",
             crate::testing::restore::Reply::Body(vec![b'x'; MAX_BODY]),
         );
-        let client = client("sb-test").expect("client");
+        let client = client("sb-test", true).expect("client");
         let get = async |path: &str| {
             let url = format!("{}{path}", service.url());
             body(client.get(url).send().await.expect("answered")).await
@@ -552,6 +605,108 @@ mod tests {
             format!("the file is over {MAX_BODY} bytes")
         );
         assert_eq!(get("/full").await.expect("full").len(), MAX_BODY);
+    }
+
+    /// An override to plain http on a host that isn't loopback is
+    /// refused before anything is asked or sent, with the rule.
+    #[tokio::test]
+    async fn plain_http_to_another_host_is_refused() {
+        let dir = tempfile::tempdir().expect("dir");
+        let password = dir.path().join("password");
+        std::fs::write(&password, "x").expect("password");
+        let root = dir.path().join("saltbox");
+        let args = RestoreArgs {
+            user: Some("someone".into()),
+            password_file: Some(password),
+        };
+        for base in [
+            "http://fake.test",
+            "http://user:secret@192.0.2.1:8080/",
+            "http://127.0.0.1.example.test",
+            "http://[2001:db8::1]",
+        ] {
+            let err = restore(&args, &root, base, "sb/test", false, &Shutdown::new())
+                .await
+                .expect_err(base);
+            let text = err.to_string();
+            assert!(
+                text.starts_with("SB_RESTORE_URL ")
+                    && text.ends_with(
+                        ": plain http is allowed only to a loopback host \
+                         (localhost, 127.0.0.0/8 or ::1); use https for any other"
+                    ),
+                "{text}"
+            );
+            assert!(!text.contains("secret"), "{text}");
+        }
+        assert!(!root.exists(), "nothing placed");
+    }
+
+    /// Plain http reaches a loopback fake, IPv4 and IPv6, as sb's
+    /// end-to-end tests reach theirs.
+    #[tokio::test]
+    async fn plain_http_reaches_a_loopback_host() {
+        for ip in [
+            std::net::Ipv4Addr::LOCALHOST.into(),
+            std::net::Ipv6Addr::LOCALHOST.into(),
+        ] {
+            let service = crate::testing::restore::RestoreService::start_on(ip).expect("fake");
+            service.reply(
+                "/plain",
+                crate::testing::restore::Reply::Body(b"ok".to_vec()),
+            );
+            let allowed = http_allowed(service.url()).expect("loopback");
+            let client = client("sb-test", allowed).expect("client");
+            let url = format!("{}/plain", service.url());
+            let answered = client.get(&url).send().await.expect(&url);
+            assert_eq!(body(answered).await.expect(&url), b"ok");
+        }
+    }
+
+    /// Plain http only to a loopback host; https to any host, the
+    /// service's own included, gets the https-only client; so does a base
+    /// that isn't a URL.
+    #[test]
+    fn only_a_loopback_host_allows_plain_http() {
+        for base in [
+            "http://localhost:0",
+            "http://LocalHost",
+            "http://127.0.0.1:8080",
+            "http://127.1.2.3/",
+            "http://[::1]:9",
+            "http://user:pw@127.0.0.1",
+        ] {
+            assert!(http_allowed(base).expect(base), "{base}");
+        }
+        for base in [
+            SERVICE,
+            "https://other.test",
+            "https://127.0.0.1",
+            "not a url",
+        ] {
+            assert!(!http_allowed(base).expect(base), "{base}");
+        }
+        for base in [
+            "http://fake.test",
+            "http://localhost.example.test",
+            "http://[::ffff:192.0.2.1]",
+            "http://0.0.0.0",
+        ] {
+            assert!(http_allowed(base).is_err(), "{base}");
+        }
+    }
+
+    /// The service's own client speaks https only: a plain-http URL is
+    /// refused before any connection is made.
+    #[tokio::test]
+    async fn the_services_client_refuses_plain_http() {
+        let client = client("sb-test", http_allowed(SERVICE).expect("https")).expect("client");
+        let err = client
+            .get("http://127.0.0.1:9/load/key/settings.yml")
+            .send()
+            .await
+            .expect_err("refused");
+        assert!(err.is_builder(), "{err:?}");
     }
 
     /// The run log's URL: the key and the base's credentials and secret
@@ -597,11 +752,12 @@ mod tests {
         };
         let shutdown = Shutdown::new();
         shutdown.token().cancel();
-        // A base nothing listens on: the loop must stop before any request.
+        // A base nothing can listen on: the loop must stop before any
+        // request.
         let restored = restore(
             &args,
             &root,
-            "http://unused.invalid",
+            "http://localhost:0",
             "sb/test",
             false,
             &shutdown,

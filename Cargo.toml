@@ -150,6 +150,9 @@ tracing = "0.1.44"
 tracing-log = { version = "0.2.0", default-features = false, features = ["std", "log-tracer"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "tracing-log"] }
 unicode-width = "0.2.3"
+# A URL's typed host (`Url::host`): restore's loopback check. reqwest's
+# own URL type, already in the lockfile.
+url = "2.5.9"
 # Unicode's Grapheme_Extend and Default_Ignorable_Code_Point, which std
 # doesn't expose: sb's escapers keep a combining mark with its base
 # character (plan decision 40). ICU4X, in the tree already through url's

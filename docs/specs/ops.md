@@ -460,13 +460,20 @@ decision 7):
   hetzner_vlan.yml localhost.yml motd.yml providers.yml rclone.conf
   settings.yml`;
 - one reqwest client: 30 s per request, a `User-Agent` of
-  `sb/<version>`, **no redirects** (difference 13);
+  `sb/<version>`, **no redirects** (difference 13), `https` only
+  (*amended 2026-12-15*; plain `http` only for an `SB_RESTORE_URL` base
+  on a loopback host, below);
 - a non-200 answer is `[IGNORED]` (how a file that was never uploaded
   shows); a transport error, a body over 16 MiB, a missing `Salted__`
   header, or a decryption failure is `[FAIL]`;
 - the base URL follows `SB_RESTORE_URL` when set (tests and debugging;
-  `http://` allowed; sudo's relaunch drops it), as config's
-  `SB_DOCKERHUB_URL`.
+  sudo's relaunch drops it), as config's `SB_DOCKERHUB_URL`.
+  *Amended 2026-12-15:* `http://` only when its host is loopback
+  (`localhost`, 127.0.0.0/8 or `::1`); any other `http://` base is
+  refused before anything is asked, with that rule, and any other base
+  gets the `https`-only client. A loopback base is reached directly,
+  never through `HTTP_PROXY` or `ALL_PROXY` (reqwest has no loopback
+  exemption of its own).
 
 **Decryption:** OpenSSL's `enc -aes-256-cbc -pbkdf2` format, which the
 backup role writes with OpenSSL 3's defaults:

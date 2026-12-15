@@ -17,6 +17,9 @@ are tagged `X.Y.Z-rc.N`.
   against the release's digest before running it, and refuses a release
   without one. `--repair` refuses a release older than the installed sb,
   except going from a prerelease to the release channel.
+- **`SB_RESTORE_URL` takes plain `http://` only for a loopback host**
+  (`localhost`, 127.0.0.0/8 or `::1`), which sb reaches directly, never
+  through a proxy; any other host needs `https://`.
 
 ### Fixed
 

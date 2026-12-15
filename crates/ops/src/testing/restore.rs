@@ -10,7 +10,7 @@
 //! no cut connection.
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
@@ -72,14 +72,24 @@ fn lock(script: &Mutex<Script>) -> std::sync::MutexGuard<'_, Script> {
 }
 
 impl RestoreService {
-    /// Start a fake on a free loopback port.
+    /// Start a fake on a free IPv4 loopback port.
     ///
     /// # Errors
     ///
     /// The I/O error when the port can't be bound, or the fake's thread
     /// or runtime can't start.
     pub fn start() -> std::io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        Self::start_on(Ipv4Addr::LOCALHOST.into())
+    }
+
+    /// Start a fake on a free port of `ip` (`::1` gives
+    /// `http://[::1]:<port>`).
+    ///
+    /// # Errors
+    ///
+    /// As [`RestoreService::start`].
+    pub fn start_on(ip: IpAddr) -> std::io::Result<Self> {
+        let listener = TcpListener::bind((ip, 0))?;
         listener.set_nonblocking(true)?;
         let url = format!("http://{}", listener.local_addr()?);
         let script = Arc::new(Mutex::new(Script::default()));

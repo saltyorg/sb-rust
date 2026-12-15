@@ -112,6 +112,9 @@ tempfile.workspace = true
 # restore's fetch (ops spec, "Protocol"): one client, no redirects; tokio's
 # `select!` stops it on a first signal. bench's icanhazip and ipinfo.
 reqwest.workspace = true
+# An `SB_RESTORE_URL` base's host, typed (`Url::host`), for the loopback
+# rule on plain http.
+url.workspace = true
 # X25519MLKEM768 offered first (ADR-027's amendment): reqwest's rustls
 # leaves the feature off.
 rustls = { workspace = true, features = ["prefer-post-quantum"] }
