@@ -7,10 +7,15 @@
 # release lists (fresh and --repair), an existing Saltbox root, the
 # options (-b as one argument to `sb setup`, -v not passed, a missing -b
 # value, an unknown option, -h), `sb setup`'s stdin and exit code, the
-# tag from the proxy or GitHub (an invalid one refused, a broken transfer's
-# partial body never parsed), the pinned
-# download URL, curl's https-only flags, and the downloaded file's checks
-# (size, ELF, the version line on stdout matching the tag, stderr aside).
+# tag from the proxy or GitHub (an invalid one refused, a broken
+# transfer's partial body never parsed; the release JSON parsed, never
+# matched as text; the channel's asset's digest, a proxy answer without
+# one asked of GitHub, a release without one refused), the required
+# commands, the pinned download URL, curl's https-only flags, the
+# downloaded file's checks (size, its SHA-256 against the digest before
+# anything parses it or it is made executable, ELF, the version line on
+# stdout matching the tag, stderr aside), --repair's refusal of an older
+# release, and the staging under a mktemp name.
 #
 #   install/tests/policy.sh
 #
@@ -62,6 +67,7 @@ run_main() {
   (
     OS_RELEASE_FILE="$dir/os-release"
     SALTBOX_ROOT="$dir/saltbox"
+    INSTALL_PATH="$dir/installed-sb"
     TEMP_DIR=""
     trace() { echo "$1" >>"$dir/trace"; }
     check_privileges() { trace check_privileges; }
@@ -262,6 +268,23 @@ grep -Fq "Setup command failed" "$d/stderr" || fail "setup-fails: $(cat "$d/stde
 # after part of the body arrived prints it and exits non-zero, as curl's
 # 18 and wget's 4 do). The bodies are files, $dir/proxy.body and
 # $dir/github.body, which a case can replace.
+# An invented asset digest: `sha256:` and the SHA-256 of the text `$1`.
+digest_of() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"; }
+# A release's JSON object: tag `$1`, its beta and stable assets (the beta
+# one listed first) with the digests of `beta-$1` and `stable-$1`.
+release_json() {
+  printf '{"tag_name":"%s","assets":[{"name":"sb_linux_amd64_beta","digest":"%s"},{"name":"sb_linux_amd64","digest":"%s"}]}' \
+    "$1" "$(digest_of "beta-$1")" "$(digest_of "stable-$1")"
+}
+# A release list of the tags given, each as release_json makes it.
+release_list() {
+  local tag sep="" out="["
+  for tag in "$@"; do
+    out+="$sep$(release_json "$tag")"
+    sep=","
+  done
+  printf '%s]' "$out"
+}
 stub_fetch() {
   local dir="$1" name
   mkdir -p "$dir/bin"
@@ -289,15 +312,16 @@ latest_in() {
 }
 for tool in curl wget; do
   d=$(world "tag-proxy-$tool" 24.04)
-  stub_fetch "$d" '{"tag_name":"v1.2.3","name":"x"}' ''
+  stub_fetch "$d" "$(release_json v1.2.3)" ''
   got=$(PATH="$d/bin:$PATH" DOWNLOAD_TOOL=$tool get_latest_version 2>"$d/stderr")
-  [[ $got == v1.2.3 ]] || fail "tag-proxy-$tool: got '$got'"
+  [[ $got == "v1.2.3 $(digest_of stable-v1.2.3)" ]] || fail "tag-proxy-$tool: got '$got'"
   grep -q -- "https://svm.saltbox.dev/version?url=https://api.github.com/repos/saltyorg/sb-rust/releases/latest" \
     "$d/fetches" || fail "tag-proxy-$tool: $(cat "$d/fetches")"
   d=$(world "tag-github-$tool" 24.04)
-  stub_fetch "$d" '' '{ "tag_name": "v1.2.4", "name": "x" }'
+  stub_fetch "$d" '' "$(printf '{ "tag_name": "v1.2.4", "assets": [ { "name": "sb_linux_amd64", "digest": "%s" } ] }' \
+    "$(digest_of stable-v1.2.4)")"
   got=$(PATH="$d/bin:$PATH" DOWNLOAD_TOOL=$tool get_latest_version 2>"$d/stderr")
-  [[ $got == v1.2.4 ]] || fail "tag-github-$tool: got '$got'"
+  [[ $got == "v1.2.4 $(digest_of stable-v1.2.4)" ]] || fail "tag-github-$tool: got '$got'"
   grep -Fq "SVM proxy unavailable" "$d/stderr" || fail "tag-github-$tool: $(cat "$d/stderr")"
   d=$(world "tag-invalid-$tool" 24.04)
   # shellcheck disable=SC2016 # a literal $(id): a tag that must never run
@@ -320,16 +344,16 @@ done
 # dropped), from the list's URL, not latest's.
 for tool in curl wget; do
   d=$(world "tag-beta-$tool" 24.04)
-  stub_fetch "$d" '[{"tag_name":"1.0.0"},{"tag_name":"1.1.0-rc.2"},{"tag_name":"nightly"},{"tag_name":"1.1.0-rc.10"},{"tag_name":"1.0.1"}]' ''
+  stub_fetch "$d" "$(release_list 1.0.0 1.1.0-rc.2 nightly 1.1.0-rc.10 1.0.1)" ''
   got=$(PATH="$d/bin:$PATH" DOWNLOAD_TOOL=$tool BETA_MODE=true get_latest_version 2>"$d/stderr")
-  [[ $got == 1.1.0-rc.10 ]] || fail "tag-beta-$tool: got '$got'"
+  [[ $got == "1.1.0-rc.10 $(digest_of beta-1.1.0-rc.10)" ]] || fail "tag-beta-$tool: got '$got'"
   grep -q -- "https://svm.saltbox.dev/version?url=https://api.github.com/repos/saltyorg/sb-rust/releases " "$d/fetches" \
     || grep -q -- "https://svm.saltbox.dev/version?url=https://api.github.com/repos/saltyorg/sb-rust/releases$" "$d/fetches" \
     || fail "tag-beta-$tool: $(cat "$d/fetches")"
   d=$(world "tag-beta-stable-$tool" 24.04)
-  stub_fetch "$d" '[{"tag_name":"1.0.0"},{"tag_name":"1.0.0-rc.2"}]' ''
+  stub_fetch "$d" "$(release_list 1.0.0 1.0.0-rc.2)" ''
   got=$(PATH="$d/bin:$PATH" DOWNLOAD_TOOL=$tool BETA_MODE=true get_latest_version 2>"$d/stderr")
-  [[ $got == 1.0.0 ]] || fail "tag-beta-stable-$tool: got '$got'"
+  [[ $got == "1.0.0 $(digest_of beta-1.0.0)" ]] || fail "tag-beta-stable-$tool: got '$got'"
 done
 
 # A failed transfer counts as no answer, even when part of the body
@@ -345,15 +369,15 @@ for tool in curl wget; do
   # Beta: a cut-off list holds the older 1.0.0 only; GitHub's whole list
   # has 1.1.0-rc.3.
   d=$(world "tag-partial-beta-$tool" 24.04)
-  stub_fetch "$d" '[{"tag_name":"1.0.0"},' '[{"tag_name":"1.0.0"},{"tag_name":"1.1.0-rc.3"}]' "$broke"
+  stub_fetch "$d" '[{"tag_name":"1.0.0"},' "$(release_list 1.0.0 1.1.0-rc.3)" "$broke"
   [[ $(latest_in "$d" "$tool" true) == 0 ]] || fail "tag-partial-beta-$tool: $(cat "$d/stderr")"
-  [[ $(cat "$d/stdout") == 1.1.0-rc.3 ]] || fail "tag-partial-beta-$tool: got '$(cat "$d/stdout")'"
+  [[ $(cat "$d/stdout") == "1.1.0-rc.3 $(digest_of beta-1.1.0-rc.3)" ]] || fail "tag-partial-beta-$tool: got '$(cat "$d/stdout")'"
   grep -Fq "SVM proxy unavailable" "$d/stderr" || fail "tag-partial-beta-$tool: $(cat "$d/stderr")"
   # Stable: the tag of a body cut after its tag_name isn't taken either.
   d=$(world "tag-partial-stable-$tool" 24.04)
-  stub_fetch "$d" '{"tag_name":"v1.0.0","na' '{"tag_name":"v1.0.1","name":"x"}' "$broke"
+  stub_fetch "$d" '{"tag_name":"v1.0.0","na' "$(release_json v1.0.1)" "$broke"
   [[ $(latest_in "$d" "$tool" false) == 0 ]] || fail "tag-partial-stable-$tool: $(cat "$d/stderr")"
-  [[ $(cat "$d/stdout") == v1.0.1 ]] || fail "tag-partial-stable-$tool: got '$(cat "$d/stdout")'"
+  [[ $(cat "$d/stdout") == "v1.0.1 $(digest_of stable-v1.0.1)" ]] || fail "tag-partial-stable-$tool: got '$(cat "$d/stdout")'"
   # Both cut off after a tag: no tag, exit 1.
   d=$(world "tag-partial-both-$tool" 24.04)
   stub_fetch "$d" '[{"tag_name":"1.0.0"},' '[{"tag_name":"1.0.0"},{"tag_name":"1.1.0-rc.3"},' "$broke" "$broke"
@@ -371,24 +395,85 @@ for tool in curl wget; do
   [[ $(latest_in "$d" "$tool" true) == 1 ]] || fail "tag-empty-both-$tool: stdout '$(cat "$d/stdout")'"
   # A healthy proxy: its tag, GitHub never asked, no warning.
   d=$(world "tag-healthy-$tool" 24.04)
-  stub_fetch "$d" '[{"tag_name":"1.0.0"},{"tag_name":"1.1.0-rc.3"}]' '[{"tag_name":"9.0.0"}]'
+  stub_fetch "$d" "$(release_list 1.0.0 1.1.0-rc.3)" "$(release_list 9.0.0)"
   [[ $(latest_in "$d" "$tool" true) == 0 ]] || fail "tag-healthy-$tool: $(cat "$d/stderr")"
-  [[ $(cat "$d/stdout") == 1.1.0-rc.3 ]] || fail "tag-healthy-$tool: got '$(cat "$d/stdout")'"
+  [[ $(cat "$d/stdout") == "1.1.0-rc.3 $(digest_of beta-1.1.0-rc.3)" ]] || fail "tag-healthy-$tool: got '$(cat "$d/stdout")'"
   [[ $(wc -l <"$d/fetches") == 1 ]] || fail "tag-healthy-$tool: $(cat "$d/fetches")"
   [[ ! -s $d/stderr ]] || fail "tag-healthy-$tool: $(cat "$d/stderr")"
-  # A large stable answer from the proxy (about 3 MB, with many later
-  # tag_name lines): tag_from_json's `head -n 1` stops reading after the
-  # first, and the answer still counts, GitHub not asked.
+  # A large stable answer from the proxy (about 3 MB, with many tag_name
+  # fields nested in its assets): read whole, the release's own tag and
+  # its asset's digest taken, GitHub not asked.
   d=$(world "tag-large-$tool" 24.04)
-  stub_fetch "$d" '' '{"tag_name":"v9.0.0"}'
-  awk 'BEGIN {
+  stub_fetch "$d" '' "$(release_json v9.0.0)"
+  awk -v digest="$(digest_of stable-v1.2.5)" 'BEGIN {
     print "{\"tag_name\":\"v1.2.5\",\"assets\":["
     for (i = 0; i < 150000; i++) print "{\"tag_name\":\"v0.0.1\"},"
-    print "{}]}"
+    print "{\"name\":\"sb_linux_amd64\",\"digest\":\"" digest "\"}]}"
   }' >"$d/proxy.body"
   [[ $(latest_in "$d" "$tool" false) == 0 ]] || fail "tag-large-$tool: $(cat "$d/stderr")"
-  [[ $(cat "$d/stdout") == v1.2.5 ]] || fail "tag-large-$tool: got '$(cat "$d/stdout")'"
+  [[ $(cat "$d/stdout") == "v1.2.5 $(digest_of stable-v1.2.5)" ]] || fail "tag-large-$tool: got '$(cat "$d/stdout")'"
   [[ $(wc -l <"$d/fetches") == 1 ]] || fail "tag-large-$tool: $(cat "$d/fetches")"
+done
+# The release JSON is parsed, never matched as text: a tag or a digest
+# nested in another field is never taken, the asset's digest is the one
+# of the channel's asset, and a tag that would split into more than one
+# line is refused.
+d=$(world tag-nested 24.04)
+stub_fetch "$d" "{\"author\":{\"tag_name\":\"v9.9.9\",\"digest\":\"$(digest_of nested)\"},$(release_json v1.2.3 | cut -c2-)" ''
+[[ $(latest_in "$d" curl false) == 0 ]] || fail "tag-nested: $(cat "$d/stderr")"
+[[ $(cat "$d/stdout") == "v1.2.3 $(digest_of stable-v1.2.3)" ]] || fail "tag-nested: got '$(cat "$d/stdout")'"
+[[ $(latest_in "$d" curl true) == 0 ]] || fail "tag-nested beta: $(cat "$d/stderr")"
+[[ $(cat "$d/stdout") == "v1.2.3 $(digest_of beta-v1.2.3)" ]] || fail "tag-nested beta: got '$(cat "$d/stdout")'"
+d=$(world tag-split 24.04)
+stub_fetch "$d" "{\"tag_name\":\"v1.0.0\\nv9.9.9 $(digest_of split)\",\"assets\":[]}" ''
+[[ $(latest_in "$d" curl false) == 1 ]] || fail "tag-split: stdout '$(cat "$d/stdout")'"
+grep -Fq "Failed to fetch latest release version" "$d/stderr" || fail "tag-split: $(cat "$d/stderr")"
+# A release whose asset has no usable digest (none, null, not a SHA-256,
+# only the other channel's asset) is refused before any download.
+for case in none null short other; do
+  d=$(world "digest-$case" 24.04)
+  case $case in
+    none) asset='{"name":"sb_linux_amd64"}' ;;
+    null) asset='{"name":"sb_linux_amd64","digest":null}' ;;
+    short) asset='{"name":"sb_linux_amd64","digest":"sha256:abc"}' ;;
+    other) asset="{\"name\":\"sb_linux_amd64_beta\",\"digest\":\"$(digest_of beta)\"}" ;;
+  esac
+  stub_fetch "$d" "{\"tag_name\":\"v1.2.3\",\"assets\":[$asset]}" ''
+  [[ $(latest_in "$d" curl false) == 1 ]] || fail "digest-$case: stdout '$(cat "$d/stdout")'"
+  [[ ! -s $d/stdout ]] || fail "digest-$case: stdout '$(cat "$d/stdout")'"
+  grep -Fq "Release v1.2.3 has no SHA-256 digest for sb_linux_amd64" "$d/stderr" || fail "digest-$case: $(cat "$d/stderr")"
+  [[ $(wc -l <"$d/fetches") == 2 ]] || fail "digest-$case: GitHub not asked: $(cat "$d/fetches")"
+done
+# A proxy answer without a usable digest is not taken: GitHub is asked,
+# as for an empty answer, and its release is used.
+d=$(world digest-fallback 24.04)
+stub_fetch "$d" '{"tag_name":"v1.2.3","assets":[{"name":"sb_linux_amd64"}]}' "$(release_json v1.2.3)"
+[[ $(latest_in "$d" curl false) == 0 ]] || fail "digest-fallback: $(cat "$d/stderr")"
+[[ $(cat "$d/stdout") == "v1.2.3 $(digest_of stable-v1.2.3)" ]] || fail "digest-fallback: got '$(cat "$d/stdout")'"
+grep -Fq "SVM proxy's answer has no SHA-256 digest, falling back to GitHub API" "$d/stderr" \
+  || fail "digest-fallback: $(cat "$d/stderr")"
+
+# The dependencies: python3 (the release JSON) and sha256sum (the
+# download's digest) are required with the rest; a host without one is
+# refused, naming each missing command. PATH holds only what the case
+# gives it (bash's builtins need none).
+d=$(world deps 24.04)
+mkdir -p "$d/bin"
+for cmd in curl file mktemp install python3 sha256sum; do
+  ln -s "$(command -v "$cmd" || command -v true)" "$d/bin/$cmd"
+done
+(PATH="$d/bin" check_dependencies) >/dev/null 2>"$d/stderr" || fail "deps all: $(cat "$d/stderr")"
+for missing in "python3" "sha256sum" "python3 sha256sum"; do
+  for cmd in python3 sha256sum; do
+    ln -sf "$(command -v "$cmd")" "$d/bin/$cmd"
+  done
+  for cmd in $missing; do
+    rm -f "$d/bin/$cmd"
+  done
+  status=0
+  (PATH="$d/bin" check_dependencies) >/dev/null 2>"$d/stderr" || status=$?
+  [[ $status == 1 ]] || fail "deps without $missing: status $status"
+  grep -Fq "Missing required dependencies: $missing" "$d/stderr" || fail "deps without $missing: $(cat "$d/stderr")"
 done
 d=$(world beta-option 24.04)
 (
@@ -470,8 +555,9 @@ if [[ $status != 1 ]] || ! grep -Fq "is too small" "$d/stderr"; then
   fail "verify small: $(cat "$d/stderr")"
 fi
 head -c 2000000 /dev/zero >"$d/zeros"
+zeros_digest="sha256:$(sha256sum <"$d/zeros" | cut -d' ' -f1)"
 status=0
-(verify_binary "$d/zeros" v1.2.3) >/dev/null 2>"$d/stderr" || status=$?
+(verify_binary "$d/zeros" v1.2.3 "$zeros_digest") >/dev/null 2>"$d/stderr" || status=$?
 if [[ $status != 1 ]] || ! grep -Fq "not a valid Linux executable" "$d/stderr"; then
   fail "verify zeros: $(cat "$d/stderr")"
 fi
@@ -483,16 +569,47 @@ printf '#!/bin/sh\necho "ELF 64-bit LSB pie executable, ARM aarch64, version 1 (
 chmod +x "$d/fakefile/file"
 status=0
 # shellcheck disable=SC2031 # PATH local to this subshell, on purpose
-(PATH="$d/fakefile:$PATH" verify_binary "$d/zeros" v1.2.3) >/dev/null 2>"$d/stderr" || status=$?
+(PATH="$d/fakefile:$PATH" verify_binary "$d/zeros" v1.2.3 "$zeros_digest") >/dev/null 2>"$d/stderr" || status=$?
 if [[ $status != 1 ]] || ! grep -Fq "not a valid Linux executable" "$d/stderr"; then
   fail "verify aarch64: $(cat "$d/stderr")"
 fi
 # An ELF executable that isn't sb: bash, run as `bash version`, fails.
 cp "$(command -v bash)" "$d/bash"
+bash_digest="sha256:$(sha256sum <"$d/bash" | cut -d' ' -f1)"
 status=0
-(verify_binary "$d/bash" v1.2.3) >/dev/null 2>"$d/stderr" || status=$?
+(verify_binary "$d/bash" v1.2.3 "$bash_digest") >/dev/null 2>"$d/stderr" || status=$?
 [[ $status == 1 ]] || fail "verify bash: status $status; $(cat "$d/stderr")"
 grep -Fq "Binary failed to execute" "$d/stderr" || fail "verify bash: $(cat "$d/stderr")"
+
+# The download's SHA-256 against the release asset's digest, before
+# anything parses it (`file`, a stand-in here that records its call) or
+# it is made executable or run: another digest, or none, is refused, the
+# file left as downloaded (0644 here), never typed and never run.
+cp "$d/bash" "$d/unverified"
+chmod 0644 "$d/unverified"
+mkdir -p "$d/recfile"
+printf '#!/bin/sh
+echo called >>"%s"
+echo "ELF 64-bit LSB pie executable, x86-64"
+' "$d/file-called" >"$d/recfile/file"
+chmod +x "$d/recfile/file"
+for digest in "$(digest_of other)" "" "-"; do
+  status=0
+  rm -f "$d/file-called"
+  # shellcheck disable=SC2031 # PATH local to this subshell, on purpose
+  (PATH="$d/recfile:$PATH" VERBOSE_MODE=true verify_binary "$d/unverified" v1.2.3 "$digest") >/dev/null 2>"$d/stderr" || status=$?
+  [[ ! -e $d/file-called ]] || fail "verify digest '$digest': file ran before the digest check"
+  [[ $status == 1 ]] || fail "verify digest '$digest': status $status; $(cat "$d/stderr")"
+  if [[ -n $digest && $digest != - ]]; then
+    grep -Fq "SHA-256 mismatch!" "$d/stderr" || fail "verify digest '$digest': $(cat "$d/stderr")"
+    grep -Fq "$digest" "$d/stderr" || fail "verify digest '$digest': expected digest not named"
+    grep -Fq "$bash_digest" "$d/stderr" || fail "verify digest '$digest': downloaded digest not named"
+  else
+    grep -Fq "No SHA-256 digest to check the download against" "$d/stderr" || fail "verify digest '$digest': $(cat "$d/stderr")"
+  fi
+  [[ $(stat -c %a "$d/unverified") == 644 ]] || fail "verify digest '$digest': made executable"
+  ! grep -Fq "Testing binary execution" "$d/stderr" || fail "verify digest '$digest': run"
+done
 
 # The version line: the same copy of bash run as `bash version` in a
 # directory holding a `version` script, which bash runs, so the ELF says
@@ -506,7 +623,8 @@ version_case() {
   printf '#!/bin/sh\nprintf "%%s\\n%%s\\n" "%s" "%s"\necho "warning: theme config is broken" >&2\n' "$stdout" "$channel" \
     >"$dir/version"
   status=0
-  (cd "$dir" && TEMP_DIR="$dir" BETA_MODE="$beta" verify_binary "$d/bash" "$tag") >"$dir/out" 2>"$dir/err" || status=$?
+  (cd "$dir" && TEMP_DIR="$dir" BETA_MODE="$beta" verify_binary "$d/bash" "$tag" "$bash_digest") \
+    >"$dir/out" 2>"$dir/err" || status=$?
   echo "$status"
 }
 [[ $(version_case good "Saltbox CLI version: 1.2.3 (commit: abc1234)" v1.2.3) == 0 ]] \
@@ -531,6 +649,121 @@ grep -Fq "warning: theme config is broken" "$root/version-format/err" \
 grep -Fq "Channel mismatch!" "$root/version-wrong-channel/err" || fail "verify channel: $(cat "$root/version-wrong-channel/err")"
 [[ $(version_case none-channel "Saltbox CLI version: 1.2.3 (commit: abc1234)" 1.2.3 "Release channel: none (self-update disabled)") == 1 ]] \
   || fail "verify a none binary passed"
+
+# --repair never installs an older release than the installed sb says
+# it is (a proxy answering with an older genuine release can't roll a host
+# back), except a prerelease going to the release channel, as `sb
+# self-update --channel release` does. The same version, a newer one, an
+# installed sb that doesn't run or say its version, sb-go's 0.1 line, and
+# no installed sb at all are installed. A stand-in installed sb prints
+# the case's `version` lines.
+downgrade_case() {
+  local name="$1" installed="$2" new="$3" beta="${4:-false}"
+  local dir="$root/downgrade-$name"
+  mkdir -p "$dir"
+  if [[ $installed == missing ]]; then
+    :
+  elif [[ $installed == broken ]]; then
+    printf '#!/bin/sh
+exit 1
+' >"$dir/sb"
+  else
+    printf '#!/bin/sh
+printf "%%s\n%%s\n" "Saltbox CLI version: %s (commit: abc1234)" "Release channel: x"
+' \
+      "$installed" >"$dir/sb"
+  fi
+  [[ ! -e $dir/sb ]] || chmod +x "$dir/sb"
+  status=0
+  (INSTALL_PATH="$dir/sb" BETA_MODE="$beta" refuse_older_than_installed "$new") \
+    >"$dir/out" 2>"$dir/err" || status=$?
+  echo "$status"
+}
+for case in "older 1.2.0 v1.1.0 false 1" "older-rc 1.2.0-rc.2 1.2.0-rc.1 true 1" \
+  "rc-below-release 1.2.0 1.2.0-rc.3 true 1" "same 1.2.0 v1.2.0 false 0" "newer 1.1.0 1.2.0 false 0" \
+  "release-over-rc 1.2.0-rc.1 v1.2.0 false 0" "rc-to-release 1.3.0-rc.1 v1.2.0 false 0" \
+  "rc-to-release-beta 1.3.0-rc.1 1.2.0 true 1" "sb-go 0.1.6 v1.0.0 false 0" \
+  "broken broken v1.0.0 false 0" "missing missing v1.0.0 false 0" "unparsed sb-9.9.9 v1.0.0 false 0"; do
+  read -r name installed new beta want <<<"$case"
+  got=$(downgrade_case "$name" "$installed" "$new" "$beta")
+  [[ $got == "$want" ]] || fail "downgrade $name: status $got, want $want; $(cat "$root/downgrade-$name/err")"
+  if [[ $want == 1 ]]; then
+    grep -Fq "Release ${new#v} is older than the installed sb ${installed}" "$root/downgrade-$name/err" \
+      || fail "downgrade $name: $(cat "$root/downgrade-$name/err")"
+  fi
+done
+grep -Fq "over the prerelease 1.3.0-rc.1" "$root/downgrade-rc-to-release/err" \
+  || fail "downgrade rc-to-release: $(cat "$root/downgrade-rc-to-release/err")"
+# Through main: --repair refuses before any download, the binary as it
+# was; a fresh install isn't compared.
+for mode in repair fresh; do
+  d=$(world "downgrade-main-$mode" 24.04)
+  printf '#!/bin/sh
+echo "Saltbox CLI version: 10.0.0 (commit: abc1234)"
+' >"$d/installed-sb"
+  chmod +x "$d/installed-sb"
+  if [[ $mode == repair ]]; then
+    run_main "$d" --repair
+    status_is "$d" 1
+    has_line get_latest_version "$d/trace" || fail "downgrade-main-repair: no lookup"
+    ! has_line download_binary "$d/trace" || fail "downgrade-main-repair: downloaded"
+    has_line original-binary "$d/installed-binary" || fail "downgrade-main-repair: changed the binary"
+    grep -Fq "Release 9.9.9 is older than the installed sb 10.0.0" "$d/stderr" \
+      || fail "downgrade-main-repair: $(cat "$d/stderr")"
+  else
+    run_main "$d"
+    status_is "$d" 0
+    ran_through "$d" yes
+  fi
+done
+
+# install_binary: staged under a name mktemp makes beside the installed
+# binary, never the predictable `.install.<pid>` (a directory planted
+# there is left alone), then moved into place, root's and 0755, nothing
+# staged left; a failed move leaves nothing staged either (cleanup). A
+# stand-in mv records the staged name and moves, or fails when asked.
+d=$(world install 24.04)
+mkdir -p "$d/bin" "$d/usr-local-bin" "$d/usr-local-bin/sb.install.$$"
+printf 'new-binary\n' >"$d/new"
+real_mv=$(command -v mv)
+cat >"$d/bin/mv" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$3" >'$d/staged-name'
+[ ! -e '$d/mv-fails' ] || exit 1
+exec '$real_mv' "\$@"
+EOF
+chmod +x "$d/bin/mv"
+status=0
+(
+  # shellcheck disable=SC2030,SC2031 # this subshell's own PATH, on purpose
+  PATH="$d/bin:$PATH"
+  INSTALL_PATH="$d/usr-local-bin/sb"
+  trap cleanup EXIT
+  install_binary "$d/new"
+) >"$d/stdout" 2>"$d/stderr" || status=$?
+[[ $status == 0 ]] || fail "install: status $status; $(cat "$d/stderr")"
+cmp -s "$d/new" "$d/usr-local-bin/sb" || fail "install: the installed file isn't the binary"
+[[ $(stat -c '%U:%G %a' "$d/usr-local-bin/sb") == "root:root 755" ]] \
+  || fail "install: $(stat -c '%U:%G %a' "$d/usr-local-bin/sb")"
+staged=$(cat "$d/staged-name")
+[[ $staged =~ ^$d/usr-local-bin/sb\.install\.[A-Za-z0-9]{6}$ && $staged != "$d/usr-local-bin/sb.install.$$" ]] \
+  || fail "install: staged as $staged"
+[[ -d $d/usr-local-bin/sb.install.$$ ]] || fail "install: the planted directory was touched"
+[[ $(find "$d/usr-local-bin" -name 'sb.install.*' ! -name "sb.install.$$" | wc -l) == 0 ]] \
+  || fail "install: staged files left: $(ls "$d/usr-local-bin")"
+touch "$d/mv-fails"
+status=0
+(
+  # shellcheck disable=SC2030,SC2031 # this subshell's own PATH, on purpose
+  PATH="$d/bin:$PATH"
+  INSTALL_PATH="$d/usr-local-bin/sb"
+  trap cleanup EXIT
+  install_binary "$d/new"
+) >"$d/stdout" 2>"$d/stderr" || status=$?
+[[ $status == 1 ]] || fail "install with a failing move: status $status"
+grep -Fq "Failed to move binary into place" "$d/stderr" || fail "install with a failing move: $(cat "$d/stderr")"
+[[ $(find "$d/usr-local-bin" -name 'sb.install.*' ! -name "sb.install.$$" | wc -l) == 0 ]] \
+  || fail "install with a failing move: staged files left: $(ls "$d/usr-local-bin")"
 
 # A download cut short under `curl ... | bash`: the brace group around the
 # script makes every cut a syntax error, never a run that exits 0 with

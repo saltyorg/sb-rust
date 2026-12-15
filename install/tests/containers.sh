@@ -97,9 +97,10 @@ script=/sbtest/install/install.sh
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 apt-get update -qq >/dev/null
-# The script's dependencies (curl or wget, file), script(1) for a
+# The script's dependencies (curl or wget, file, and python3, which an
+# Ubuntu server has and the container image hasn't), script(1) for a
 # terminal, and systemd for setup's virtualization check.
-apt-get install -y -qq ca-certificates curl wget file bsdutils systemd >"$logs/packages.log" 2>&1
+apt-get install -y -qq ca-certificates curl wget file python3 bsdutils systemd >"$logs/packages.log" 2>&1
 
 # The policy cases, on a terminal.
 script -qec "SB_INSTALL_TEST_TERMINAL=yes bash /sbtest/install/tests/policy.sh" /dev/null \
@@ -160,8 +161,9 @@ esac
 # as it is but for one line, before its own parse_args, sourcing the
 # replacements for the lookup and the download.
 want=$(/sbtest/sb version </dev/null | sed -n 's/^Saltbox CLI version: \([^ ]*\) .*/\1/p')
+digest=$(sha256sum </sbtest/sb)
 cat >/sbtest/out/release.sh <<RELEASE
-get_latest_version() { echo "v$want"; }
+get_latest_version() { echo "v$want sha256:${digest%% *}"; }
 download_binary() { cp /sbtest/sb "\$TEMP_DIR/sb"; echo "\$TEMP_DIR/sb"; }
 RELEASE
 sed 's|^  parse_args "\$@"$|  source /sbtest/out/release.sh\n  parse_args "$@"|' "$script" >/sbtest/out/install-test.sh

@@ -206,7 +206,9 @@ check_dependencies() {
   else
     missing_deps+=("curl or wget")
   fi
-  for cmd in file mktemp install; do
+  # python3 reads the release JSON; every Ubuntu server release has it
+  # (the live-server manifests of 22.04, 24.04 and 26.04 list it).
+  for cmd in file mktemp install python3 sha256sum; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
       missing_deps+=("${cmd}")
     fi
@@ -236,63 +238,119 @@ fetch() {
   fi
 }
 
-# The `tag_name` in release JSON on stdin, if it is a version.
-tag_from_json() {
-  local tag
-  tag=$(grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/' || true)
-  if [[ ${tag} =~ ${TAG_PATTERN} ]]; then
-    printf '%s\n' "${tag}"
-  fi
+# The releases in the release JSON on stdin (one release object, or a
+# list of them), one line each: its tag and the digest of its asset named
+# `$1` (`sha256:<hex>`, or `-` when it has none that is a SHA-256). The
+# JSON is parsed by python3's json module, isolated (-I) from the
+# environment and the working directory
+# (https://docs.python.org/3/using/cmdline.html#cmdoption-I), never
+# matched as text, so a tag or digest inside another field is never
+# taken; a tag of other characters than a version's (a line break, a
+# space) is dropped, so a line is always one release. An answer that
+# isn't JSON (an error page) fails, quietly.
+releases_from_json() { # asset
+  python3 -I -c '
+import json
+import re
+import sys
+
+try:
+    data = json.load(sys.stdin)
+except (ValueError, RecursionError):
+    sys.exit(1)
+for release in data if isinstance(data, list) else [data]:
+    if not isinstance(release, dict):
+        continue
+    tag = release.get("tag_name")
+    if not isinstance(tag, str) or not re.fullmatch(r"[0-9A-Za-z.+-]+", tag):
+        continue
+    digest = "-"
+    assets = release.get("assets")
+    for asset in assets if isinstance(assets, list) else []:
+        if isinstance(asset, dict) and asset.get("name") == sys.argv[1]:
+            found = asset.get("digest")
+            if isinstance(found, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", found):
+                digest = found
+            break
+    print(tag, digest)
+' "$1"
 }
 
-# The highest version among the release list's tags on stdin
-# (--beta: prereleases included). GNU sort's version order puts `~`
-# before anything, even the end of the string, so a prerelease's `-`
-# written as `~` sorts below its release, as semver orders them
+# The tag and the asset's digest of the release object on stdin, if its
+# tag is a version.
+release_from_json() {
+  local tag digest
+  releases_from_json "$(asset_name)" | while read -r tag digest; do
+    if [[ ${tag} =~ ${TAG_PATTERN} ]]; then
+      printf '%s %s\n' "${tag}" "${digest}"
+    fi
+  done
+}
+
+# The highest version among the release list's on stdin (--beta:
+# prereleases included), with its asset's digest. GNU sort's version
+# order puts `~` before anything, even the end of the string, so a
+# prerelease's `-` written as `~` sorts below its release, as semver
+# orders them
 # (https://www.gnu.org/software/coreutils/manual/html_node/Version_002dsort-ordering-rules.html).
 # Tags that aren't versions are dropped.
-highest_tag() {
-  local tag
-  grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | while IFS= read -r tag; do
+highest_release() {
+  local tag digest
+  releases_from_json "$(asset_name)" | while read -r tag digest; do
     if [[ ${tag} =~ ${TAG_PATTERN} ]]; then
-      printf '%s %s\n' "$(printf '%s' "${tag#v}" | sed 's/-/~/')" "${tag}"
+      printf '%s %s %s\n' "$(printf '%s' "${tag#v}" | sed 's/-/~/')" "${tag}" "${digest}"
     fi
-  done | sort -V -k1,1 | tail -n 1 | cut -d' ' -f2
+  done | sort -V -k1,1 | tail -n 1 | cut -d' ' -f2-
 }
 
-# The tag `pick` (tag_from_json or highest_tag) finds in `url`'s body, or
-# a failure. The body is read whole and its fetch's status checked before
-# it is parsed: a transfer that breaks after part of the body arrived
-# fails, its partial body dropped (a cut-off release list can hold only
-# older tags). A here-string, not a pipe, feeds the picker, so a picker
-# that stops reading early (tag_from_json's `head`) can't fail the fetch.
-tag_from() { # url pick
+# The release `pick` (release_from_json or highest_release) finds in
+# `url`'s body, as `<tag> <digest>`, or a failure. The body is read whole
+# and its fetch's status checked before it is parsed: a transfer that
+# breaks after part of the body arrived fails, its partial body dropped
+# (a cut-off release list can hold only older tags).
+release_from() { # url pick
   local body
   body=$(fetch "$1" 2>/dev/null) || return 1
   "$2" <<<"${body}"
 }
 
-# The latest release's tag: the svm proxy first (cached, no rate limit),
-# then GitHub's API when the proxy's fetch fails or gives no tag. With
-# --beta, the highest of the release list, prereleases included; else
-# GitHub's latest stable release.
+# The latest release's tag and its asset's SHA-256 digest, from the same
+# release JSON, as `<tag> <digest>`: the svm proxy first (cached, no rate
+# limit), then GitHub's API when the proxy's fetch fails or gives no tag.
+# With --beta, the highest of the release list, prereleases included;
+# else GitHub's latest stable release. A release whose asset has no
+# SHA-256 digest is refused: its download couldn't be verified.
 get_latest_version() {
-  local version="" pick=tag_from_json
+  local release="" version="" digest="" pick=release_from_json
   local github_api_url="https://api.github.com/repos/${GITHUB_REPO}/releases/latest"
   if [[ ${BETA_MODE} == true ]]; then
     github_api_url="https://api.github.com/repos/${GITHUB_REPO}/releases"
-    pick=highest_tag
+    pick=highest_release
   fi
-  version=$(tag_from "https://svm.saltbox.dev/version?url=${github_api_url}" "${pick}") || version=""
-  if [[ -z ${version} ]]; then
-    log_warn "SVM proxy unavailable, falling back to GitHub API"
-    version=$(tag_from "${github_api_url}" "${pick}") || version=""
-    if [[ -z ${version} ]]; then
+  local fallback=""
+  release=$(release_from "https://svm.saltbox.dev/version?url=${github_api_url}" "${pick}") || release=""
+  # An answer without a usable digest is asked of GitHub too, as no
+  # answer is; GitHub's is taken when it has one.
+  if [[ -z ${release} || ${release##* } == - ]]; then
+    if [[ -z ${release} ]]; then
+      log_warn "SVM proxy unavailable, falling back to GitHub API"
+    else
+      log_warn "SVM proxy's answer has no SHA-256 digest, falling back to GitHub API"
+    fi
+    fallback=$(release_from "${github_api_url}" "${pick}") || fallback=""
+    [[ -z ${fallback} ]] || release="${fallback}"
+    if [[ -z ${release} ]]; then
       log_error "Failed to fetch latest release version from both SVM and GitHub API"
       exit 1
     fi
   fi
-  echo "${version}"
+  read -r version digest <<<"${release}"
+  if [[ ${digest} == - ]]; then
+    log_error "Release ${version} has no SHA-256 digest for $(asset_name)"
+    log_error "Its download can't be verified, so it isn't installed"
+    exit 1
+  fi
+  echo "${version} ${digest}"
 }
 
 # The release asset into the temporary directory, from GitHub's releases
@@ -332,14 +390,16 @@ download_binary() {
   echo "${temp_binary}"
 }
 
-# The download is an x86-64 ELF executable of a sane size whose `version`
-# reports the tag (without its `v`, as sb's self-update compares) as the
-# first line of its stdout and the channel asked for as the second; what
-# it writes to stderr (a warning about the host's sb config, say) is
-# shown only when the check fails.
+# The download is of a sane size, its SHA-256 is the release asset's
+# digest (checked before anything parses it, makes it executable or runs
+# it), it is an x86-64 ELF executable, and its `version` reports the tag
+# (without its `v`, as sb's self-update compares) as the first line of
+# its stdout and the channel asked for as the second; what it writes to
+# stderr (a warning about the host's sb config, say) is shown only when
+# the check fails.
 verify_binary() {
-  local binary_path="$1" expected_version="$2"
-  local file_size file_type version_output channel_output actual_version status=0
+  local binary_path="$1" expected_version="$2" expected_digest="${3-}"
+  local file_size file_type actual_digest version_output channel_output actual_version status=0
   local errors="${TEMP_DIR}/version.stderr"
   log_info "Verifying downloaded binary..."
   if [[ ! -f ${binary_path} ]]; then
@@ -353,6 +413,22 @@ verify_binary() {
     exit 1
   fi
   log_detail "Binary size: ${file_size} bytes"
+  if [[ ! ${expected_digest} =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    log_error "No SHA-256 digest to check the download against"
+    exit 1
+  fi
+  # The digest is compared as text, not with `sha256sum --check`, which
+  # reads a list of `<hash>  <file name>` lines: the digest comes from the
+  # release JSON, not a checksum file, and both values go in the message.
+  actual_digest=$(sha256sum <"${binary_path}")
+  actual_digest="sha256:${actual_digest%% *}"
+  if [[ ${actual_digest} != "${expected_digest}" ]]; then
+    log_error "SHA-256 mismatch!"
+    log_error "Release asset's digest: ${expected_digest}"
+    log_error "Downloaded file's:      ${actual_digest}"
+    exit 1
+  fi
+  log_detail "SHA-256: ${actual_digest}"
   file_type=$(file -b "${binary_path}")
   if [[ ! ${file_type} =~ ELF\ 64-bit.*executable.*x86-64 ]]; then
     log_error "Downloaded file is not a valid Linux executable"
@@ -405,10 +481,50 @@ verify_binary() {
 # The binary into INSTALL_PATH, root's and 0755, by a rename in its
 # directory (never into a directory at that path: `mv -T`), synced: a
 # running sb is never written over, and no half-copied file is ever at
-# the path. An interrupted run leaves no staged file (cleanup).
+# the path. It is staged under a name mktemp makes, never a predictable
+# one something could already be at. An interrupted run leaves no staged
+# file (cleanup).
+# Whether version `$1` sorts below `$2`, prereleases below their release
+# (`-` sorts as `~`, as highest_release orders them).
+version_lower() {
+  local a b
+  a=$(printf '%s' "$1" | sed 's/-/~/')
+  b=$(printf '%s' "$2" | sed 's/-/~/')
+  [[ ${a} != "${b}" && $(printf '%s\n%s\n' "${a}" "${b}" | sort -V | head -n 1) == "${a}" ]]
+}
+
+# --repair puts sb back at the release found, never at one older than the
+# installed sb says it is: a proxy answering with an older genuine
+# release can't roll a host back. Going from a prerelease to the release
+# channel (no --beta) may install a lower version, as `sb self-update
+# --channel release` may. An installed sb that doesn't run or doesn't
+# say its version (a broken one, the reason to repair) isn't compared.
+refuse_older_than_installed() {
+  local new="${1#v}" output installed prerelease
+  [[ -x ${INSTALL_PATH} ]] || return 0
+  output=$("${INSTALL_PATH}" version </dev/null 2>/dev/null) || return 0
+  output="${output%%$'\n'*}"
+  [[ ${output} =~ ^Saltbox\ CLI\ version:\ v?([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\ \(commit:\ .+\)$ ]] \
+    || return 0
+  installed="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+  prerelease="${BASH_REMATCH[2]}"
+  log_detail "Installed version: ${installed}"
+  version_lower "${new}" "${installed}" || return 0
+  if [[ ${BETA_MODE} != true && -n ${prerelease} ]]; then
+    log_warn "Installing ${new} over the prerelease ${installed}: the release channel"
+    return 0
+  fi
+  log_error "Release ${new} is older than the installed sb ${installed}"
+  log_error "--repair never installs an older release"
+  exit 1
+}
+
 install_binary() {
   local binary_path="$1"
-  STAGED="${INSTALL_PATH}.install.$$"
+  if ! STAGED=$(mktemp "${INSTALL_PATH}.install.XXXXXX"); then
+    log_error "Failed to create a staging file beside ${INSTALL_PATH}"
+    exit 1
+  fi
   log_info "Installing binary to ${INSTALL_PATH}..."
   if [[ -e ${INSTALL_PATH} ]]; then
     log_warn "Existing binary found at ${INSTALL_PATH}, replacing it..."
@@ -505,7 +621,7 @@ parse_args() {
 }
 
 main() {
-  local version temp_binary
+  local release version digest temp_binary
   log_info "Saltbox CLI Installer"
   check_privileges
   if [[ ${REPAIR_MODE} != true ]]; then
@@ -516,10 +632,14 @@ main() {
   check_dependencies
   initialize_temp_dir
   log_info "Fetching latest release information..."
-  version=$(get_latest_version)
+  release=$(get_latest_version)
+  read -r version digest <<<"${release}"
   log_info "Latest version: ${version}"
+  if [[ ${REPAIR_MODE} == true ]]; then
+    refuse_older_than_installed "${version}"
+  fi
   temp_binary=$(download_binary "${version}")
-  verify_binary "${temp_binary}" "${version}"
+  verify_binary "${temp_binary}" "${version}" "${digest}"
   install_binary "${temp_binary}"
   if [[ ${REPAIR_MODE} == true ]]; then
     log_success "Saltbox CLI repair complete!"

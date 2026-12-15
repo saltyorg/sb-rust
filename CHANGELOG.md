@@ -12,6 +12,11 @@ are tagged `X.Y.Z-rc.N`.
 - **validate-config points at a block scalar's `|` or `>`** when it
   reports an issue with that value, as Ansible's YAML parser does. It
   pointed at the value's first line.
+- **The install script needs python3 and sha256sum,** which every
+  supported Ubuntu server release has. It checks the download's SHA-256
+  against the release's digest before running it, and refuses a release
+  without one. `--repair` refuses a release older than the installed sb,
+  except going from a prerelease to the release channel.
 
 ### Fixed
 
