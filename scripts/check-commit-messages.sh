@@ -68,8 +68,10 @@ while IFS=$'\x1f' read -r sha parents subject; do
     status=1
   fi
   # Read git's output first: under pipefail, `git ... | grep -q` can fail
-  # when grep stops reading early and misjudge the commit.
-  files=$(git diff-tree --no-commit-id --name-only -r "$sha")
+  # when grep stops reading early and misjudge the commit. core.quotePath
+  # off: a path with a byte above 0x7f would come C-quoted
+  # (`"docs/caf\303\251.md"`), as no document and no Rust file.
+  files=$(git -c core.quotePath=false diff-tree --no-commit-id --name-only -r "$sha")
   parent_script=$(git show "$sha^:$script" 2>/dev/null || true)
   body=$(git log -1 --format=%b "$sha")
   if grep -q '\.rs$' <<<"$files" \

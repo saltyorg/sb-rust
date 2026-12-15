@@ -98,8 +98,11 @@ def git(args: list[str], *, diff_exit: bool = False) -> str | None:
     normal case for a new file, so that output is kept when `diff_exit=True`.
     """
     try:
+        # core.quotePath off: git would otherwise write a path with a byte
+        # above 0x7f C-quoted (`"caf\303\251.rs"`), which then reads as no
+        # Rust file (https://git-scm.com/docs/git-config#Documentation/git-config.txt-corequotePath).
         proc = subprocess.run(  # nosec B603 B607 # fixed git executable, list argv
-            ["git", *args],
+            ["git", "-c", "core.quotePath=false", *args],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -574,14 +577,18 @@ def main(argv: list[str]) -> int:
     if tracked is None:
         bail(f"could not diff against {merge_base}")
 
-    untracked_raw = git(["ls-files", "--others", "--exclude-standard"])
+    # The file lists NUL-separated (-z): a name holding a quote, a backslash
+    # or a control character is quoted even with core.quotePath off.
+    untracked_raw = git(["ls-files", "-z", "--others", "--exclude-standard"])
     if untracked_raw is None:
         bail("could not list untracked files")
-    untracked_files = [f for f in untracked_raw.split("\n") if f]
+    untracked_files = [f for f in untracked_raw.split("\0") if f]
     untracked_parts: list[str] = []
+    # `--` before the paths: an untracked file named `-v` is a path, not an
+    # option.
     for uf in untracked_files:
         d = git(
-            [*diff_cmd, "--no-index", "--unified=0", "/dev/null", uf],
+            [*diff_cmd, "--no-index", "--unified=0", "--", "/dev/null", uf],
             diff_exit=True,
         )
         if d is None:
@@ -593,8 +600,10 @@ def main(argv: list[str]) -> int:
     removed: list[RemovedLine] = []
     deleted: list[str] = []
 
+    # git ends a `---` or `+++` line's path with a tab when the path holds a
+    # space (git 2.34 and 2.43 alike).
     def path_of(raw_path: str) -> str:
-        return re.sub(r"^[ab]/", "", raw_path)
+        return re.sub(r"^[ab]/", "", raw_path.removesuffix("\t"))
 
     cur_file = ""
     old_file = ""
@@ -844,10 +853,10 @@ def main(argv: list[str]) -> int:
         flag("host-read", item.file, item.text)
 
     # Changed file list and cached old/new readers.
-    changed_raw = git([*diff_cmd, "--name-only", merge_base, "--"])
+    changed_raw = git([*diff_cmd, "--name-only", "-z", merge_base, "--"])
     if changed_raw is None:
         bail("could not list the changed files")
-    changed = [f for f in (changed_raw.split("\n") + untracked_files) if f]
+    changed = [f for f in (changed_raw.split("\0") + untracked_files) if f]
 
     at_base_cache: dict[str, str | None] = {}
 

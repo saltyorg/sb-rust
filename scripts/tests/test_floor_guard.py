@@ -1616,6 +1616,38 @@ class GitEdgeCasesAndApprovalsTest(GuardTestCase):
             commit=True,
         )
 
+        # Paths with non-ASCII letters, spaces, or leading dashes are read as-is.
+        cafe_base = {"crates/foo/src/café.rs": "fn f() {}\n"}
+        for is_commit in (False, True):
+            self.assert_flags(
+                cafe_base,
+                {"crates/foo/src/café.rs": "fn f() {}\n#[ignore]\nfn g() {}\n"},
+                "test-made-easier crates/foo/src/café.rs",
+                commit=is_commit,
+            )
+            self.assert_flags(
+                {},
+                {"crates/foo/src/naïve.rs": "fn f() { todo!() }\n"},
+                "unfinished-work crates/foo/src/naïve.rs",
+                commit=is_commit,
+            )
+            self.assert_flags(
+                {},
+                {"-v.rs": "fn f() { todo!() }\n"},
+                "unfinished-work -v.rs",
+                commit=is_commit,
+            )
+            spaced = run_guard(
+                {},
+                {"crates/foo/src/a b.rs": "fn f() { todo!() }\n"},
+                commit=is_commit,
+            )
+            self.assertEqual(spaced.status, 1, spaced.output)
+            self.assertRegex(
+                spaced.output, r"\[unfinished-work\] crates/foo/src/a b\.rs:"
+            )
+        self.assert_clean({}, {"-v.md": "a note\n", "docs/café.md": "a note\n"})
+
         big = ("x" * 80 + "\n") * (32 * 1024)
         large: dict[str, str | None] = {"data/large.txt": big}
         self.assert_clean({}, large)

@@ -235,6 +235,15 @@ class CheckCommitMessagesTest(unittest.TestCase):
             self.assertEqual(status, 1, out)
             self.assertRegex(out, r"Missing 'Review:' line")
 
+    def test_non_ascii_paths_read_as_is(self) -> None:
+        status, out = _review_run(["docs/café.md"], "docs: note it")
+        self.assertEqual(status, 0, out)
+        status, out = _review_run(
+            ["crates/foo/src/café.rs"], "fix: read it\n\nReview: none, a test fixture"
+        )
+        self.assertEqual(status, 1, out)
+        self.assertRegex(out, r"Missing 'Library-check:' line")
+
 
 if __name__ == "__main__":
     unittest.main()
