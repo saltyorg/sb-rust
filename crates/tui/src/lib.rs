@@ -152,9 +152,15 @@ pub async fn inline(
     let word = kind.word();
     tracing::info!(kind = word, name, "source opened");
     let format = Format::new(zone, stream);
-    // Recorded for the blank line at the end (cli-core's `tail`).
-    let mut out = io::BufWriter::new(tail::Tracked::stdout(io::stdout()));
-    let mut err = tail::Tracked::stderr(io::stderr());
+    // Recorded for the blank line at the end (cli-core's `tail`). Each
+    // written through its descriptor, which the run's cancel ends while
+    // nothing reads it (`stream::Paced`); stderr too, which may be the
+    // same pipe (`2>&1`).
+    let mut out = io::BufWriter::new(tail::Tracked::stdout(stream::Paced::new(
+        rustix::stdio::stdout(),
+        token.clone(),
+    )));
+    let mut err = tail::Tracked::stderr(stream::Paced::new(rustix::stdio::stderr(), token.clone()));
     // A watch that can't start (no descriptor left) leaves the stream to
     // see the reader go at its next write, as before the watch.
     let mut watch = exit::ReaderGone::stdout()
@@ -298,6 +304,8 @@ async fn screens(tui: &mut Tui, logs: Logs, token: CancellationToken) -> io::Res
 /// come from the channel itself (tokio's `recv`,
 /// <https://docs.rs/tokio/1.54.1/tokio/sync/mpsc/struct.UnboundedReceiver.html#method.recv>),
 /// so a source that ends is seen; the screen's wake isn't needed here.
+/// A write that ends because the run was cancelled while nothing read
+/// the stream (`stream::Paced`) ends it as [`Ending::Cancelled`] too.
 async fn stream_log(
     open: Open,
     format: &Format,
@@ -327,29 +335,49 @@ async fn stream_log(
         };
         // Every event waiting, then one flush.
         let waiting = std::iter::from_fn(|| events.try_recv().ok());
-        for tagged in std::iter::once(first).chain(waiting) {
-            match tagged.event {
-                Event::Page { lines, .. } | Event::Followed(lines) => {
-                    for line in &lines {
-                        stream::write_line(out, line, format).map_err(exit::output_error)?;
-                    }
-                }
-                // The stream asks for no search.
-                Event::Found { .. } => {}
-                Event::Notice(Notice::CantFollow(cause)) => {
-                    out.flush().map_err(exit::output_error)?;
-                    anyhow::bail!("can't follow the log: {cause}");
-                }
-                Event::Notice(notice) => {
-                    // stdout's lines first, so the notice falls in order.
-                    out.flush().map_err(exit::output_error)?;
-                    let shown = DisplayText::from_bytes(notice.to_string().as_bytes(), false);
-                    writeln!(err, "{}", shown.as_str()).map_err(exit::output_error)?;
+        match write_events(std::iter::once(first).chain(waiting), format, out, err) {
+            Ok(None) => {}
+            Ok(Some(cause)) => anyhow::bail!("can't follow the log: {cause}"),
+            Err(err) if stream::cancelled(&err) => return Ok(Ending::Cancelled),
+            Err(err) => return Err(exit::output_error(err).into()),
+        }
+    }
+}
+
+/// `events` written in order, then stdout flushed: the cause when the
+/// follow can't start (stdout flushed first, the events after it left).
+fn write_events(
+    events: impl Iterator<Item = source::Tagged>,
+    format: &Format,
+    out: &mut impl io::Write,
+    err: &mut impl io::Write,
+) -> io::Result<Option<String>> {
+    // One buffer for every line's bytes (`stream::write_line`).
+    let mut text = Vec::new();
+    for tagged in events {
+        match tagged.event {
+            Event::Page { lines, .. } | Event::Followed(lines) => {
+                for line in &lines {
+                    stream::write_line(out, line, format, &mut text)?;
                 }
             }
+            // The stream asks for no search.
+            Event::Found { .. } => {}
+            Event::Notice(Notice::CantFollow(cause)) => {
+                out.flush()?;
+                return Ok(Some(cause));
+            }
+            Event::Notice(notice) => {
+                // stdout's lines first, so the notice falls in order.
+                out.flush()?;
+                // One write, so a cancel doesn't cut it (`stream::write_line`).
+                let shown = DisplayText::from_bytes(notice.to_string().as_bytes(), false);
+                err.write_all(format!("{}\n", shown.as_str()).as_bytes())?;
+            }
         }
-        out.flush().map_err(exit::output_error)?;
     }
+    out.flush()?;
+    Ok(None)
 }
 
 /// The picker's 5 s read of the services: sb-host's list with the
@@ -384,9 +412,11 @@ fn ended<T>(ending: io::Result<T>, left: io::Result<()>) -> io::Result<T> {
 mod tests {
     use std::sync::Mutex;
 
+    use sb_cli_core::theme::{Palette, Profile};
+
     use super::*;
     use crate::source::PageKind;
-    use crate::testing::{FakeSource, fake_source, line};
+    use crate::testing::{FakeSource, Rescue, fake_source, line};
 
     /// How the stream ended, what it wrote on stdout and stderr, and the
     /// requests its source got, after `drive` has driven the fake source
@@ -543,6 +573,124 @@ mod tests {
         assert_quiet_141(&ending);
         assert_eq!(String::from_utf8_lossy(&out), "a\n");
         assert_eq!(requests, [Request::Tail, Request::Follow(true)]);
+    }
+
+    /// A reader that stopped reading: the stream's write waits on the
+    /// full pipe, and the run's cancel then ends the stream as cancelled,
+    /// not with an output error.
+    #[tokio::test]
+    async fn a_cancel_while_the_reader_stopped_ends_the_stream_cancelled() {
+        let (reader, writer) = io::pipe().expect("a pipe");
+        let token = CancellationToken::new();
+        let rescue = Rescue::after_cancel(reader, token.clone());
+        let mut out = io::BufWriter::new(stream::Paced::new(writer, token.clone()));
+        let mut err = Vec::new();
+        let slot = Arc::new(Mutex::new(None));
+        let held = Arc::clone(&slot);
+        let open: Open = Box::new(move |outbox| {
+            let (handle, fake) = fake_source(outbox);
+            *held.lock().expect("the slot") = Some(fake);
+            handle
+        });
+        let format = Format::new(jiff::tz::TimeZone::UTC, Theme::plain());
+        let wide = "x".repeat(100);
+        let (ending, ()) = tokio::join!(
+            stream_log(
+                open,
+                &format,
+                &token,
+                std::future::pending(),
+                &mut out,
+                &mut err
+            ),
+            async {
+                tokio::task::yield_now().await;
+                let fake = slot.lock().expect("the slot").take().expect("opened");
+                let lines = (0..2000).map(|i| line(i, &wide)).collect();
+                assert!(fake.send(tail_page(lines)));
+                fake.viewer_gone().await;
+            }
+        );
+        drop(out.into_parts());
+        rescue.read();
+        assert_eq!(ending.expect("no error"), Ending::Cancelled);
+    }
+
+    /// The stream as `inline` writes it, a `BufWriter` on a recorded,
+    /// paced stdout, coloured: a cancel while the reader stopped leaves
+    /// the pipe ending on a whole line, whatever the lines' width. The
+    /// token is cancelled first: the writes go on until the pipe is full,
+    /// and the first that waits ends the stream.
+    #[test]
+    fn a_cancelled_stream_leaves_whole_lines() {
+        let format = Format::new(
+            jiff::tz::TimeZone::UTC,
+            Theme::resolve(&Palette::default(), Profile::Ansi),
+        );
+        let mut cut = Vec::new();
+        for width in (20..=60).chain([300, 301, 302, 303, 500, 1000]) {
+            let (reader, writer) = io::pipe().expect("a pipe");
+            let token = CancellationToken::new();
+            token.cancel();
+            let rescue = Rescue::after_cancel(reader, token.clone());
+            let mut out =
+                io::BufWriter::new(tail::Tracked::stdout(stream::Paced::new(writer, token)));
+            let mut err = Vec::new();
+            let body = "x".repeat(width);
+            let lines = (0..2000)
+                .map(|n| source::Line {
+                    time: Some("2026-11-13T09:04:05Z".parse().expect("a time")),
+                    origin: b"app[42]".to_vec(),
+                    message: format!("line {n} {body}").into_bytes(),
+                    cut: 0,
+                    position: crate::testing::position(n),
+                })
+                .collect();
+            let page = source::Tagged {
+                generation: Generation::default(),
+                event: tail_page(lines),
+            };
+            let written = write_events(std::iter::once(page), &format, &mut out, &mut err);
+            drop(out.into_parts());
+            let got = rescue.read();
+            let written = written.expect_err("the cancel ended the stream");
+            assert!(stream::cancelled(&written), "width {width}: {written}");
+            assert_ne!(got.len(), 0, "width {width}: nothing reached the pipe");
+            if got.last() != Some(&b'\n') {
+                let tail = String::from_utf8_lossy(&got[got.len().saturating_sub(40)..]);
+                cut.push((width, tail.into_owned()));
+            }
+        }
+        assert_eq!(cut, [], "widths whose last line was cut");
+    }
+
+    /// A notice on stderr is one write, as a stream line is, so a cancel
+    /// doesn't cut it.
+    #[test]
+    fn a_notice_is_one_write() {
+        #[derive(Default)]
+        struct Writes(Vec<Vec<u8>>);
+        impl io::Write for Writes {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.push(buf.to_vec());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let format = Format::new(jiff::tz::TimeZone::UTC, Theme::plain());
+        let mut err = Writes::default();
+        let notices =
+            [Notice::Stopped, Notice::ReadFailed("gone".into())].map(|notice| source::Tagged {
+                generation: Generation::default(),
+                event: Event::Notice(notice),
+            });
+        let written = write_events(notices.into_iter(), &format, &mut Vec::new(), &mut err);
+        assert_eq!(written.expect("written"), None);
+        let expected = [Notice::Stopped, Notice::ReadFailed("gone".into())]
+            .map(|notice| format!("{notice}\n").into_bytes());
+        assert_eq!(err.0, expected);
     }
 
     /// Turns enough for the stream to take what was sent: `join!` polls

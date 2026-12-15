@@ -24,6 +24,9 @@ are tagged `X.Y.Z-rc.N`.
 - **`sb docker ps` shows Podman's `stopped` containers** the way it
   shows `exited` ones. Under Podman, one stopped container failed the
   whole list.
+- **Ctrl-C and SIGTERM end `sb logs` piped to a reader that stopped
+  reading,** such as a paused `less`. sb waited until the reader read
+  again or a second Ctrl-C forced it out.
 
 ## [1.0.0] - 2026-12-15
 

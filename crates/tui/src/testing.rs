@@ -102,3 +102,59 @@ pub fn exit_drain() -> Option<Duration> {
         ),
     }
 }
+/// A pipe's reader held for a write that the run's cancel should end
+/// while nothing reads: `token` is cancelled after 300 ms, and if the
+/// write still hasn't ended 3 s later, the pipe is read to the end, so a
+/// write that never sees the cancel fails its test rather than hangs it.
+#[cfg(test)]
+pub(crate) struct Rescue {
+    done: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<Option<std::io::PipeReader>>,
+}
+
+#[cfg(test)]
+impl Rescue {
+    /// Cancels `token` shortly, and holds `reader`.
+    pub(crate) fn after_cancel(
+        mut reader: std::io::PipeReader,
+        token: tokio_util::sync::CancellationToken,
+    ) -> Self {
+        let (done, ended) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let waited = |wait| {
+                !matches!(
+                    ended.recv_timeout(wait),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                )
+            };
+            if waited(Duration::from_millis(300)) {
+                return Some(reader);
+            }
+            token.cancel();
+            if waited(Duration::from_secs(3)) {
+                return Some(reader);
+            }
+            std::io::copy(&mut reader, &mut std::io::sink()).expect("drained");
+            None
+        });
+        Self { done, thread }
+    }
+
+    /// What the pipe holds once the write ended and its writer is
+    /// dropped.
+    ///
+    /// # Panics
+    ///
+    /// When the write didn't end until the pipe was read.
+    pub(crate) fn read(self) -> Vec<u8> {
+        drop(self.done);
+        let mut reader = self
+            .thread
+            .join()
+            .expect("the rescue")
+            .expect("the write ended only once the pipe was read");
+        let mut got = Vec::new();
+        std::io::Read::read_to_end(&mut reader, &mut got).expect("read");
+        got
+    }
+}

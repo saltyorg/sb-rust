@@ -55,6 +55,7 @@ trait Journal {
     fn write_journal(&self);
     fn append(&self);
     fn write_long_journal(&self, n: usize);
+    fn write_messages(&self, messages: &[String]);
 }
 
 impl Journal for World {
@@ -92,7 +93,6 @@ impl Journal for World {
     /// loads.
     fn write_long_journal(&self, n: usize) {
         self.follows();
-        let unit = format!("_SYSTEMD_UNIT={APP}.service");
         let messages: Vec<String> = (0..n)
             .map(|i| {
                 if i == 100 {
@@ -102,6 +102,13 @@ impl Journal for World {
                 }
             })
             .collect();
+        self.write_messages(&messages);
+    }
+
+    /// `APP`'s journal of an entry for each of `messages`
+    /// (`MESSAGE=...`), in order.
+    fn write_messages(&self, messages: &[String]) {
+        let unit = format!("_SYSTEMD_UNIT={APP}.service");
         let payloads: Vec<[&[u8]; 4]> = messages
             .iter()
             .map(|m| {
@@ -722,6 +729,62 @@ fn a_reader_gone_before_the_stream_ends_it_with_141() {
     drop(reader);
     pty.send(b"jj\r");
     assert_quiet_141(&mut pty, &world);
+}
+
+/// A reader that stops reading (`sb logs | less`, paused): the stream's
+/// write waits on the full pipe, and Ctrl-C still ends sb by SIGINT at
+/// once, not when the reader reads again; what the pipe got is whole
+/// lines, in order. The tail's 500 lines of about 340 bytes are far more
+/// than a pipe holds (64 KiB, pipe(7)); the pipe is full once the bytes
+/// waiting in it (`FIONREAD`, rustix's `ioctl_fionread`) stop growing.
+#[test]
+fn ctrl_c_ends_a_stream_whose_reader_stopped_reading() {
+    if !root_gate::requested() {
+        return;
+    }
+    let world = World::new(UNITS, UNIT_FILES);
+    world.follows();
+    let wide = "x".repeat(300);
+    let messages: Vec<String> = (0..600)
+        .map(|i| format!("MESSAGE=line {i} {wide}"))
+        .collect();
+    world.write_messages(&messages);
+    let (mut pty, reader) = Pty::spawn_with_stdout_pipe(&["logs"], world.envs());
+    assert!(pty.showing("Services (3)"), "{}", pty.contents());
+    pty.send(b"jj\r");
+    let deadline = std::time::Instant::now() + logs_pty::WAIT;
+    let mut waiting = 0;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let now = rustix::io::ioctl_fionread(&reader).expect("FIONREAD");
+        if now > 32_768 && now == waiting {
+            break;
+        }
+        waiting = now;
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the pipe never filled ({waiting} bytes):\n{}\nthe run log:\n{}",
+            pty.contents(),
+            world.log()
+        );
+    }
+    pty.send(b"\x03");
+    let status = pty.exit_showing(|| format!("the run log:\n{}", world.log()));
+    assert_eq!(status.signal(), Some("Interrupt"), "{}", pty.contents());
+    pty.assert_restored();
+    let mut got = String::new();
+    std::io::Read::read_to_string(&mut Stdout::new(reader), &mut got).expect("stdout");
+    assert!(
+        got.ends_with('\n'),
+        "a cut line at the end: {:?}",
+        &got[got.len().saturating_sub(80)..]
+    );
+    for (n, line) in got.lines().enumerate() {
+        assert!(
+            line.ends_with(&format!("app[42]: line {} {wide}", 100 + n)),
+            "line {n}: {line}"
+        );
+    }
 }
 
 /// The reader gone after the tail, with nothing new in the journal: sb
