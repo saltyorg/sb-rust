@@ -27,6 +27,15 @@
 # Mutation). Only in GitHub Actions (GITHUB_ACTIONS=true): elsewhere a run
 # is the commit's gate, and the local gate is where mutation is judged.
 # Unset or `on`, they run; anything else is refused (exit 2).
+# full runs the CI rehearsal and the containers job's rehearsal at the
+# same time when the cgroup it runs in (a systemd-run scope's) gives each
+# of their four runner-sized shares (the task job's three runners, the
+# containers job's Docker sidecar) 4 CPUs and 8 GB beside the containers
+# job's runner's 2 CPUs and 4 GB: a scope of 18 CPUs (CPUQuota=1800%) and
+# 36 GB at least, or no limit and a host of 36 CPUs and a MemTotal of
+# 72 GiB at least (scripts/ci-rehearsal.sh takes half the host's then);
+# else one after the other, the containers rehearsal only when the CI
+# rehearsal passed, saying which.
 # SB_MUTATION_JOBS: how many mutants a pass builds and tests at once
 # (cargo-mutants' --jobs), 3 by default, their tests and builds sharing
 # the CPUs of the cgroup check.sh runs in, fewer when each would get
@@ -86,6 +95,12 @@ fi
 # (set to freeze sb-config's configparser texts) would have every test
 # run write its texts there.
 unset SB_TEST_BINARY SB_LIVE_DOCKER SB_LIVE_PYTHON SB_TEST_NO_SYSTEMD SB_CONFIGPARSER_TEXTS
+# The CI rehearsals' containers are capped at shares of this run's limits,
+# which check.sh gives them itself (full): an inherited count of the
+# runner-sized shares or drivers sharing them, a share's CPUs or memory, or another
+# cgroup to read the limits from (scripts/ci-rehearsal.sh) would change
+# them.
+unset SB_REHEARSAL_RUNNERS SB_REHEARSAL_DRIVERS SB_REHEARSAL_CPUS SB_REHEARSAL_MEMORY_GB SB_REHEARSAL_CGROUP
 # nextest's runs (the mutation passes', the coverage run and sb's tests
 # on the release binary) read their settings from .config/nextest.toml's
 # profiles alone: an inherited NEXTEST_* variable (a profile, retries, a
@@ -776,9 +791,55 @@ group_stop() {
   if [[ -n $group_pid ]] && kill -TERM -- "-$group_pid" 2>/dev/null; then :; fi
 }
 
-# On exit: the test run's group, then a mutation pass's leftovers.
+# The rehearsals running in the background (rehearsal_start), by name:
+# each one's pid, which is its process group's id, as in_group's run's.
+declare -A rehearsal_pid=()
+
+# rehearsal_start NAME [VAR=VALUE...] CMD...: starts CMD in the background,
+# as in_group starts a test run (a process group of its own, SIGINT and
+# SIGQUIT at their defaults, stdin /dev/null), with the variables given,
+# its output to target/ci-rehearsal/NAME.log; rehearsal_wait waits for it.
+rehearsal_start() {
+  local name=$1 log=target/ci-rehearsal/$1.log
+  shift
+  mkdir -p target/ci-rehearsal
+  setsid -w env --default-signal=INT,QUIT "$@" >"$log" 2>&1 </dev/null &
+  rehearsal_pid[$name]=$!
+}
+
+# rehearsal_wait NAME: waits for rehearsal NAME, prints its log, and
+# returns its status.
+rehearsal_wait() {
+  local name=$1 status=0
+  echo "check: the $name rehearsal runs in the background, its log target/ci-rehearsal/$name.log, shown when it ends"
+  wait "${rehearsal_pid[$name]}" || status=$?
+  unset 'rehearsal_pid[$name]'
+  cat -- "target/ci-rehearsal/$name.log"
+  return "$status"
+}
+
+# Ends the rehearsals still running, each with its whole group, and waits
+# for them: each removes its containers, networks and volumes on its way
+# out (scripts/ci-rehearsal.sh's cleanup, on SIGTERM too).
+rehearsals_stop() {
+  local pid
+  if ((${#rehearsal_pid[@]})); then
+    echo "check: waiting for the rehearsals to remove their containers" >&2
+  fi
+  for pid in "${rehearsal_pid[@]}"; do
+    if kill -TERM -- "-$pid" 2>/dev/null; then :; fi
+  done
+  for pid in "${rehearsal_pid[@]}"; do
+    if wait "$pid" 2>/dev/null; then :; fi
+  done
+  rehearsal_pid=()
+}
+
+# On exit: the test run's group and the rehearsals', then a mutation
+# pass's leftovers.
 on_exit() {
   group_stop
+  rehearsals_stop
   # Before the pass's cleanup, whose failure would end the trap there.
   if [[ -n $test_tmp ]]; then rm -rf -- "$test_tmp" || true; fi
   mutation_cleanup
@@ -1786,23 +1847,13 @@ full() {
   # own runs, where ci.yml is the real thing (release.yml passes
   # GITHUB_ACTIONS through sudo). Its arm64 runners run emulated, for
   # hours: by hand (`scripts/ci-rehearsal.sh --arch arm64`).
-  step "CI rehearsal: ci.yml's task job on its amd64 runners (scripts/ci-rehearsal.sh)"
+  local task_skip='' containers_skip=''
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-    skip "in GitHub Actions, where ci.yml runs itself"
+    task_skip="in GitHub Actions, where ci.yml runs itself"
   elif [[ $arch != x86_64 ]]; then
-    skip "the rehearsal runs on an x86_64 host, and this host is $arch"
+    task_skip="the rehearsal runs on an x86_64 host, and this host is $arch"
   elif ((rehearsal_changed == 0)); then
-    skip "nothing a runner shows differently changed since $base: .github/, scripts/, .config/, a crate's tests and testing code, the lock, a manifest, a build script, rust-toolchain.toml, CONSTRAINTS.md"
-  else
-    # The base as the push's earlier commit, so the job's check.sh judges
-    # this run's diff: its changed-line coverage runs on each runner
-    # (ci.yml, the push's base); mutation is the local gate's (ci.yml sets
-    # SB_GATE_MUTATION=off).
-    local status=0
-    scripts/ci-rehearsal.sh --arch amd64 --base "$base" || status=$?
-    # 2: it could not run (no Docker, an image it could not make).
-    if ((status == 2)); then exit 2; fi
-    ((status == 0))
+    task_skip="nothing a runner shows differently changed since $base: .github/, scripts/, .config/, a crate's tests and testing code, the lock, a manifest, a build script, rust-toolchain.toml, CONSTRAINTS.md"
   fi
   # release.yml's containers job, rehearsed (scripts/ci-rehearsal.sh
   # --containers: its runner, a Docker sidecar, a tag push): what a
@@ -1810,19 +1861,95 @@ full() {
   # release than the oldest container's, root-owned outputs a runner's
   # user can't remove) fails here, not on the tag. Only when a suite or
   # the job changed (containers_changed); about 75 to 90 minutes.
-  step "CI rehearsal: release.yml's containers job (scripts/ci-rehearsal.sh --containers)"
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-    skip "in GitHub Actions, where release.yml runs itself"
+    containers_skip="in GitHub Actions, where release.yml runs itself"
   elif [[ $arch != x86_64 ]]; then
-    skip "the rehearsal runs on an x86_64 host, and this host is $arch"
+    containers_skip="the rehearsal runs on an x86_64 host, and this host is $arch"
   elif ((containers_changed == 0)); then
-    skip "no container suite (crates/*/tests/*.sh, install/tests/) or release.yml's containers job changed since $base"
-  else
-    local containers=0
-    scripts/ci-rehearsal.sh --containers || containers=$?
-    if ((containers == 2)); then exit 2; fi
-    ((containers == 0))
+    containers_skip="no container suite (crates/*/tests/*.sh, install/tests/) or release.yml's containers job changed since $base"
   fi
+  # Each rehearsal's containers run outside this script's cgroup, so each
+  # run caps them at shares of this one's CPU quota and memory
+  # (scripts/ci-rehearsal.sh): the containers job's runner, which only
+  # drives the Docker sidecar its builds and suites run in, a small fixed
+  # share; the task job's runners and the sidecar an equal part of the
+  # rest each, the sidecar also what that leaves over, at least a
+  # runner's floor (4 CPUs, 8 GB). check.sh tells
+  # each run how many runner-sized shares and drivers share the limits,
+  # and asks ci-rehearsal.sh (--fits) whether both rehearsals at once give
+  # every runner-sized share its floor: the task job's three runners and
+  # the sidecar, four, and the containers job's runner, one driver (18
+  # CPUs and 36 GB at least). Then the two run at the same time, each in
+  # the background with its own log (rehearsal_start), reported in this
+  # order once each ends; else one after the other, each with the limits
+  # to itself, the containers rehearsal only when the CI rehearsal passed,
+  # as when one step after another stops at the first that fails. The
+  # line under the first step says which, with the split. Their containers
+  # don't meet: each run names its containers, networks and volumes by its
+  # own pid, and waits for an image another run is making
+  # (scripts/ci-rehearsal.sh). check.sh itself only waits here.
+  local together=0 choice='' fits split
+  local task_share=(SB_REHEARSAL_RUNNERS=3 SB_REHEARSAL_DRIVERS=0)
+  local containers_share=(SB_REHEARSAL_RUNNERS=1 SB_REHEARSAL_DRIVERS=1)
+  if [[ -z $task_skip && -z $containers_skip ]]; then
+    local both=(SB_REHEARSAL_RUNNERS=4 SB_REHEARSAL_DRIVERS=1)
+    fits=0
+    split=$(env "${both[@]}" scripts/ci-rehearsal.sh --containers --fits) || fits=$?
+    case $fits in
+    0)
+      together=1 task_share=("${both[@]}") containers_share=("${both[@]}")
+      choice="check: the two rehearsals run at the same time (${split#ci-rehearsal: })"
+      ;;
+    1) choice="check: the two rehearsals run one after the other: both at once leave a runner-sized share below its floor (${split#ci-rehearsal: })" ;;
+    *)
+      echo "check: could not work out the rehearsals' shares (scripts/ci-rehearsal.sh --fits exited $fits)" >&2
+      exit 2
+      ;;
+    esac
+  fi
+  if [[ -z $task_skip ]]; then
+    # The base as the push's earlier commit, so the job's check.sh judges
+    # this run's diff: its changed-line coverage runs on each runner
+    # (ci.yml, the push's base); mutation is the local gate's (ci.yml sets
+    # SB_GATE_MUTATION=off).
+    rehearsal_start task "${task_share[@]}" scripts/ci-rehearsal.sh --arch amd64 --base "$base"
+  fi
+  if [[ -z $containers_skip ]] && ((together)); then
+    rehearsal_start containers "${containers_share[@]}" scripts/ci-rehearsal.sh --containers
+  fi
+  local task=0 containers=0
+  step "CI rehearsal: ci.yml's task job on its amd64 runners (scripts/ci-rehearsal.sh)"
+  if [[ -n $choice ]]; then echo "$choice"; fi
+  if [[ -n $task_skip ]]; then
+    skip "$task_skip"
+  else
+    rehearsal_wait task || task=$?
+  fi
+  if [[ -z $containers_skip ]] && ((together == 0)); then
+    if ((task == 0)); then
+      rehearsal_start containers "${containers_share[@]}" scripts/ci-rehearsal.sh --containers
+    else
+      containers_skip="the CI rehearsal did not pass (exit $task), and the containers rehearsal runs after it"
+    fi
+  fi
+  step "CI rehearsal: release.yml's containers job (scripts/ci-rehearsal.sh --containers)"
+  if [[ -n $containers_skip ]]; then
+    skip "$containers_skip"
+  else
+    rehearsal_wait containers || containers=$?
+  fi
+  # A failed rehearsal fails the step (1), whatever the other did; else
+  # one that could not run (2: no Docker, an image it could not make) is
+  # no verdict.
+  local s unrun=0
+  for s in "$task" "$containers"; do
+    case $s in
+    0) ;;
+    2) unrun=1 ;;
+    *) return 1 ;;
+    esac
+  done
+  if ((unrun)); then exit 2; fi
 }
 
 # The tools each stage runs: fast's, then task's, then full's (cross and

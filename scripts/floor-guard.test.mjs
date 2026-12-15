@@ -1399,10 +1399,57 @@ const TOOLS_MD = `# Constraints
 const RELEASE_TESTS = Object.fromEntries(['scripts/release.test.sh', 'scripts/install-gitleaks.test.sh', 'scripts/workflow-schemas.test.sh']
   .map((f) => [f, '#!/bin/sh\n']));
 // The CI rehearsal check.sh full runs: a stub logging its call as the
-// stubbed tools do, its status REHEARSAL_STATUS (0 by default). Its own
-// content is tested in each rehearsal container (its test_job.py).
+// stubbed tools do, and `<kind> <SB_REHEARSAL_RUNNERS>
+// <SB_REHEARSAL_DRIVERS> <SB_REHEARSAL_CPUS> <SB_REHEARSAL_MEMORY_GB>
+// <SB_REHEARSAL_CGROUP>` (`unset` for each one unset) to STUB_LOG.shared,
+// its kind `task` or, with --containers, `containers`; it prints
+// `rehearsal stub: <kind>`. Its status is REHEARSAL_STATUS (0 by
+// default), the containers job's REHEARSAL_STATUS_CONTAINERS when set.
+// - With --fits it runs nothing: it writes `<RUNNERS> <DRIVERS> <args>`
+//   to STUB_LOG.fits, prints a split, and exits REHEARSAL_FITS (0 by
+//   default).
+// - With REHEARSAL_MEET (a directory) set, it marks there that it runs,
+//   waits up to 5 s for the other kind's mark, and once it sees it, for
+//   the other to have seen its own, then prints whether it met it and
+//   takes its mark away: two rehearsals run one after the other never
+//   meet.
+// - With STOP_RUN set, each starts `STOP_SLEEP 60 STOP_MARK` in the
+//   background, marks its start (STOP_RUN.<kind>) and waits for it; the
+//   containers job's, once the task job's has marked its own, writes
+//   STOP_RUN, the ready file checkRun's stopWhen waits for.
+// Its own content is tested in each rehearsal container (its
+// test_job.py).
 const REHEARSAL = {
-  'scripts/ci-rehearsal.sh': '#!/bin/sh\nprintf \'%s|%s|%s|%s|%s\\n\' ci-rehearsal - - - "$*" >>"$STUB_LOG"\n'
+  'scripts/ci-rehearsal.sh': '#!/bin/sh\n'
+    + 'case " $* " in *" --fits "*)\n'
+    + '  echo "${SB_REHEARSAL_RUNNERS-unset} ${SB_REHEARSAL_DRIVERS-unset} $*" >>"$STUB_LOG.fits"\n'
+    + '  echo "ci-rehearsal: of 36 CPUs and 64 GB, stubbed"; exit "${REHEARSAL_FITS:-0}" ;;\n'
+    + 'esac\n'
+    + 'printf \'%s|%s|%s|%s|%s\\n\' ci-rehearsal - - - "$*" >>"$STUB_LOG"\n'
+    + 'case " $* " in *" --containers "*) kind=containers other=task ;; *) kind=task other=containers ;; esac\n'
+    + 'echo "$kind ${SB_REHEARSAL_RUNNERS-unset} ${SB_REHEARSAL_DRIVERS-unset} ${SB_REHEARSAL_CPUS-unset}'
+    + ' ${SB_REHEARSAL_MEMORY_GB-unset} ${SB_REHEARSAL_CGROUP-unset}" >>"$STUB_LOG.shared"\n'
+    + 'echo "rehearsal stub: $kind"\n'
+    + 'if [ -n "${REHEARSAL_MEET:-}" ]; then\n'
+    + '  m=$REHEARSAL_MEET; : >"$m/$kind.running"; n=0\n'
+    + '  while [ ! -e "$m/$other.running" ] && [ $((n += 1)) -lt 100 ]; do sleep 0.05; done\n'
+    + '  if [ -e "$m/$other.running" ]; then\n'
+    + '    : >"$m/$kind.saw"; n=0\n'
+    + '    while [ ! -e "$m/$other.saw" ] && [ $((n += 1)) -lt 100 ]; do sleep 0.05; done\n'
+    + '    echo "rehearsal stub: $kind met $other"\n'
+    + '  else echo "rehearsal stub: $kind ran alone"; fi\n'
+    + '  rm -f "$m/$kind.running"\n'
+    + 'fi\n'
+    + 'if [ -n "${STOP_RUN:-}" ]; then\n'
+    + '  $STOP_SLEEP 60 "$STOP_MARK" </dev/null >/dev/null 2>&1 &\n'
+    + '  : >"$STOP_RUN.$kind"; n=0\n'
+    + '  if [ $kind = containers ]; then\n'
+    + '    while [ ! -e "$STOP_RUN.task" ] && [ $((n += 1)) -lt 200 ]; do sleep 0.05; done\n'
+    + '    echo ready >"$STOP_RUN"\n'
+    + '  fi\n'
+    + '  wait\n'
+    + 'fi\n'
+    + 'if [ $kind = containers ]; then exit "${REHEARSAL_STATUS_CONTAINERS:-${REHEARSAL_STATUS:-0}}"; fi\n'
     + 'exit "${REHEARSAL_STATUS:-0}"\n',
 };
 // hangup's systemd test check.sh full runs: a stub logging its call as the
@@ -1915,7 +1962,7 @@ const checkRun = (stage, { files = {}, work = {}, commits = [], side = [], base 
       status: r.status, signal: r.signal, output: r.stdout + r.stderr, calls, root: repo,
       gitleaksInput: read(logFile + '.gitleaks'), changesDiff: read(join(repo, 'target/changes.diff')),
       crossOpts: read(logFile + '.cross-opts'), nextestEnv: read(logFile + '.nextest-env'), rootTests: read(logFile + '.root'),
-      binaryRuns: read(logFile + '.binary'),
+      binaryRuns: read(logFile + '.binary'), rehearsalShared: read(logFile + '.shared'), rehearsalFits: read(logFile + '.fits'),
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -2719,6 +2766,131 @@ test('check.sh full: the containers job rehearsal runs when a container suite or
 test('check.sh full: a failed CI rehearsal fails the gate, and one that could not run is no verdict', () => {
   refuses(checkRun('full', { env: { REHEARSAL_STATUS: '1' } }), 1, /CI rehearsal/);
   refuses(checkRun('full', { env: { REHEARSAL_STATUS: '2' } }), 2, /CI rehearsal/);
+});
+
+// The two rehearsals run at the same time when ci-rehearsal.sh --fits
+// says every runner gets its floor, each with its own log, and are
+// reported in a stable order, the task job's first; their containers
+// share the gate's limits among four runner-sized shares (the task job's
+// three runners, the containers job's sidecar) and one driver (the
+// containers job's runner). A suite under
+// crates/*/tests/ runs both.
+const BOTH = { files: { '.github/workflows/release.yml': RELEASE_YML }, work: { 'crates/foo/tests/suite.sh': '#!/bin/sh\n' } };
+test('check.sh full: the task job\'s and the containers job\'s rehearsals run at once, reported in order', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meet-'));
+  try {
+    const r = checkRun('full', { ...BOTH, env: { REHEARSAL_MEET: dir } });
+    passes(r, 'full');
+    assert.deepEqual(rehearsals(r).sort(), ['--arch amd64 --base HEAD', '--containers'], r.output);
+    const at = (text) => {
+      const i = r.output.indexOf(text);
+      assert.ok(i >= 0, 'no "' + text + '" in:\n' + r.output);
+      return i;
+    };
+    const order = [
+      "== CI rehearsal: ci.yml's task job", 'rehearsal stub: task met containers',
+      "== CI rehearsal: release.yml's containers job", 'rehearsal stub: containers met task', 'check full: all passed',
+    ].map(at);
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), r.output);
+    assert.match(r.output, /the task rehearsal runs in the background, its log target\/ci-rehearsal\/task\.log/, r.output);
+    assert.match(r.output, /the containers rehearsal runs in the background, its log target\/ci-rehearsal\/containers\.log/, r.output);
+    assert.deepEqual(r.rehearsalShared.split('\n').filter(Boolean).sort(),
+      ['containers 4 1 unset unset unset', 'task 4 1 unset unset unset'], r.output);
+    assert.equal(r.rehearsalFits, '4 1 --containers --fits\n', r.output);
+    assert.match(r.output, /check: the two rehearsals run at the same time \(of 36 CPUs and 64 GB, stubbed\)/, r.output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // One alone has the limits to itself, its own runner-sized shares and
+  // drivers named, and isn't asked whether both fit.
+  const task = checkRun('full');
+  assert.equal(task.rehearsalShared, 'task 3 0 unset unset unset\n');
+  assert.equal(task.rehearsalFits, null);
+  const alone = checkRun('full', { files: BOTH.files, work: { 'install/tests/x.sh': '#!/bin/sh\n' } });
+  passes(alone, 'full');
+  assert.equal(alone.rehearsalShared, 'containers 1 1 unset unset unset\n', alone.output);
+});
+
+// When both at once would leave a runner-sized share below its floor,
+// they run one after the other, each with the limits to itself, and the
+// gate says so;
+// shares it can't work out are no verdict. Inherited SB_REHEARSAL_*
+// variables never reach a rehearsal: check.sh gives the counts itself.
+test('check.sh full: the rehearsals run one after the other when both at once don\'t fit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'meet-'));
+  const inherited = { SB_REHEARSAL_RUNNERS: '9', SB_REHEARSAL_DRIVERS: '9', SB_REHEARSAL_CPUS: '9', SB_REHEARSAL_MEMORY_GB: '9',
+    SB_REHEARSAL_CGROUP: '/nonexistent' };
+  try {
+    const r = checkRun('full', { ...BOTH, env: { REHEARSAL_MEET: dir, REHEARSAL_FITS: '1', ...inherited } });
+    passes(r, 'full');
+    assert.match(r.output, /rehearsal stub: task ran alone/, r.output);
+    assert.match(r.output, /rehearsal stub: containers ran alone/, r.output);
+    assert.match(r.output, /check: the two rehearsals run one after the other: both at once leave a runner-sized share below its floor/, r.output);
+    assert.equal(r.rehearsalShared, 'task 3 0 unset unset unset\ncontainers 1 1 unset unset unset\n', r.output);
+    assert.equal(r.rehearsalFits, '4 1 --containers --fits\n', r.output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const at = checkRun('full', { ...BOTH, env: inherited });
+  passes(at, 'full');
+  assert.deepEqual(at.rehearsalShared.split('\n').filter(Boolean).sort(),
+    ['containers 4 1 unset unset unset', 'task 4 1 unset unset unset'], at.output);
+  const unknown = checkRun('full', { ...BOTH, env: { REHEARSAL_FITS: '2' } });
+  refuses(unknown, 2, /could not work out the rehearsals' shares/);
+  assert.deepEqual(rehearsals(unknown), [], unknown.output);
+});
+
+// Either failing fails the step, once both have ended and been reported;
+// a failure outweighs one that could not run, which alone is no verdict.
+// One after the other, the containers job's runs only when the task job's
+// passed, and the gate says why it didn't.
+test('check.sh full: either rehearsal failing fails the gate, after both are reported', () => {
+  for (const [task, containers, status] of [['1', '0', 1], ['0', '1', 1], ['2', '1', 1], ['1', '2', 1], ['2', '0', 2], ['0', '2', 2]]) {
+    const r = checkRun('full', { ...BOTH, env: { REHEARSAL_STATUS: task, REHEARSAL_STATUS_CONTAINERS: containers } });
+    const what = 'task ' + task + ', containers ' + containers + ':\n' + r.output;
+    assert.equal(r.status, status, what);
+    assert.match(r.output, /rehearsal stub: task\n[^]*== CI rehearsal: release\.yml's containers job[^]*rehearsal stub: containers\n/, what);
+    assert.doesNotMatch(r.output, /check full: all passed/, what);
+  }
+  for (const [task, status] of [['1', 1], ['2', 2]]) {
+    const r = checkRun('full', { ...BOTH, env: { REHEARSAL_FITS: '1', REHEARSAL_STATUS: task, REHEARSAL_STATUS_CONTAINERS: '0' } });
+    const what = 'one after the other, task ' + task + ':\n' + r.output;
+    assert.equal(r.status, status, what);
+    assert.deepEqual(rehearsals(r), ['--arch amd64 --base HEAD'], what);
+    assert.match(r.output,
+      new RegExp("== CI rehearsal: release\\.yml's containers job[^]*skipped: the CI rehearsal did not pass \\(exit " + task + '\\), and the containers rehearsal runs after it'), what);
+    assert.doesNotMatch(r.output, /check full: all passed/, what);
+  }
+});
+
+// A gate stopped by its pid during the rehearsals ends both, each with
+// what it started (its process group, as in_group's), so that each
+// removes its containers on its way out.
+test('check.sh: stopping the gate by its pid ends both rehearsals and their children', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stop-'));
+  const file = join(dir, 'ready');
+  const tool = (t) => execFileSync('bash', ['-c', 'command -v ' + t], { encoding: 'utf8' }).trim();
+  const alive = (pid) => {
+    try { return !/^\d+ \(.*\) Z /.test(readFileSync('/proc/' + pid + '/stat', 'utf8')); } catch { return false; }
+  };
+  const mark = '0.000' + String(process.pid).padStart(7, '0') + '9';
+  const marked = () => readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).filter((pid) => {
+    try { return readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0').includes(mark) && alive(pid); } catch { return false; }
+  }).map(Number);
+  try {
+    const r = checkRun('full', {
+      ...BOTH, logDir: dir, stopWhen: file,
+      env: { STOP_RUN: file, STOP_SLEEP: tool('sleep'), STOP_MARK: mark, STOP_PGREP: tool('pgrep'), STOP_WC: tool('wc'), TMPDIR: dir },
+    });
+    assert.equal(r.status, 143, 'check.sh did not end by the signal:\n' + r.output);
+    assert.equal(readFileSync(file + '.count', 'utf8').trim(), '2', 'the two rehearsals\' children were not running:\n' + r.output);
+    assert.match(r.output, /check: waiting for the rehearsals to remove their containers/, r.output);
+    for (let n = 0; n < 50 && marked().length; n++) execFileSync(tool('sleep'), ['0.1']);
+    assert.deepEqual(marked(), [], 'a rehearsal or its child outlived the gate:\n' + r.output);
+  } finally {
+    for (const pid of marked()) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // msgRun(commits): check-commit-messages.sh over the commits made after a
