@@ -83,6 +83,19 @@ const START: logs::Position = logs::Position {
     ordinal: 0,
 };
 
+/// Just before `at`, so the page after it starts with `at`: `at` itself
+/// when nothing comes before it ([`START`]'s nanosecond).
+fn just_before(at: logs::Position) -> logs::Position {
+    match (at.ordinal.checked_sub(1), at.time_ns.checked_sub(1)) {
+        (Some(ordinal), _) => logs::Position { ordinal, ..at },
+        (None, Some(time_ns)) => logs::Position {
+            time_ns,
+            ordinal: u32::MAX,
+        },
+        (None, None) => at,
+    }
+}
+
 /// The container a source shows: its ID, its name (events name it so)
 /// and its creation, where older pages stop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,14 +426,7 @@ impl Adapter {
         let before_n = self.settings.page / 2;
         let before =
             logs::older(&self.daemon, id, at, before_n, self.container.created, None).await;
-        // Just before `at`, so the page after it starts with `at`.
-        let previous = match at.ordinal.checked_sub(1) {
-            Some(ordinal) => logs::Position { ordinal, ..at },
-            None => logs::Position {
-                time_ns: at.time_ns - 1,
-                ordinal: u32::MAX,
-            },
-        };
+        let previous = just_before(at);
         let after = logs::newer(&self.daemon, id, previous, self.settings.page - before_n).await;
         let (before, after) = match (before, after) {
             (Ok(before), Ok(after)) => (before, after),

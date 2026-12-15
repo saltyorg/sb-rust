@@ -1253,3 +1253,14 @@ async fn the_reload_tick_is_waited_for_only_while_wanted() {
     assert!(!gate.waits(false));
     assert_eq!(gate.stale_at(at(800)), Some(at(1_000)));
 }
+
+/// Just before a position: the ordinal before it, else the last ordinal
+/// of the nanosecond before; before every entry (`START`) there is
+/// nothing earlier, and it stays the earliest.
+#[test]
+fn just_before_a_position_stays_in_range() {
+    let at = |time_ns, ordinal| logs::Position { time_ns, ordinal };
+    assert_eq!(just_before(at(10, 2)), at(10, 1));
+    assert_eq!(just_before(at(10, 0)), at(9, u32::MAX));
+    assert_eq!(just_before(START), at(i128::MIN, 0));
+}

@@ -46,9 +46,11 @@ pub(crate) fn areas(body: Rect, rows: &[ListItem<'_>], title: &Line<'_>) -> [Rec
             .chain([title.width()])
             .max()
             .unwrap_or(0);
+        // In `u32`: twice a `u16` width overflows it.
+        let most = u16::try_from(u32::from(body.width) * 2 / 5).unwrap_or(u16::MAX);
         let width = u16::try_from(widest + 2)
             .unwrap_or(u16::MAX)
-            .clamp(LIST_MIN_WIDTH, body.width * 2 / 5);
+            .clamp(LIST_MIN_WIDTH, most);
         Layout::horizontal([Constraint::Length(width), Constraint::Fill(1)]).areas(body)
     } else {
         let height = u16::try_from(rows.len() + 2)
@@ -126,6 +128,19 @@ pub(crate) fn render_scrolled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body as wide as a `u16` holds still lays the list out (its 40%
+    /// computed without overflow).
+    #[test]
+    fn the_widest_body_lays_out() {
+        let title = Line::raw("Files");
+        let [list, pane] = areas(Rect::new(0, 0, u16::MAX, 40), &rows(3), &title);
+        assert_eq!(list.width, LIST_MIN_WIDTH);
+        assert_eq!(pane.width, u16::MAX - LIST_MIN_WIDTH);
+        let wide = vec![ListItem::new("x".repeat(40_000))];
+        let [list, _] = areas(Rect::new(0, 0, u16::MAX, 40), &wide, &title);
+        assert_eq!(list.width, 26_214, "at most 40%");
+    }
 
     fn rows(n: usize) -> Vec<ListItem<'static>> {
         (0..n).map(|i| ListItem::new(format!("row {i}"))).collect()

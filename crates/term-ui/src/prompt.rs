@@ -214,17 +214,34 @@ struct Screen {
 
 impl Screen {
     fn enter(tty: &File, shutdown: &Shutdown) -> std::io::Result<Self> {
+        Self::enter_with(
+            tty,
+            |hook| shutdown.on_forced_exit(hook),
+            // At the top left: the alternate screen keeps the cursor where
+            // the live area left it (`?1049h` saves it, and clears, but
+            // doesn't move it).
+            |tty| execute!(tty, EnterAlternateScreen, MoveTo(0, 0)),
+        )
+    }
+
+    /// [`Screen::enter`], its forced-exit hook registered by `register`
+    /// and the screen switched by `switch`.
+    fn enter_with(
+        tty: &File,
+        register: impl FnOnce(Box<dyn Fn() + Send>) -> RestoreHook,
+        switch: impl FnOnce(&mut File) -> std::io::Result<()>,
+    ) -> std::io::Result<Self> {
         let mut tty = tty.try_clone()?;
         let hook_tty = tty.try_clone()?;
-        // At the top left: the alternate screen keeps the cursor where the
-        // live area left it (`?1049h` saves it, and clears, but doesn't
-        // move it).
-        execute!(tty, EnterAlternateScreen, MoveTo(0, 0))?;
-        let hook = shutdown.on_forced_exit(move || {
+        // The hook first, so a forced exit right after the switch still
+        // leaves the alternate screen, as `RawMode::hold` puts the modes
+        // back.
+        let hook = register(Box::new(move || {
             // `&File` writes, so the hook stays `Fn`.
             let mut out = &hook_tty;
             let _ = execute!(out, LeaveAlternateScreen);
-        });
+        }));
+        switch(&mut tty)?;
         Ok(Self { tty, _hook: hook })
     }
 }
@@ -866,6 +883,30 @@ mod tests {
             "can't ask \"Do you want to update\": sb runs in the background; answer it \
              with --yes"
         );
+    }
+
+    /// The forced exit's hook, which leaves the alternate screen, is
+    /// registered before the screen is switched: a second signal between
+    /// the two still leaves it.
+    #[test]
+    fn the_screens_hook_comes_before_the_switch() {
+        let shutdown = Shutdown::new();
+        let file = tempfile::tempfile().expect("a file");
+        let order = Mutex::new(Vec::new());
+        let screen = Screen::enter_with(
+            &file,
+            |hook| {
+                order.lock().expect("order").push("hook");
+                shutdown.on_forced_exit(hook)
+            },
+            |_| {
+                order.lock().expect("order").push("switch");
+                Ok(())
+            },
+        )
+        .expect("entered");
+        drop(screen);
+        assert_eq!(*order.lock().expect("order"), ["hook", "switch"]);
     }
 
     /// On the alternate screen, the confirm's own rules first: a given
