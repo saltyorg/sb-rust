@@ -15,15 +15,21 @@ file="$dir/ms-rust-guidelines.txt"
 
 if [ ! -s "$file" ] || [ -n "$(find "$file" -mtime +6 2>/dev/null)" ]; then
   mkdir -p "$dir"
-  tmp="$file.tmp.$$"
+  # The download goes to a file of its own beside the cache, removed on
+  # any exit, so an interrupted run leaves nothing behind.
+  tmp=$(mktemp "$dir/.ms-rust-guidelines.XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  # HTTPS only, redirects included (https://curl.se/docs/manpage.html#--proto).
   # Only the real file replaces the cache: a captive portal's 200 page
   # mustn't.
-  if curl -sSfL --max-time 15 "$url" -o "$tmp" 2>/dev/null &&
+  if curl -sSfL --proto =https --proto-redir =https --connect-timeout 10 --max-time 15 "$url" -o "$tmp" 2>/dev/null &&
     grep -q '^# Pragmatic Rust Guidelines' "$tmp" &&
     grep -q 'M-[A-Z][A-Z-]*' "$tmp"; then
+    # mktemp makes the file 0600; the cache gets the mode curl's own file
+    # would have had, 0666 under the umask.
+    chmod "$(printf '%o' $((0666 & ~0$(umask))))" "$tmp"
     mv "$tmp" "$file"
   else
-    rm -f "$tmp"
     # A failed refresh keeps the stale copy; wait another week to retry.
     if [ -s "$file" ]; then touch "$file"; fi
   fi
