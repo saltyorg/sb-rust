@@ -363,12 +363,25 @@ pub fn mask_source(from: &str) -> String {
 }
 
 /// Every host-shaped name in `text` as `[HOST]`, but a path's part (after
-/// a `/`), a call (before a `(`, as `api.Get(`), and sb's own words.
+/// a single `/`), a call (before a `(`, as `api.Get(`), and sb's own
+/// words. A name after `//` is a URL's authority (RFC 3986, section 3.2:
+/// <https://www.rfc-editor.org/rfc/rfc3986#section-3.2>), after a scheme
+/// or alone, unless the `//` is inside a path (its run of text starts
+/// with `/`, as `/srv//name`); one after `@` is a mail domain or the
+/// host after a URL's user: both are masked.
+/// Why not reqwest's `Url` for the authority: the text is an error line,
+/// not a URL, and a name after `//` is masked whatever follows it.
 fn mask_names(text: &str) -> String {
     NAME.replace_all(text, |found: &regex::Captures<'_>| {
         let whole = found.get(0).expect("the match");
         let name = whole.as_str();
-        let before = text[..whole.start()].chars().next_back();
+        let preceding = &text[..whole.start()];
+        let authority = preceding.strip_suffix("//").is_some_and(|run| {
+            !run.rsplit(|c: char| c.is_whitespace() || "\"'(<[=".contains(c))
+                .next()
+                .is_some_and(|run| run.starts_with('/'))
+        });
+        let before = preceding.chars().next_back().filter(|_| !authority);
         let after = text[whole.end()..].chars().next();
         let joined = |c: Option<char>, extra: &[char]| {
             c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || extra.contains(&c))
@@ -378,7 +391,7 @@ fn mask_names(text: &str) -> String {
             .next()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if joined(before, &['/', '-', '.', '@'])
+        if joined(before, &['/', '-', '.'])
             || joined(after, &['(', '-'])
             || NOT_NAMES.contains(&name)
             || NOT_TOP_LABELS.contains(&top.as_str())
@@ -661,6 +674,53 @@ mod tests {
         assert_eq!(
             none.mask("plex-secure@docker: unable to obtain ACME certificate for domains \"plex.mine.io\"", true),
             "plex-secure@docker: unable to obtain ACME certificate for domains \"[HOST]\""
+        );
+        let mine = share(&["https://mine.example.org"]);
+        for (text, masked) in [
+            (
+                "Error: GET https://other.example.net/v1: 502",
+                "Error: GET https://[HOST]/v1: 502",
+            ),
+            (
+                "Error: account admin@other.example.net",
+                "Error: account admin@[HOST]",
+            ),
+            (
+                "Error: http://internal.example.org:8080 refused",
+                "Error: http://[HOST]:8080 refused",
+            ),
+            (
+                "Error: GET //cdn.other.net/a.json: 404",
+                "Error: GET //[HOST]/a.json: 404",
+            ),
+            (
+                "Error: GET https://user@other.example.net/x: 401",
+                "Error: GET https://user@[HOST]/x: 401",
+            ),
+            (
+                "Error: GET (//cdn.other.net/a.json) 404",
+                "Error: GET (//[HOST]/a.json) 404",
+            ),
+            // A `//` inside a path is the path's, not an authority's.
+            (
+                "Error: clone /srv//saltbox.other.io failed",
+                "Error: clone /srv//saltbox.other.io failed",
+            ),
+            (
+                "Error: open \"/opt/a//b.other.io\": denied",
+                "Error: open \"/opt/a//b.other.io\": denied",
+            ),
+        ] {
+            assert_eq!(mine.mask(text, false), masked, "{text}");
+        }
+        assert_eq!(
+            mine.mask("Error: read /etc/systemd/foo.service: gone", false),
+            "Error: read /etc/systemd/foo.service: gone"
+        );
+        assert_eq!(
+            mine.mask("Error: GET https://other.example.net/a/b.other.io", false),
+            "Error: GET https://[HOST]/a/b.other.io",
+            "a path's part after the host stays"
         );
         for kept in [
             "Error: could not connect to rtorrent: system.hostname XMLRPC call failed",

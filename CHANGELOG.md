@@ -35,6 +35,9 @@ are tagged `X.Y.Z-rc.N`.
 - **`sb restore` shows a failed file's reason as plain text.** An escape
   sequence in it showed its payload or parameters as text, and its lines
   ran together.
+- **`sb motd --share`** masks a host name in an error's URL
+  (`https://[HOST]/v1`) and an e-mail domain (`admin@[HOST]`), which
+  stayed shown.
 
 ## [1.0.0] - 2026-12-15
 

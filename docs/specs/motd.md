@@ -1921,9 +1921,12 @@ Nothing touches a real host's state, and every fixture is synthetic.
   - in a line holding `Error: `, and in all of Traefik's routers, every
     host-shaped name (dotted labels ending in an alphabetic one), as
     those texts name hosts sb wasn't given (a certificate's names, a
-    router's ACME domains). A path's part, a call (`api.Get(`), unit and
-    file kinds (`.service`, `.sock`, `.yml`) and rTorrent's
-    `system.hostname` stay; if the known hosts' pattern can't be built,
+    router's ACME domains). A name after `//` (a URL's host, after a
+    scheme or alone) and after `@` (a mail domain, a URL's host after its
+    user) is masked; a path's part (after a single `/`, or after a `//`
+    inside a path, as `/srv//name`), a call (`api.Get(`), unit and file kinds
+    (`.service`, `.sock`, `.yml`) and rTorrent's `system.hostname` stay;
+    if the known hosts' pattern can't be built,
     every name is masked instead;
   - IPv6 candidates (a run of hex digits, colons and dots with no letter
     or digit touching it, a colon or dot at either end let go, a
