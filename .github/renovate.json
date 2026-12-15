@@ -242,7 +242,7 @@
             "automerge": false
         },
         {
-            "description": "The Python actions/setup-python provides (ci.yml, release.yml) is check-jsonschema's, also named by scripts/install-check-jsonschema.sh (`--python 3.12`) and its lock's header (`--python-version=3.12`): it moves by hand with them, never alone; setup-python takes the newest 3.12 patch release on each run",
+            "description": "The Python actions/setup-python provides (ci.yml, release.yml) is diff-cover's and check-jsonschema's, also named by scripts/install-diff-cover.sh and scripts/install-check-jsonschema.sh (`--python 3.12`) and their locks' headers (`--python-version=3.12`): it moves by hand with them, never alone; setup-python takes the newest 3.12 patch release on each run",
             "matchManagers": [
                 "github-actions"
             ],
@@ -301,10 +301,11 @@
     "customManagers": [
         {
             "customType": "regex",
-            "description": "The uv sb installs (crates/cli-core/src/build_info.rs, as sb-go's buildinfo), the same uv in the workflows' install-action tool lists, which installs diff-cover and check-jsonschema, and the uv source link in scripts/install-check-jsonschema.sh",
+            "description": "The uv sb installs (crates/cli-core/src/build_info.rs, as sb-go's buildinfo), the same uv in the workflows' install-action tool lists, which installs diff-cover and check-jsonschema, and the uv source links in scripts/install-diff-cover.sh and scripts/install-check-jsonschema.sh",
             "managerFilePatterns": [
                 "/(^|/)crates/cli-core/src/build_info\\.rs$/",
                 "/(^|/)\\.github/workflows/[^/]+\\.yml$/",
+                "/(^|/)scripts/install-diff-cover\\.sh$/",
                 "/(^|/)scripts/install-check-jsonschema\\.sh$/"
             ],
             "matchStrings": [

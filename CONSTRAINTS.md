@@ -160,7 +160,7 @@ doesn't fail every run.
 | Tool | Version | Rule | Install |
 |---|---|---|---|
 | cargo-llvm-cov | 0.9.4 | exact | `cargo install --locked cargo-llvm-cov` (needs the `llvm-tools` component, pinned in `rust-toolchain.toml`) |
-| diff-cover | 9.7.2 | exact | `scripts/install-diff-cover.sh <venv-dir> <bin-dir>`, which installs `diff-cover==9.7.2` with uv into a virtual environment of its own, every package at `scripts/diff-cover/requirements.txt`'s version and hashes (`--require-hashes`, wheels only); the lock is `requirements.in` compiled with the command in its header |
+| diff-cover | 12.0.0 | exact | `scripts/install-diff-cover.sh <venv-dir> <bin-dir>`, which installs `diff-cover==12.0.0` with uv into a virtual environment of its own on Python 3.12 (in CI, actions/setup-python's; on a host with no Python 3.12, uv downloads its own CPython and checks its SHA-256), every package at `scripts/diff-cover/requirements.txt`'s version and hashes (`--require-hashes`, wheels only); the lock is `requirements.in` compiled with the command in its header |
 | cargo-mutants | 27.1.0 | exact | `cargo install --locked cargo-mutants` |
 | cargo-nextest | 0.9.152 | exact | `cargo install --locked cargo-nextest` (runs the mutation passes' tests, ADR-021, the coverage run and sb's tests on the release binary) |
 | cargo-deny | 0.22.3 | exact | `cargo install --locked cargo-deny` |
@@ -170,7 +170,7 @@ doesn't fail every run.
 | zizmor | 1.33.1 | exact | `uv tool install zizmor==1.33.1` |
 | node | 24 | major | system package (runs the floor guard) |
 | jq | 1.6 | minimum | system package (the release scripts and their tests; checked when their step runs) |
-| python3 | 3.10 | minimum | system package (`scripts/install-diff-cover.sh` builds diff-cover's environment on it) |
+| python3 | 3.10 | minimum | system package (`scripts/release.test.sh` runs its HTTP stand-in on it, and sb-ansible's tests their argparse stand-in for ansible-playbook, `crates/ansible/tests/fixtures/argparse-ansible-playbook`) |
 | script (util-linux) | 2.37 | minimum | system package (gives the colour tests a terminal; they use only `-e`, `-q` and `-c`, which Ubuntu 22.04's 2.37.2 has) |
 | cross | 0.2.5 | exact | `cargo install --locked cross --version 0.2.5` (the production glibc build, in the image `Cross.toml` names, ADR-020) |
 | Docker | 29 | minimum | system package (builds and runs cross's image from `build/Dockerfile`, and the `ubuntu:<release>` containers the binary runs in; the first run pulls them; the CI rehearsal's images and containers, which download what they install) |

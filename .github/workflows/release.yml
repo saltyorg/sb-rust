@@ -145,8 +145,8 @@ jobs:
       # syncs a toolchain), and install-action writes none.
       - name: cross
         run: cargo install --locked cross --version 0.2.5
-      # check-jsonschema's Python (ci.yml); setup-python caches nothing
-      # unless its `cache` input is set.
+      # diff-cover's and check-jsonschema's Python (ci.yml); setup-python
+      # caches nothing unless its `cache` input is set.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -194,8 +194,8 @@ jobs:
       # from crates.io at its Cargo.lock.
       - name: cargo-mutants
         run: cargo install --locked cargo-mutants --version 27.1.0
-      # check-jsonschema's Python (ci.yml); setup-python caches nothing
-      # unless its `cache` input is set.
+      # diff-cover's and check-jsonschema's Python (ci.yml); setup-python
+      # caches nothing unless its `cache` input is set.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"

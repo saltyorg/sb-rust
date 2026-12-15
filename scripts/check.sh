@@ -296,8 +296,8 @@ need() { command -v "$1" >/dev/null || { echo "check: $1 not installed (see CONS
 # - The same tools when cargo has no record of them (CI's install-action
 #   unpacks the release binaries and writes none), from the second word of
 #   their own `--version`'s first line, run as check.sh runs them:
-#   "cargo-llvm-cov 0.9.1" (`cargo llvm-cov --version`), likewise
-#   cargo-mutants, cargo-nextest and cargo-deny, and "hyperfine 2.0.0".
+#   "cargo-llvm-cov X.Y.Z" (`cargo llvm-cov --version`), likewise
+#   cargo-mutants, cargo-nextest and cargo-deny, and "hyperfine X.Y.Z".
 #   Each prints and exits, writing no file and starting nothing (checked
 #   with strace at the Tools table's versions). cross is never
 #   run for it (`cross --version` syncs a toolchain), so without cargo's
@@ -308,9 +308,9 @@ need() { command -v "$1" >/dev/null || { echo "check: $1 not installed (see CONS
 #   version, and is refused.
 # - The rest, from the first version number `--version` prints on stdout
 #   (a warning on stderr can hold a number too):
-#   "diff-cover 9.7.2", "v24.20.0" (node), "script from util-linux 2.39.3",
-#   "check-jsonschema, version 0.39.0", "zizmor 1.32.0",
-#   "Docker version 29.7.2, build ..." (the client's; no daemon is asked).
+#   "diff-cover X.Y.Z", "vX.Y.Z" (node), "script from util-linux X.Y.Z",
+#   "check-jsonschema, version X.Y.Z", "zizmor X.Y.Z",
+#   "Docker version X.Y.Z, build ..." (the client's; no daemon is asked).
 tool_version() {
   local out=''
   case $1 in
