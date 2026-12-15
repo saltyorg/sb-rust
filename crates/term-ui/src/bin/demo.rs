@@ -65,12 +65,10 @@ fn arg(flag: &str) -> bool {
     std::env::args().any(|a| a == flag)
 }
 
-/// The test hooks `--interrupt`, `--interrupt-twice` and `--terminate`
-/// (the demo signals itself while the second step runs, as a user's Ctrl-C
-/// or a `kill` would, once or twice), and `--leave-foreground`.
-fn signal_self() {
-    // `--leave-foreground`: move into a process group of its own mid-run,
-    // as Ctrl-Z then `bg` would, so the terminal's foreground is another.
+/// The test hook `--leave-foreground`: move into a process group of its
+/// own mid-run, as Ctrl-Z then `bg` would, so the terminal's foreground
+/// is another.
+fn leave_foreground() {
     if arg("--leave-foreground") {
         sb_cli_core::spawn::thread(std::thread::Builder::new(), || {
             std::thread::sleep(Duration::from_millis(300));
@@ -78,6 +76,14 @@ fn signal_self() {
         })
         .expect("thread");
     }
+}
+
+/// The test hooks `--interrupt`, `--interrupt-twice` and `--terminate`:
+/// called once the second step has started, the demo signals itself, as
+/// a user's Ctrl-C or a `kill` would, once or twice (300 ms apart). From
+/// the step itself, not after a fixed time from the start, which a busy
+/// machine could outrun before the step began.
+fn signal_self() {
     let (signal, times) = if arg("--terminate") {
         (Signal::TERM, 1)
     } else if arg("--interrupt-twice") {
@@ -88,7 +94,6 @@ fn signal_self() {
         return;
     };
     sb_cli_core::spawn::thread(std::thread::Builder::new(), move || {
-        std::thread::sleep(Duration::from_millis(700));
         for _ in 0..times {
             let _ = kill_process(getpid(), signal);
             std::thread::sleep(Duration::from_millis(300));
@@ -135,6 +140,7 @@ async fn demo(
         Labels::new("Checking settings.yml", "settings.yml checked"),
         async |step| {
             step.warn("unknown key: downloads.extra");
+            signal_self();
             work(step, 11, pace).await
         },
     )
@@ -317,7 +323,7 @@ fn main() -> RunEnd {
         log.started("demo", env!("CARGO_PKG_VERSION"));
     }
     let shutdown = Shutdown::new();
-    signal_self();
+    leave_foreground();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build();
