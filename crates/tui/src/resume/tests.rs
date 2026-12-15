@@ -65,6 +65,7 @@ fn messages() -> Vec<Vec<u8>> {
         "\x1b[25m",
         "\x1b[8m",
         "\x1b[28m",
+        "\x1b[6m",
         "\x1b[38:2::1:2:3m",
         "\x1b[94m",
         "\x1b[103m",
@@ -521,4 +522,21 @@ fn places_made_ahead_serve_the_first_build_far_right() {
     scan(line::shown(&lines, &f).0, &mut resumes);
     assert_eq!(resumes.points, []);
     assert!(resumes.is_whole());
+}
+
+/// A style's `Color::Reset`, in any of its colours, is left out of the
+/// starting SGR (ratatui-core's anstyle conversion would panic on it);
+/// the rest of the style is set.
+#[test]
+fn a_reset_colour_is_left_out_of_the_starting_sgr() {
+    let reset = Style::new()
+        .fg(Color::Reset)
+        .bg(Color::Reset)
+        .underline_color(Color::Reset)
+        .add_modifier(Modifier::BOLD);
+    assert_eq!(sgr(reset), "\x1b[1m");
+    let set = Style::new()
+        .fg(Color::Red)
+        .underline_color(Color::Indexed(4));
+    assert_eq!(sgr(set), "\x1b[31m\x1b[58;5;4m");
 }

@@ -5,8 +5,12 @@
 //! `DisplayText`, then turned into spans by ansi-to-tui.
 //!
 //! - ansi-to-tui's `IntoText`
-//!   (<https://docs.rs/ansi-to-tui/8.0.1/ansi_to_tui/trait.IntoText.html>)
-//!   parses the SGR `DisplayText` keeps; nothing else reaches it.
+//!   (<https://docs.rs/ansi-to-tui/9.0.0/ansi_to_tui/trait.IntoText.html>)
+//!   parses the SGR `DisplayText` keeps; nothing else reaches it. A code
+//!   that turns a colour or modifier off leaves it unset, so the text
+//!   after it takes the style beneath: none, as the viewer draws the
+//!   log's text with no style of its own
+//!   (<https://docs.rs/ansi-to-tui/9.0.0/ansi_to_tui/#resets-and-base-styles>).
 //! - Under `ansi256` and `ansi` a log span's colours go through
 //!   anstyle-lossy (`color_to_xterm`, `color_to_ansi`,
 //!   <https://docs.rs/anstyle-lossy/1.1.5/anstyle_lossy/>) as the palette's
@@ -732,7 +736,8 @@ mod tests {
     }
 
     /// With colour, a match across the log's own colour spans is lit
-    /// whole, each piece keeping its colour beneath.
+    /// whole, each piece keeping its colour beneath: after the log's
+    /// reset, none.
     #[test]
     fn a_match_across_the_logs_colours_is_lit_whole() {
         let line = service_line(b"\x1b[32m[Info]\x1b[0m Housekeeping");
@@ -747,7 +752,7 @@ mod tests {
             lit,
             [
                 ("Info]".to_string(), Some(Color::Green)),
-                (" House".to_string(), Some(Color::Reset))
+                (" House".to_string(), None)
             ]
         );
         // No query, no highlight: `text` is the search with none.

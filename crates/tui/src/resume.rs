@@ -18,14 +18,18 @@
 //!   printed character, so its parser (anstyle-parse's DEC machine) is in
 //!   its ground state, with no carriage return pending.
 //! - ansi-to-tui's state between spans is one `Style`, and each SGR
-//!   changes it by setting colours, adding or taking modifiers, or
-//!   resetting it whole (its `parser.rs`, `line` and `AnsiStates`), so a
-//!   parse started with no style gives each span the style that,
-//!   patched over the style in effect where it started, is the whole
-//!   parse's (`Style::patch`,
-//!   <https://docs.rs/ratatui/0.30.2/ratatui/style/struct.Style.html#method.patch>).
-//!   ansi-to-tui can't start from a style itself
-//!   (<https://docs.rs/ansi-to-tui/8.0.1/ansi_to_tui/trait.IntoText.html>).
+//!   changes it by setting colours, adding or dropping modifiers, or
+//!   clearing it whole (its `parser.rs`, `line` and `AnsiStates`). A code
+//!   that turns a colour or modifier off leaves it unset, not set to the
+//!   default
+//!   (<https://docs.rs/ansi-to-tui/9.0.0/ansi_to_tui/#resets-and-base-styles>),
+//!   so the parse is started from the style in effect by putting that
+//!   style's SGR before the text ([`sgr`]): a `22m` or `0m` after the
+//!   place then unsets what came before it, as in the whole parse. Why
+//!   not a parse with no style patched over the one in effect, as with
+//!   ansi-to-tui 8: an unset field patches nothing, so the style before
+//!   the reset would stay. ansi-to-tui can't start from a style itself
+//!   (<https://docs.rs/ansi-to-tui/9.0.0/ansi_to_tui/trait.IntoText.html>).
 //!   UNVERIFIED against its docs, which don't describe the state: checked
 //!   by drawing both texts in `a_resumed_line_draws_as_the_whole_text`
 //!   (resets whole and partial, colours of every form, modifiers on and
@@ -47,7 +51,7 @@
 
 use ansi_to_tui::IntoText as _;
 use ratatui::buffer::CellWidth as _;
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as TextLine, Span, Text};
 use sb_cli_core::theme::Role;
 use sb_term_ui::DisplayText;
@@ -381,17 +385,19 @@ fn run(shown: &[u8], from: Option<Point>, end: usize, colour: bool) -> Option<Ru
     });
     let (display, places) =
         DisplayText::resumable(&shown[start.byte..end], colour, start.tab, EVERY);
-    let mut line = if colour {
+    let line = if colour {
         // `DisplayText` keeps only SGR, which ansi-to-tui parses; should it
         // refuse the text, the line is built from its start.
-        display.as_str().into_text().ok()?.lines.into_iter().next()
+        format!("{}{}", sgr(start.style), display.as_str())
+            .into_text()
+            .ok()?
+            .lines
+            .into_iter()
+            .next()
     } else {
         display.lines().next().map(|l| TextLine::raw(l.to_owned()))
     }
     .unwrap_or_default();
-    for span in &mut line.spans {
-        span.style = start.style.patch(span.style);
-    }
     // Walk the line's graphemes for each place's column, keeping those
     // at a grapheme's start.
     let mut places = places.into_iter().filter(|p| p.line == 0).peekable();
@@ -440,6 +446,32 @@ fn run(shown: &[u8], from: Option<Point>, end: usize, colour: bool) -> Option<Ru
         columns: column - start.column,
         widest,
     })
+}
+
+/// The SGR that sets `style`, a style ansi-to-tui gave (colours, and
+/// modifiers it adds): anstyle's rendering through
+/// ratatui-core's `anstyle` conversion
+/// (<https://docs.rs/anstyle/1.0.14/anstyle/struct.Style.html#method.render>),
+/// with `6` for rapid blink, which anstyle's effects lack (the conversion
+/// gives it as `5`, slow blink). `Color::Reset`, which the conversion
+/// can't take (it panics) and ansi-to-tui 9 doesn't give, is left out of
+/// each colour. Why not crossterm's `SetStyle`: it writes a named colour
+/// as `38;5;N`, which ansi-to-tui reads back as `Color::Indexed`.
+fn sgr(style: Style) -> String {
+    let colour = |c: Option<Color>| c.filter(|c| *c != Color::Reset);
+    let rapid = style.add_modifier.contains(Modifier::RAPID_BLINK);
+    let rest = Style {
+        fg: colour(style.fg),
+        bg: colour(style.bg),
+        underline_color: colour(style.underline_color),
+        add_modifier: style.add_modifier.difference(Modifier::RAPID_BLINK),
+        ..style
+    };
+    let mut sgr = anstyle::Style::from(rest).render().to_string();
+    if rapid {
+        sgr.push_str("\x1b[6m");
+    }
+    sgr
 }
 
 /// Whether `bytes` start with a character that joins the one before it
