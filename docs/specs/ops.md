@@ -201,7 +201,7 @@ named as in sb-go (`<name>`, success `<name> completed`):
      an error.
 4. **Preparing Saltbox repository** (error `error setting up Saltbox
    repository: <cause>`):
-   - no root: repo's clone of `https://github.com/saltyorg/saltbox.git`
+   - no root: repo's clone of `https://github.com/saltyorg/Saltbox.git`
      at `-b` (sb-go: `--depth 1`), then the submodule update;
    - a root without `.git` (only with `--force`): repo's init, remote,
      fetch, branch and hard reset, then the submodule update;
@@ -1791,6 +1791,12 @@ Git hooks (the maintainer, 2026-12-12; decision 53):
     before its refresh then. A host just moved from sb-go whose
     configuration fails sb's stricter checks would otherwise keep
     sb-go's completion files, which call a command sb doesn't have
+    (the maintainer, 2026-12-15).
+84. `setup` clones `https://github.com/saltyorg/Saltbox.git`, the
+    repository's own name, as Saltbox's `saltbox_git_repo_url` writes
+    it; sb-go's `layout.SaltboxRepoURL` is lowercase. GitHub resolves
+    both to the same repository, so only a new checkout's
+    `remote.origin.url` and the clone failure's message differ
     (the maintainer, 2026-12-15).
 
 ## Scope

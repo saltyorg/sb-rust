@@ -7,6 +7,12 @@ are tagged `X.Y.Z-rc.N`.
 
 ## [Unreleased]
 
+### Fixed
+
+- `sb setup` clones Saltbox from `https://github.com/saltyorg/Saltbox.git`,
+  the repository's own name. GitHub redirected the lowercase name, so
+  existing checkouts keep working unchanged.
+
 ## [1.0.0] - 2026-12-15
 
 The first release of sb in Rust. It replaces [sb-go](https://github.com/saltyorg/sb-go)

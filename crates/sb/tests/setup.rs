@@ -34,7 +34,7 @@ use sb_release::testing::BASES_VARIABLE;
 
 /// Saltbox's repository as setup clones it, written out here rather than
 /// taken from the code under test.
-const SALTBOX_URL: &str = "https://github.com/saltyorg/saltbox.git";
+const SALTBOX_URL: &str = "https://github.com/saltyorg/Saltbox.git";
 
 /// A stand-in host, a python-env tree with no checkout yet (a fresh
 /// server), and the stand-in remote holding the tree's pins and lock,

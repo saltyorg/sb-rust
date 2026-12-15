@@ -26,8 +26,9 @@ use crate::locale::Locale;
 use crate::prereq::Dirs;
 use crate::{branch, configs, hooks, locale, prereq, since};
 
-/// Saltbox's repository (sb-go's `layout.SaltboxRepoURL`).
-pub const SALTBOX_URL: &str = "https://github.com/saltyorg/saltbox.git";
+/// Saltbox's repository, named with GitHub's case for it (ops difference
+/// 84; sb-go's `layout.SaltboxRepoURL` is lowercase).
+pub const SALTBOX_URL: &str = "https://github.com/saltyorg/Saltbox.git";
 
 /// `-b`'s default, and the branch an empty `-b` stands for (sb-go's
 /// `SaltboxRepo`).
