@@ -686,7 +686,7 @@ impl Adapter {
     }
 
     /// The events stream ended or failed: open it again after the retry
-    /// wait. Why by hand: bollard 0.21.1's `Docker::events` doesn't
+    /// wait. Why by hand: bollard 0.22.0's `Docker::events` doesn't
     /// reconnect, futures-util has no retrying stream, and no retry crate
     /// is in the workspace's lock.
     fn events_stopped(&mut self) {

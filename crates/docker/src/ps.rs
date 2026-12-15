@@ -21,9 +21,11 @@ use sb_term_ui::{Cell, Table};
 /// but an exit code decides whether a stopped container is a problem
 /// (proto-inline review), and a failed first start (created with an error,
 /// moby's daemon/start.go) is one. The text alone tells the states apart.
-/// bollard's state enum has no catch-all, so an unknown state fails
-/// deserialisation (the list call or that inspect; docker spec); an empty
-/// or absent one reads `unknown`.
+/// `stopped`, which Podman's Docker API sends and bollard reads since
+/// 0.22.0 (fussybeaver/bollard#850), is a stopped container as `exited`
+/// is, under its own word. bollard's state enum has no catch-all, so an
+/// unknown state fails deserialisation (the list call or that inspect;
+/// docker spec); an empty or absent one reads `unknown`.
 #[must_use]
 pub fn status(state: &ContainerState) -> (String, Role) {
     let health = state.health.as_ref().and_then(|h| h.status);
@@ -36,13 +38,13 @@ pub fn status(state: &ContainerState) -> (String, Role) {
             Some(Health::UNHEALTHY) => ("running (unhealthy)".into(), Role::Problem),
             Some(Health::NONE | Health::EMPTY) | None => ("running".into(), Role::Ok),
         },
-        Some(Status::EXITED) if state.oom_killed == Some(true) => {
-            ("exited (out of memory)".into(), Role::Problem)
+        Some(word @ (Status::EXITED | Status::STOPPED)) if state.oom_killed == Some(true) => {
+            (format!("{word} (out of memory)"), Role::Problem)
         }
-        Some(Status::EXITED) if exit_code != 0 => {
-            (format!("exited (code {exit_code})"), Role::Problem)
+        Some(word @ (Status::EXITED | Status::STOPPED)) if exit_code != 0 => {
+            (format!("{word} (code {exit_code})"), Role::Problem)
         }
-        Some(Status::EXITED) => ("exited".into(), Role::Idle),
+        Some(word @ (Status::EXITED | Status::STOPPED)) => (word.to_string(), Role::Idle),
         Some(Status::CREATED) if failed_start => {
             ("created (failed to start)".into(), Role::Problem)
         }
@@ -525,10 +527,14 @@ mod tests {
     }
 
     fn exited(code: i64, oom: bool) -> ContainerState {
+        stopped_as(S::EXITED, code, oom)
+    }
+
+    fn stopped_as(word: S, code: i64, oom: bool) -> ContainerState {
         ContainerState {
             exit_code: Some(code),
             oom_killed: Some(oom),
-            ..state(Some(S::EXITED), None)
+            ..state(Some(word), None)
         }
     }
 
@@ -563,6 +569,21 @@ mod tests {
         assert_eq!(
             status(&exited(137, true)),
             ("exited (out of memory)".into(), Role::Problem)
+        );
+    }
+
+    /// Podman's `stopped` follows the same rule under its own word.
+    #[test]
+    fn stopped_containers_name_their_code() {
+        let stopped = |code, oom| status(&stopped_as(S::STOPPED, code, oom));
+        assert_eq!(stopped(0, false), ("stopped".into(), Role::Idle));
+        assert_eq!(
+            stopped(1, false),
+            ("stopped (code 1)".into(), Role::Problem)
+        );
+        assert_eq!(
+            stopped(137, true),
+            ("stopped (out of memory)".into(), Role::Problem)
         );
     }
 

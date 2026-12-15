@@ -174,7 +174,8 @@ pub fn fixture_rows() -> Vec<Row> {
 pub struct Options {
     /// The daemon's API versions (minimum, maximum): versioned paths
     /// outside them are refused with 400, as dockerd refuses them (Docker
-    /// 29: 1.40 to 1.55; platform note).
+    /// 29: 1.40 to 1.55; platform note). The default serves 1.40 to
+    /// bollard's own version (1.57 in bollard 0.22.0).
     pub api_versions: ((u32, u32), (u32, u32)),
     /// Refuse unversioned paths (what Docker's planned removal would do).
     pub refuse_unversioned: bool,
@@ -212,7 +213,7 @@ pub enum Replay {
 impl Default for Options {
     fn default() -> Self {
         Options {
-            api_versions: ((1, 40), (1, 53)),
+            api_versions: ((1, 40), (1, 57)),
             refuse_unversioned: false,
             inspects: inspects(),
             list: None,
@@ -894,7 +895,7 @@ mod tests {
             let (status, header, body) = get(&shared, &format!("{path}?{filter}")).await;
             assert_eq!(
                 (status, header.as_str(), body.as_str()),
-                (StatusCode::OK, "1.53", start.as_str()),
+                (StatusCode::OK, "1.57", start.as_str()),
                 "{path}"
             );
         }
@@ -1119,12 +1120,12 @@ mod tests {
         let (status, header, body) = get(&shared, "/_ping").await;
         assert_eq!(
             (status, header.as_str(), body.as_str()),
-            (StatusCode::OK, "1.53", "OK")
+            (StatusCode::OK, "1.57", "OK")
         );
         let (status, header, body) = get(&shared, "/v1.44/_ping").await;
         assert_eq!(
             (status, header.as_str(), body.as_str()),
-            (StatusCode::OK, "1.53", "OK")
+            (StatusCode::OK, "1.57", "OK")
         );
         let refusing = Shared::new(Options {
             refuse_unversioned: true,

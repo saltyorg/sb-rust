@@ -2,7 +2,7 @@
 //! spec, `events.rs`; tui spec, "Live updates" and the docker follow):
 //! an event marks the picker's container list stale, and a `start` lets a
 //! stopped follow resume. Read through bollard's `Docker::events`
-//! (<https://docs.rs/bollard/0.21.1/bollard/struct.Docker.html#method.events>)
+//! (<https://docs.rs/bollard/0.22.0/bollard/struct.Docker.html#method.events>)
 //! with the `type=container` filter its example shows, and the actions
 //! (`event`) and container (`container`) each reader needs, so the
 //! daemon keeps the rest, a health check's three exec events every few
@@ -113,7 +113,7 @@ const ROW_ACTIONS: [&str; 13] = [
 ///
 /// With `since`, the daemon first sends the events it still holds from
 /// that time on (`EventsOptionsBuilder::since`,
-/// <https://docs.rs/bollard-stubs/1.53.1-rc.29.3.1/bollard_stubs/query_parameters/struct.EventsOptionsBuilder.html#method.since>),
+/// <https://docs.rs/bollard-stubs/1.57.0-rc.29.10.0/bollard_stubs/query_parameters/struct.EventsOptionsBuilder.html#method.since>),
 /// then the new ones: dockerd takes those it holds and subscribes the
 /// stream under one lock (`SubscribeTopic` in
 /// <https://github.com/moby/moby/blob/docker-v29.0.0/daemon/events/events.go>),
@@ -325,7 +325,7 @@ mod tests {
         engine.end_events();
         assert!(next(&mut events).await.is_none());
         let path = engine.paths().pop().expect("a request");
-        assert!(path.starts_with("/v1.53/events?"), "{path}");
+        assert!(path.starts_with("/v1.57/events?"), "{path}");
         let query = path.split_once('?').map_or("", |(_, q)| q);
         let filters: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
             .into_owned()

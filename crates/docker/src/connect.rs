@@ -7,10 +7,8 @@
 use anyhow::Context;
 use bollard::errors::Error;
 use bollard::query_parameters::{InspectContainerOptions, ListContainersOptionsBuilder};
-use bollard::{API_DEFAULT_VERSION, BollardRequest, ClientVersion, Docker};
+use bollard::{API_DEFAULT_VERSION, ClientVersion, Docker};
 use futures_util::stream::{self, StreamExt};
-use http::Uri;
-use http::uri::PathAndQuery;
 
 use crate::ps::{Row, short_id, sorted};
 
@@ -19,7 +17,7 @@ fn set(value: Option<&str>) -> Option<&str> {
     value.filter(|v| !v.is_empty())
 }
 
-/// Docker's default socket: bollard's `DEFAULT_SOCKET` (bollard 0.21.1
+/// Docker's default socket: bollard's `DEFAULT_SOCKET` (bollard 0.22.0
 /// `src/docker.rs`), which it doesn't export; sb-go's client uses the same.
 const DEFAULT_SOCKET: &str = "unix:///var/run/docker.sock";
 
@@ -70,7 +68,7 @@ pub fn address(
 /// said, and the API version every request is sent at.
 #[derive(Debug)]
 pub struct Daemon {
-    /// bollard's client, its every request's path prefixed with
+    /// bollard's client, its version pinned to
     /// [`Daemon::request_version`]. Crate-private: every bollard call
     /// goes through sb-docker's boxed entry points, so one crate
     /// compiles bollard's and hyper's client (ADR-026's amendment).
@@ -93,41 +91,29 @@ fn api_version(text: &str) -> Option<ClientVersion> {
     })
 }
 
-/// `uri` with `/v<version>` before its path, unless the path has a
-/// version prefix already: its parts rebuilt, as bollard's
-/// `connect_with_custom_transport` example prefixes a path
-/// (<https://docs.rs/bollard/0.21.1/bollard/struct.Docker.html#method.connect_with_custom_transport>,
-/// <https://docs.rs/http/1.5.0/http/uri/struct.Uri.html#method.into_parts>).
-fn prefixed(uri: Uri, version: &ClientVersion) -> Result<Uri, http::Error> {
-    let path = uri.path();
-    if path.starts_with("/v") && path[2..].starts_with(|c: char| c.is_ascii_digit()) {
-        return Ok(uri);
-    }
-    let mut parts = uri.into_parts();
-    let rest = parts
-        .path_and_query
-        .as_ref()
-        .map_or("/", PathAndQuery::as_str);
-    parts.path_and_query = Some(PathAndQuery::try_from(format!("/v{version}{rest}"))?);
-    Ok(Uri::from_parts(parts)?)
-}
+/// bollard's request timeout in seconds, its `DEFAULT_TIMEOUT` (bollard
+/// 0.22.0 `src/docker.rs`), which it doesn't export: what
+/// `Docker::connect_with_host` gives.
+const TIMEOUT: u64 = 120;
 
-/// `docker` with every request's path prefixed with `/v<version>`:
-/// bollard 0.21.1 sends unversioned paths (its `Uri::parse` joins the
-/// path over the `/v1.53` it formats), which Docker has deprecated
-/// (docker spec, "API version"), and its documented request modifier is
-/// the way to version them
-/// (<https://docs.rs/bollard/0.21.1/bollard/struct.Docker.html#method.with_request_modifier>).
-/// A URI that can't be rebuilt goes as it was, with a warning: bollard
-/// builds none such, so that would be sb's bug, seen in the run log.
-fn versioned(docker: Docker, version: ClientVersion) -> Docker {
-    docker.with_request_modifier(move |mut request: BollardRequest| {
-        match prefixed(request.uri().clone(), &version) {
-            Ok(uri) => *request.uri_mut() = uri,
-            Err(err) => tracing::warn!(uri = %request.uri(), error = %err, "request not versioned"),
-        }
-        request
-    })
+/// A client for `address` whose every request goes at `version`: bollard
+/// 0.22.0's constructors pin the version they are given and put
+/// `/v<version>` before each request's path (`ClientVersion`, "the API
+/// version to use", and `connect_with_unix`/`connect_with_http`,
+/// <https://docs.rs/bollard/0.22.0/bollard/struct.Docker.html#method.connect_with_unix>,
+/// <https://docs.rs/bollard/0.22.0/bollard/struct.Docker.html#method.connect_with_http>).
+/// The scheme picks the constructor as `connect_with_host` does; that
+/// one unpins the version, so it serves only the unversioned fallback.
+fn pinned(address: &str, version: &ClientVersion) -> Result<Docker, Error> {
+    if address.starts_with("unix://") {
+        Docker::connect_with_unix(address, TIMEOUT, version)
+    } else if address.starts_with("tcp://") || address.starts_with("http://") {
+        Docker::connect_with_http(address, TIMEOUT, version)
+    } else {
+        Err(Error::UnsupportedURISchemeError {
+            uri: address.to_string(),
+        })
+    }
 }
 
 /// The oldest version a 400's message names, as dockerd writes it
@@ -150,7 +136,7 @@ fn too_old(err: &Error) -> Option<&str> {
 
 /// Connect to `address` and choose the API version (docker spec, "API
 /// version"): the daemon is asked its version at bollard's own
-/// (`/v1.53/version`); a daemon that refuses that (400: older than it, or
+/// (`/v1.57/version` in 0.22.0); a daemon that refuses that (400: older than it, or
 /// with its oldest above it) is asked at `/version`, unversioned. Every
 /// later request is sent at the daemon's version capped at bollard's; a
 /// daemon whose oldest version is above that needs a newer sb. The answer
@@ -158,8 +144,11 @@ fn too_old(err: &Error) -> Option<&str> {
 /// daemon does.
 ///
 /// Why not bollard's `Docker::negotiate_version`: it discards the
-/// `/version` answer (sb logs its `Version`), never reads `MinAPIVersion`,
-/// and the version it stores changes nothing on the wire in 0.21.1.
+/// `/version` answer (sb logs its `Version`) and never reads
+/// `MinAPIVersion`, so a daemon whose oldest version is above bollard's
+/// would refuse each request instead of getting the newer-sb error. A
+/// daemon whose newest version is below bollard's takes two version
+/// calls, the refused one and the unversioned one.
 ///
 /// # Errors
 ///
@@ -179,15 +168,14 @@ pub fn connect(address: &str) -> futures_util::future::BoxFuture<'_, anyhow::Res
 
 /// [`connect`]'s connection.
 async fn connecting(address: &str) -> anyhow::Result<Daemon> {
-    let plain = Docker::connect_with_host(address)
-        .with_context(|| format!("couldn't reach Docker at {address}"))?;
+    let reach = || format!("couldn't reach Docker at {address}");
     let ours = *API_DEFAULT_VERSION;
     let newer_sb = |min: &str| {
         anyhow::anyhow!(
             "Docker's API at {address} starts at {min}, newer than sb's {ours}: a newer sb is needed"
         )
     };
-    let asked = versioned(plain.clone(), ours).version().await;
+    let asked = pinned(address, &ours).with_context(reach)?.version().await;
     let (answer, fell_back) = match asked {
         Ok(answer) => (answer, false),
         // Refused at bollard's version: the unversioned path, which
@@ -197,6 +185,7 @@ async fn connecting(address: &str) -> anyhow::Result<Daemon> {
                 status_code: 400, ..
             },
         ) => {
+            let plain = Docker::connect_with_host(address).with_context(reach)?;
             match plain.version().await {
                 Ok(answer) => (answer, true),
                 // A daemon past bollard's that serves no unversioned path:
@@ -240,7 +229,7 @@ async fn connecting(address: &str) -> anyhow::Result<Daemon> {
         "docker daemon"
     );
     Ok(Daemon {
-        docker: versioned(plain, chosen),
+        docker: pinned(address, &chosen).with_context(reach)?,
         address: address.to_string(),
         version: answer.version,
         api_version: answer.api_version,
@@ -496,7 +485,7 @@ mod tests {
 
     /// Every fixture container, sorted by name, from one version call, a
     /// list and an inspect each, every path prefixed with the version
-    /// chosen (docker spec, "API version": bollard's 1.53 on a daemon that
+    /// chosen (docker spec, "API version": bollard's 1.57 on a daemon that
     /// serves it; if this fails after a bollard upgrade, re-check the
     /// spec's bullet before moving the pin).
     #[tokio::test]
@@ -516,12 +505,12 @@ mod tests {
         );
         assert_eq!(listing.failures, [] as [Failure; 0]);
         let paths = engine.paths();
-        assert_eq!(paths[0], "/v1.53/version");
+        assert_eq!(paths[0], "/v1.57/version");
         // Every container, running or not.
-        assert_eq!(paths[1], "/v1.53/containers/json?all=true&size=false");
+        assert_eq!(paths[1], "/v1.57/containers/json?all=true&size=false");
         assert_eq!(paths.len(), 2 + 6);
         assert!(
-            paths.iter().all(|p| p.starts_with("/v1.53/")),
+            paths.iter().all(|p| p.starts_with("/v1.57/")),
             "unversioned paths (see the docker spec's API version bullet): {paths:?}"
         );
     }
@@ -538,10 +527,10 @@ mod tests {
         let before = engine.paths().len();
         let shown = rows(&daemon).await.expect("rows");
         let paths = engine.paths()[before..].to_vec();
-        assert_eq!(paths[0], "/v1.53/containers/json?all=true&size=false");
+        assert_eq!(paths[0], "/v1.57/containers/json?all=true&size=false");
         let mut inspected: Vec<_> = paths[1..]
             .iter()
-            .map(|p| p.trim_start_matches("/v1.53/containers/").to_string())
+            .map(|p| p.trim_start_matches("/v1.57/containers/").to_string())
             .collect();
         inspected.sort();
         // The exited, the created and the stateless one.
@@ -601,19 +590,19 @@ mod tests {
     #[tokio::test]
     async fn the_daemon_version_is_its_own() {
         let engine = fake(Options {
-            api_versions: ((1, 40), (1, 55)),
+            api_versions: ((1, 40), (1, 59)),
             ..Options::default()
         });
         let daemon = connect(&engine.host()).await.expect("connect");
-        assert_eq!(daemon.api_version.as_deref(), Some("1.55"));
+        assert_eq!(daemon.api_version.as_deref(), Some("1.59"));
         // Asked at bollard's own version, which the daemon serves.
-        assert_eq!(daemon.request_version.to_string(), "1.53");
+        assert_eq!(daemon.request_version.to_string(), "1.57");
         assert_eq!(daemon.version.as_deref(), Some("0.0.0-fake"));
         assert_eq!(daemon.docker.timeout(), std::time::Duration::from_secs(120));
     }
 
     /// An older daemon (refusing versions above its own) refuses bollard's
-    /// 1.53; its unversioned `/version` names its own, which every later
+    /// 1.57; its unversioned `/version` names its own, which every later
     /// request uses.
     #[tokio::test]
     async fn an_old_daemon_answers_at_its_own_version() {
@@ -626,7 +615,7 @@ mod tests {
         assert_eq!(
             paths[..3],
             [
-                "/v1.53/version",
+                "/v1.57/version",
                 "/version",
                 "/v1.41/containers/json?all=true&size=false"
             ]
@@ -647,7 +636,7 @@ mod tests {
         });
         assert_eq!(ps(&engine).await.expect("ps").rows.len(), 6);
         assert!(
-            engine.paths().iter().all(|p| p.starts_with("/v1.53/")),
+            engine.paths().iter().all(|p| p.starts_with("/v1.57/")),
             "{:?}",
             engine.paths()
         );
@@ -671,8 +660,8 @@ mod tests {
             err.contains("API without a version prefix is not supported"),
             "{err}"
         );
-        assert!(err.contains("client version 1.53 is too new"), "{err}");
-        assert_eq!(engine.paths(), ["/v1.53/version", "/version"]);
+        assert!(err.contains("client version 1.57 is too new"), "{err}");
+        assert_eq!(engine.paths(), ["/v1.57/version", "/version"]);
     }
 
     /// A daemon whose oldest version is newer than bollard's: an error
@@ -680,22 +669,33 @@ mod tests {
     #[tokio::test]
     async fn a_daemon_newer_than_bollard_allows_is_an_error() {
         let engine = fake(Options {
-            api_versions: ((1, 54), (1, 55)),
+            api_versions: ((1, 58), (1, 59)),
             ..Options::default()
         });
         let err = format!("{:#}", ps(&engine).await.expect_err("an error"));
         assert!(
             err.contains("Docker's API at unix://")
-                && err.contains("starts at 1.54, newer than sb's 1.53: a newer sb is needed"),
+                && err.contains("starts at 1.58, newer than sb's 1.57: a newer sb is needed"),
             "{err}"
         );
-        assert_eq!(engine.paths(), ["/v1.53/version", "/version"]);
+        assert_eq!(engine.paths(), ["/v1.57/version", "/version"]);
     }
 
-    /// The version text: two numbers, compared as numbers; a path gets
-    /// the prefix before it, its query kept, unless it has one already.
+    /// A scheme `connect_with_host` doesn't serve gets no client.
     #[test]
-    fn versions_are_parsed_and_paths_prefixed() {
+    fn only_unix_tcp_and_http_get_a_client() {
+        let err = pinned("ssh://box", API_DEFAULT_VERSION).expect_err("an error");
+        assert!(
+            matches!(&err, Error::UnsupportedURISchemeError { uri } if uri == "ssh://box"),
+            "{err}"
+        );
+        assert!(pinned("tcp://localhost:2375", API_DEFAULT_VERSION).is_ok());
+        assert!(pinned("http://localhost:2375", API_DEFAULT_VERSION).is_ok());
+    }
+
+    /// The version text: two numbers, compared as numbers.
+    #[test]
+    fn versions_are_parsed() {
         let v = |major, minor| ClientVersion {
             major_version: major,
             minor_version: minor,
@@ -706,27 +706,6 @@ mod tests {
         for bad in ["", "1", "1.x", "v1.41", "1.41.0"] {
             assert_eq!(api_version(bad), None, "{bad}");
         }
-        let at = |uri: &str, version| {
-            prefixed(uri.parse().expect("a URI"), &version)
-                .expect("rebuilt")
-                .to_string()
-        };
-        assert_eq!(
-            at("unix://2f74:0/containers/json?all=true", v(1, 41)),
-            "unix://2f74:0/v1.41/containers/json?all=true"
-        );
-        assert_eq!(
-            at("http://localhost:2375/version", v(1, 53)),
-            "http://localhost:2375/v1.53/version"
-        );
-        assert_eq!(
-            at("http://localhost:2375/v1.41/version", v(1, 53)),
-            "http://localhost:2375/v1.41/version"
-        );
-        assert_eq!(
-            at("http://localhost:2375/volumes", v(1, 53)),
-            "http://localhost:2375/v1.53/volumes"
-        );
     }
 
     /// dockerd's "too old" 400 names its oldest version; anything else
@@ -759,27 +738,27 @@ mod tests {
     #[tokio::test]
     async fn a_newer_daemon_refusing_unversioned_paths_needs_a_newer_sb() {
         let engine = fake(Options {
-            api_versions: ((1, 54), (1, 55)),
+            api_versions: ((1, 58), (1, 59)),
             refuse_unversioned: true,
             ..Options::default()
         });
         let err = format!("{:#}", ps(&engine).await.expect_err("an error"));
         assert!(
-            err.contains("starts at 1.54, newer than sb's 1.53: a newer sb is needed"),
+            err.contains("starts at 1.58, newer than sb's 1.57: a newer sb is needed"),
             "{err}"
         );
-        assert_eq!(engine.paths(), ["/v1.53/version", "/version"]);
+        assert_eq!(engine.paths(), ["/v1.57/version", "/version"]);
     }
 
     /// A daemon whose oldest version is exactly bollard's is served.
     #[tokio::test]
     async fn a_daemon_starting_at_bollards_version_is_served() {
         let engine = fake(Options {
-            api_versions: ((1, 53), (1, 55)),
+            api_versions: ((1, 57), (1, 59)),
             ..Options::default()
         });
         assert_eq!(ps(&engine).await.expect("ps").rows.len(), 6);
-        assert!(engine.paths().iter().all(|p| p.starts_with("/v1.53/")));
+        assert!(engine.paths().iter().all(|p| p.starts_with("/v1.57/")));
     }
 
     #[tokio::test]

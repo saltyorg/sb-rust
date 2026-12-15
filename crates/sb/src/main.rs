@@ -1969,7 +1969,7 @@ fn sandbox_var() -> Option<std::ffi::OsString> {
 /// <https://docs.rs/tokio/1.54.1/tokio/runtime/struct.Runtime.html#shutdown>,
 /// <https://docs.rs/tokio/1.54.1/tokio/runtime/struct.Runtime.html#method.shutdown_background>,
 /// <https://docs.rs/hyper-util/0.1.21/src/hyper_util/client/legacy/connect/dns.rs.html>,
-/// <https://docs.rs/bollard/0.21.1/src/bollard/docker.rs.html> (`connect_with_http`).
+/// <https://docs.rs/bollard/0.22.0/src/bollard/docker.rs.html> (`connect_with_http`).
 ///
 /// # Errors
 ///

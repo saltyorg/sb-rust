@@ -72,42 +72,44 @@ logging levels end to end.
   unsupported setting: without TLS compiled in, bollard would otherwise
   connect `tcp://` in plain text where sb-go uses TLS.
 - **API version** (amended 2026-11-18: versioned paths, as Docker has
-  deprecated unversioned ones). bollard 0.21.1 sends every request
-  without a version prefix (its `Url::join` replaces the `/v1.53` it
-  formats); sb puts the version back with bollard's documented
-  `Docker::with_request_modifier`, prefixing each request's path with
-  `/v<version>`. The version is chosen once, on connecting: the daemon is
-  asked `/v1.53/version` (bollard's own version); a daemon that refuses
-  that with a 400 (older than 1.53, or its oldest above it) is asked the
-  unversioned `/version`, which such daemons serve. Every later request
-  goes at the daemon's `ApiVersion` capped at bollard's 1.53, so daemons
-  older and newer than bollard's both work, each answering in that
-  version's shape. A daemon whose `MinAPIVersion` is above that version,
-  or whose 400 for `/v1.53/version` says 1.53 is too old while it serves
-  no unversioned path either (a Docker newer than this sb after the
-  removal), is an error, `Docker's API at <address> starts at <min>,
-  newer than sb's 1.53: a newer sb is needed`; a daemon that refuses both
-  version calls otherwise is the error naming both refusals, and one that
-  refused 1.53 without naming its own version an error saying so. The
-  path is rebuilt from bollard's `http::Uri` parts, as bollard's
-  `connect_with_custom_transport` example prefixes one; bollard's
-  `negotiate_version()` isn't used (below). The run log gets the daemon's `Version` and
-  `ApiVersion` and the version sb's requests use (bollard's
-  `negotiate_version()` is not used: it discards the response and changes
-  nothing on the wire). A failed version call (unreachable, a 4xx or 5xx
-  answer) ends the run as an unreachable daemon does: error block, exit
-  1. A good answer without `Version` or `ApiVersion` (both optional in
-  bollard's model) logs them as unknown and the requests use bollard's
-  1.53. `DOCKER_API_VERSION` is not read (a difference, below). Requests
-  keep bollard's 120 s timeout (sb-go has none). Evidence:
+  deprecated unversioned ones; amended 2026-12-15 for bollard 0.22.0).
+  sb makes its clients with bollard's `connect_with_unix` or
+  `connect_with_http`, by the address's scheme, which pin the version
+  they are given and prefix each request's path with `/v<version>`
+  (bollard 0.21.1 sent every path unversioned, and sb prefixed them with
+  a request modifier). The version is chosen once, on connecting: the
+  daemon is asked `/v1.57/version` (bollard's own version); a daemon
+  that refuses that with a 400 (older than 1.57, or its oldest above it)
+  is asked the unversioned `/version`, which such daemons serve. Every
+  later request goes at the daemon's `ApiVersion` capped at bollard's
+  1.57, so daemons older and newer than bollard's both work, each
+  answering in that version's shape. A daemon whose `MinAPIVersion` is
+  above that version, or whose 400 for `/v1.57/version` says 1.57 is too
+  old while it serves no unversioned path either (a Docker newer than
+  this sb after the removal), is an error, `Docker's API at <address>
+  starts at <min>, newer than sb's 1.57: a newer sb is needed`; a daemon
+  that refuses both version calls otherwise is the error naming both
+  refusals, and one that refused 1.57 without naming its own version an
+  error saying so. The unversioned call goes through
+  `connect_with_host`, which unpins the version. A daemon whose newest
+  version is below 1.57 so takes two version calls on connecting. The
+  run log gets the daemon's `Version` and `ApiVersion` and the version
+  sb's requests use (bollard's `negotiate_version()` is not used: it
+  discards the response's `Version` and never reads `MinAPIVersion`). A
+  failed version call (unreachable, a 4xx or 5xx answer) ends the run as
+  an unreachable daemon does: error block, exit 1. A good answer without
+  `Version` or `ApiVersion` (both optional in bollard's model) logs them
+  as unknown and the requests use bollard's 1.57. `DOCKER_API_VERSION`
+  is not read (a difference, below). Requests keep bollard's 120 s
+  timeout (sb-go has none). Evidence:
   docs/platform-notes/docker-engine-api.md (Checkpoint A).
-- **Guarding that behaviour:** bollard is pinned to exactly 0.21.1
-  (`=0.21.1`): a release that prefixes versions itself would override
-  the version sb chose (the modifier leaves a path that has a prefix
-  already as it is), so an older daemon would refuse every request;
+- **Guarding that behaviour:** bollard is pinned to exactly 0.22.0
+  (`=0.22.0`): a release that changed how its constructors pin or
+  prefix the version would send another version than the one sb chose,
+  so an older daemon would refuse every request;
   `an_old_daemon_answers_at_its_own_version` fails if that happens.
   The fake Engine API records the paths it is sent and the tests assert
-  them versioned, `/v1.53/` on a daemon that serves it and the daemon's
+  them versioned, `/v1.57/` on a daemon that serves it and the daemon's
   own on an older one. A bollard upgrade re-checks what paths it sends
   and how a version would be chosen.
 - **Rows:** every container from the list endpoint (`all=true`); sorted
@@ -147,10 +149,10 @@ logging levels end to end.
   | running, starting | `running (starting)` | warn |
   | running, unhealthy | `running (unhealthy)` | problem |
   | running, no health check (none, empty or absent) | `running` | ok |
-  | exited, out of memory | `exited (out of memory)` | problem |
-  | exited, code not 0 | `exited (code N)` | problem |
+  | exited or stopped, out of memory | `exited (out of memory)`, `stopped (out of memory)` | problem |
+  | exited or stopped, code not 0 | `exited (code N)`, `stopped (code N)` | problem |
   | created with a start error (`State.Error` set) | `created (failed to start)` | problem |
-  | exited with 0, created, paused | the state | idle |
+  | exited or stopped with 0, created, paused | the state | idle |
   | restarting, dead | the state | problem |
   | removing, stopping | the state | warn |
   | empty or absent | `unknown` | warn |
@@ -163,7 +165,9 @@ logging levels end to end.
   fails the whole list call (no table, the list-failure error, exit 1)
   or, met only in an inspect, that container's inspect (an inspect
   failure). Docker's words are a fixed set that changes with its API;
-  a new one means a bollard upgrade.
+  a new one means a bollard upgrade. `stopped` is Podman's word for a
+  stopped container (amended 2026-12-15: bollard 0.22.0 reads it); it
+  follows the `exited` rows under its own word.
 - **Table:** term-ui's `Table` (rounded, a rule between rows, border in
   the Border role, maximum column width 100 as sb-go), fitted to the
   terminal, natural width and plain when piped (`auto`); `--color`,
@@ -360,7 +364,7 @@ Docker controller's HTTP API after a `systemctl` check" — depends on
 
 ## Tech Stack
 
-- bollard 0.21.1 (latest on crates.io, 2026-11), default features.
+- bollard 0.22.0 (latest on crates.io, 2026-12), default features.
 - hyper-util's legacy client on hyperlocal's `UnixConnector`, the client
   and connector bollard itself uses for a Unix socket, and
   http-body-util, all already in the tree through bollard: the slim
@@ -434,7 +438,7 @@ pub fn status(state: &ContainerState) -> (String, Role) {
   daemon (unversioned paths served at its own older version, versioned
   paths above it refused with 400, as dockerd does, and its responses in
   that version's shape, so bollard's models are shown to parse them; the
-  fake records the paths it was sent and the test asserts `/v1.53/version`
+  fake records the paths it was sent and the test asserts `/v1.57/version`
   refused, `/version`, then every request at the daemon's version); a
   newer daemon (a field bollard expects left out, an unknown field added);
   a daemon refusing unversioned paths (answered: every path versioned); an
@@ -505,8 +509,8 @@ pub fn status(state: &ContainerState) -> (String, Role) {
    there is nothing to restore: the runs are piped, which also checks
    stdout apart from stderr (amended in docker Task 8).
 7. The run log records the daemon address, the daemon's version and API
-   version (a fake daemon above bollard's 1.53, so logging bollard's capped
-   1.53 instead fails the test), the
+   version (a fake daemon above bollard's 1.57, so logging bollard's capped
+   1.57 instead fails the test), the
    counts and each failure; a dependency's WARN record reaches the log
    and its DEBUG record does not (positive and negative control).
 8. A root run follows `DOCKER_HOST` (fake Engine API test).

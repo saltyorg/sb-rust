@@ -124,9 +124,9 @@ fn an_old_daemon_answers() {
     // Each of the two runs: refused at bollard's version, asked
     // unversioned once, then every request at the daemon's own.
     let paths = engine.paths();
-    assert_eq!(paths[..2], ["/v1.53/version", "/version"], "{paths:?}");
+    assert_eq!(paths[..2], ["/v1.57/version", "/version"], "{paths:?}");
     assert_eq!(
-        paths.iter().filter(|p| *p == "/v1.53/version").count(),
+        paths.iter().filter(|p| *p == "/v1.57/version").count(),
         2,
         "{paths:?}"
     );
@@ -138,7 +138,7 @@ fn an_old_daemon_answers() {
     assert!(
         paths
             .iter()
-            .all(|p| p == "/v1.53/version" || p == "/version" || p.starts_with("/v1.41/")),
+            .all(|p| p == "/v1.57/version" || p == "/version" || p.starts_with("/v1.41/")),
         "{paths:?}"
     );
 }
@@ -265,7 +265,7 @@ fn on_a_terminal_colour_and_width_follow_the_terminal() {
 
 /// A run's log records the daemon, its versions, the counts, each failed
 /// inspect and how the run ended (criterion 7). The fake reports API
-/// 1.55, above bollard's 1.53, so logging bollard's version instead would
+/// 1.59, above bollard's 1.57, so logging bollard's version instead would
 /// show.
 #[test]
 fn the_run_log_records_the_daemon_and_the_counts() {
@@ -276,7 +276,7 @@ fn the_run_log_records_the_daemon_and_the_counts() {
     // list at this API, with no inspect to fail.
     let failing = [fixture_id("sonarr"), fixture_id("lidarr")];
     let engine = fake(Options {
-        api_versions: ((1, 40), (1, 55)),
+        api_versions: ((1, 40), (1, 59)),
         failing: failing.iter().cloned().collect(),
         ..Options::default()
     });
@@ -296,7 +296,7 @@ fn the_run_log_records_the_daemon_and_the_counts() {
     let host = engine.host();
     assert!(
         line("docker daemon").contains(&format!(
-            r#"sb_docker::connect: docker daemon address="{host}" version="0.0.0-fake" api_version="1.55" requests=1.53"#
+            r#"sb_docker::connect: docker daemon address="{host}" version="0.0.0-fake" api_version="1.59" requests=1.57"#
         )),
         "{log}"
     );

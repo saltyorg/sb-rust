@@ -56,6 +56,15 @@ entries' own timestamps.
     end: `NewlineLogOutputDecoder::new(false)` in `src/read.rs`), so one
     message can hold several parts, each to be split at its 16,384th
     byte.
+  - **bollard 0.22.0** (read 2026-12-15: `src/docker.rs`, `src/read.rs`)
+    no longer cuts a TTY stream at newlines: it hands each read on as one
+    `LogOutput::Console`, which can hold several lines or end inside one
+    (fussybeaver/bollard#810), so sb cuts the lines itself. It takes the
+    framing from the answer's `Content-Type`; `raw-stream` counts as a
+    TTY's only when the API version is 1.42 or later, pinned or named by
+    the `Api-Version` header, and otherwise an inspect of the container
+    reads its TTY setting first (Docker before API 1.42 sent
+    `raw-stream` either way).
 - **Times** are RFC 3339 with nanoseconds, in UTC (`Z`). The inspect's
   `Created` and `State.StartedAt` have the same form, with trailing zeros
   dropped from the fraction.

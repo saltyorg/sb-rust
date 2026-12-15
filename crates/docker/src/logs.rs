@@ -12,7 +12,7 @@
 //!
 //! and every read filters its window itself. Reads go through bollard's
 //! `Docker::logs`
-//! (<https://docs.rs/bollard/0.21.1/bollard/struct.Docker.html#method.logs>),
+//! (<https://docs.rs/bollard/0.22.0/bollard/struct.Docker.html#method.logs>),
 //! with `timestamps` on; the RFC 3339 prefix is parsed with jiff.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -111,6 +111,9 @@ struct Lines {
     previous: i128,
     /// The newest parsed time.
     newest: i128,
+    /// A TTY log's bytes after the last newline it has given, kept for
+    /// the next piece ([`Lines::push`]).
+    tty: Vec<u8>,
 }
 
 impl Lines {
@@ -121,17 +124,49 @@ impl Lines {
             LogOutput::StdErr { message } => vec![self.entry(LogStream::Stderr, &message)],
             // The daemon sends no stdin in a log.
             LogOutput::StdIn { .. } => Vec::new(),
-            // One line a message: bollard's `Docker::logs` decodes with
-            // `NewlineLogOutputDecoder::new(false)`, which cuts a TTY
-            // stream at newlines and gives a last line without one at the
-            // end (bollard 0.21.1 `src/docker.rs`
-            // `decode_into_stream_string`, `src/read.rs`; read, not
-            // documented, and pinned by the workspace's `=0.21.1`).
-            LogOutput::Console { message } => tty_parts(&message)
-                .into_iter()
-                .map(|part| self.entry(LogStream::Tty, part))
-                .collect(),
+            // bollard 0.22.0 hands a TTY log on as it reads it, a piece
+            // holding several lines or ending inside one (raw framing:
+            // `decode_into_stream_string` sets its decoder's `is_tcp`,
+            // `src/docker.rs` and `src/read.rs`, fussybeaver/bollard#810;
+            // read, not documented, and pinned by the workspace's
+            // `=0.22.0`). So the lines are cut here, at each newline, and
+            // the bytes after the last are kept for the next piece, or
+            // for [`Lines::finish`] at the log's end, as bollard 0.21.1's
+            // decoder cut them. Why not tokio-util's `LinesCodec` or
+            // `AnyDelimiterCodec`: both drop the newline, which an entry
+            // keeps, and `LinesCodec` wants UTF-8. Why not tokio's
+            // `StreamReader` with `read_until`: it needs tokio's
+            // `io-util` and tokio-util's `io` features, and a read path
+            // for TTY logs apart from `Lines::push`. Only the new piece
+            // is searched for its last newline: the held bytes have none.
+            LogOutput::Console { message } => {
+                let held = self.tty.len();
+                self.tty.extend_from_slice(&message);
+                let Some(last) = message.iter().rposition(|&b| b == b'\n') else {
+                    return Vec::new();
+                };
+                let rest = self.tty.split_off(held + last + 1);
+                let whole = std::mem::replace(&mut self.tty, rest);
+                whole
+                    .split_inclusive(|&b| b == b'\n')
+                    .flat_map(tty_parts)
+                    .map(|part| self.entry(LogStream::Tty, part))
+                    .collect()
+            }
         }
+    }
+
+    /// The lines still held at the log's end: a TTY log's last line,
+    /// which has no newline.
+    fn finish(&mut self) -> Vec<LogLine> {
+        let rest = std::mem::take(&mut self.tty);
+        if rest.is_empty() {
+            return Vec::new();
+        }
+        tty_parts(&rest)
+            .into_iter()
+            .map(|part| self.entry(LogStream::Tty, part))
+            .collect()
     }
 
     /// One entry, `<RFC 3339 time> <bytes>`. Without a time that parses, it
@@ -247,6 +282,11 @@ async fn read(
             if keep(line).is_break() {
                 return Ok(());
             }
+        }
+    }
+    for line in lines.finish() {
+        if keep(line).is_break() {
+            return Ok(());
         }
     }
     Ok(())
@@ -565,6 +605,11 @@ pub async fn scan(
             tokio::task::yield_now().await;
         }
     }
+    for line in lines.finish() {
+        if keep(line.position) && each(line).is_break() {
+            return Ok(ControlFlow::Break(()));
+        }
+    }
     Ok(ControlFlow::Continue(()))
 }
 
@@ -643,7 +688,11 @@ pub fn follow(
                         .context(format!("following the log of {}", state.id));
                     return Some((Err(err), state));
                 }
-                None => state.done = true,
+                None => {
+                    state.done = true;
+                    let lines = state.lines.finish();
+                    state.keep(lines);
+                }
             }
         }
     })
@@ -784,20 +833,29 @@ mod tests {
         assert_eq!(lines.push(stdin), Vec::<LogLine>::new());
     }
 
-    /// One message, one line (bollard cuts a TTY stream at newlines).
+    /// A TTY log is cut into lines at its newlines, wherever bollard's
+    /// pieces end; a line without one waits for the next piece, or the
+    /// log's end.
     #[test]
-    fn a_tty_message_is_one_line() {
+    fn a_tty_log_is_cut_at_its_newlines() {
         let mut lines = Lines::default();
-        let found = lines.push(console(format!("{T1} one\r\n").as_bytes()));
+        let found = lines.push(console(format!("{T1} one\r\n{T1} tw").as_bytes()));
         assert_eq!(
             summary(&found),
             [(at(T1, 0), LogStream::Tty, "one\r\n".into())]
         );
-        let found = lines.push(console(format!("{T1} prompt> ").as_bytes()));
+        let found = lines.push(console(b"o\r"));
+        assert_eq!(summary(&found), []);
+        let found = lines.push(console(format!("\n{T1} prompt> ").as_bytes()));
         assert_eq!(
             summary(&found),
-            [(at(T1, 1), LogStream::Tty, "prompt> ".into())]
+            [(at(T1, 1), LogStream::Tty, "two\r\n".into())]
         );
+        assert_eq!(
+            summary(&lines.finish()),
+            [(at(T1, 2), LogStream::Tty, "prompt> ".into())]
+        );
+        assert_eq!(summary(&lines.finish()), []);
     }
 
     /// A follow's ordinal counts stay bounded: old times are forgotten,
@@ -1417,6 +1475,46 @@ mod tests {
         assert!(path.contains("follow=true"), "{path}");
     }
 
+    /// A follow of a TTY log gives its last line, which has no newline,
+    /// once, when the daemon ends the stream, and only after `after`.
+    #[tokio::test]
+    async fn a_follow_ends_a_tty_log_with_its_unended_line() {
+        let log = FakeLog {
+            tty: true,
+            entries: vec![
+                FakeEntry::new(second(1), "one\r\n").on(LogStream::Tty),
+                FakeEntry::new(second(2), "two\r\n").on(LogStream::Tty),
+            ],
+        };
+        let engine = engine(log);
+        let daemon = connect(&engine.host()).await.expect("connect");
+        let first = Position {
+            time_ns: second(1).as_nanosecond(),
+            ordinal: 0,
+        };
+        let mut followed = std::pin::pin!(follow(&daemon, ID, first));
+        let two = followed.next().await.expect("an entry").expect("read");
+        assert_eq!(texts(std::slice::from_ref(&two)), ["two"]);
+        engine.append(ID, FakeEntry::new(second(3), "prompt> ").on(LogStream::Tty));
+        engine.end_follows(ID);
+        let mut rest = Vec::new();
+        while let Some(line) = followed.next().await {
+            rest.push(line.expect("read"));
+        }
+        assert_eq!(texts(&rest), ["prompt>"]);
+        let prompt = rest[0].position;
+        assert_eq!(
+            prompt,
+            Position {
+                time_ns: second(3).as_nanosecond(),
+                ordinal: 0
+            }
+        );
+        // A follow after it: the unended line is not past `after`.
+        let again = follow(&daemon, ID, prompt).collect::<Vec<_>>().await;
+        assert!(again.is_empty(), "{again:?}");
+    }
+
     /// A TTY container's log, a long line in its two parts.
     #[tokio::test]
     async fn a_tty_log_comes_in_lines_and_parts() {
@@ -1664,6 +1762,42 @@ mod tests {
         let middle = all[200].position;
         assert_eq!(collect(Range::Before(middle)).await, all[..200]);
         assert_eq!(collect(Range::After(middle)).await, all[201..]);
+    }
+
+    /// A scan of a TTY log gives its last line, which has no newline, in
+    /// its range and only there.
+    #[tokio::test]
+    async fn a_scan_ends_a_tty_log_with_its_unended_line() {
+        let log = FakeLog {
+            tty: true,
+            entries: vec![
+                FakeEntry::new(second(1), "one\r\n").on(LogStream::Tty),
+                FakeEntry::new(second(2), "no newline").on(LogStream::Tty),
+            ],
+        };
+        let engine = engine(log);
+        let daemon = connect(&engine.host()).await.expect("connect");
+        let collect = |range| {
+            let daemon = &daemon;
+            async move {
+                let mut seen = Vec::new();
+                let ended = scan(daemon, ID, range, Some(second(0)), |line| {
+                    seen.push(line);
+                    ControlFlow::Continue(())
+                })
+                .await
+                .expect("scan");
+                assert_eq!(ended, ControlFlow::Continue(()));
+                texts(&seen)
+            }
+        };
+        assert_eq!(collect(Range::All).await, ["one", "no newline"]);
+        let first = Position {
+            time_ns: second(1).as_nanosecond(),
+            ordinal: 0,
+        };
+        assert_eq!(collect(Range::Before(first)).await, Vec::<String>::new());
+        assert_eq!(collect(Range::After(first)).await, ["no newline"]);
     }
 
     /// A scan stops when its caller breaks.

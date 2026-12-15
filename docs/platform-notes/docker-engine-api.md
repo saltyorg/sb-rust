@@ -42,6 +42,12 @@ No container was created, started or changed.
   version) and a pinned `ClientVersion` change nothing on the wire in this
   release. Against the real daemon (API 1.55) bollard's 1.53 models
   listed and inspected every container without an error.
+- **bollard 0.22.0** (read 2026-12-15: `src/docker.rs`, `src/uri.rs`)
+  keeps the prefix: its constructors pin `API_DEFAULT_VERSION` (1.57)
+  and send `/v1.57/...`, but `connect_with_host` unpins the version, so
+  that client's requests go unversioned as 0.21.1's did. `negotiate_version` asks the unversioned
+  `/version` and pins the lower of the daemon's `ApiVersion` and the
+  client's; it doesn't read `MinAPIVersion`.
 
 ## A failed start
 

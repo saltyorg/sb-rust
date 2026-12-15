@@ -11,7 +11,7 @@
 //! and of its labels only the Traefik service ports. bollard has no
 //! request that hands back the body (its `process_into_value` is
 //! crate-private), so this one request goes beside it, on the client and
-//! connector bollard itself uses for a Unix socket (bollard 0.21.1's
+//! connector bollard itself uses for a Unix socket (bollard 0.22.0's
 //! `Docker::connect_with_unix`: hyper-util's legacy `Client` on
 //! hyperlocal's `UnixConnector`,
 //! <https://docs.rs/hyperlocal/0.9.1/hyperlocal/struct.UnixConnector.html>),
