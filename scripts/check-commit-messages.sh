@@ -51,9 +51,19 @@ first_letter="^[^$upper$lower]*([$lower]|\$)"
 approval="^Floor-approved: [^ ]+ [^ ]+ — [^ ].* \\(the maintainer, [$digits]{4}-[$digits]{2}-[$digits]{2}\\)\$"
 script=scripts/check-commit-messages.sh
 status=0
+# Listed whole, its status checked, then read: `done < <(git log ...)`
+# never sees git's status, so a range git can't list (an `after` that
+# isn't a commit) would pass as one with no commits. `--` ends the
+# revisions, so the range is never read as a path.
+commits=$(git log --format='%h%x1f%p%x1f%s' "$range" --) || {
+  echo "check-commit-messages: cannot list the commits of $range" >&2
+  exit 2
+}
 # The fields are split on the unit separator: a tab is white space to read,
 # and a run of them would drop the root commit's empty parent list.
 while IFS=$'\x1f' read -r sha parents subject; do
+  # No commits in the range: one empty line.
+  [[ -n $sha ]] || continue
   read -ra parent_list <<<"$parents"
   if ((${#parent_list[@]} > 1)); then continue; fi
   description=${subject#*: }
@@ -92,6 +102,6 @@ while IFS=$'\x1f' read -r sha parents subject; do
       status=1
     fi
   done < <(grep -E '^[[:space:]]*Floor-approved:' <<<"$body")
-done < <(git log --format='%h%x1f%p%x1f%s' "$range")
+done <<<"$commits"
 [[ $status -eq 0 ]] && echo "check-commit-messages: OK"
 exit $status

@@ -13,6 +13,8 @@ from harness import SCRATCH_BASE_ENV, SCRIPTS_DIR, _git
 def _msg_run(
     commits: list[str | dict[str, str]],
     extra_env: dict[str, str] | None = None,
+    *,
+    after: str = "HEAD",
 ) -> tuple[int, str]:
     with tempfile.TemporaryDirectory(prefix="commit-messages-") as tmp:
         root = Path(tmp)
@@ -69,7 +71,7 @@ def _msg_run(
             )
             _git(root, scratch, "branch", "-q", "-D", "side")
         proc = subprocess.run(  # nosec B603 B607 # runs check-commit-messages.sh
-            ["bash", str(SCRIPTS_DIR / "check-commit-messages.sh"), base, "HEAD"],
+            ["bash", str(SCRIPTS_DIR / "check-commit-messages.sh"), base, after],
             cwd=root,
             env=scratch,
             stdin=subprocess.DEVNULL,
@@ -125,6 +127,16 @@ class CheckCommitMessagesTest(unittest.TestCase):
         status, output = _msg_run(commits)
         self.assertEqual(status, 1, output)
         self.assertRegex(output, pattern)
+
+    def test_unreadable_and_empty_ranges(self) -> None:
+        for after in ("no-such-revision", "HEAD~5"):
+            status, out = _msg_run(["feat: a change"], after=after)
+            self.assertEqual(status, 2, out)
+            self.assertRegex(out, r"cannot list the commits")
+            self.assertNotRegex(out, r"check-commit-messages: OK")
+        status, out = _msg_run([], after="HEAD")
+        self.assertEqual(status, 0, out)
+        self.assertRegex(out, r"check-commit-messages: OK")
 
     def test_merge_subjects(self) -> None:
         self._rejected(["Merge the two readers"], r"Merge the two readers")
