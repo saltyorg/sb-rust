@@ -8,8 +8,8 @@
 //! Why not tempfile's `Builder::tempfile_in(path)`: it resolves the path
 //! again, which loses the pinned, symlink-free directory fd. The temp file
 //! is created with `openat(O_CREAT|O_EXCL|O_NOFOLLOW)` on that fd
-//! (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.openat.html>), owner then
-//! mode copied with `fchown` and `fchmod`, written and `fsync`ed, then
+//! (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.openat.html>), written,
+//! owner then mode copied with `fchown` and `fchmod`, `fsync`ed, then
 //! `renameat` over the file and the directory `fsync`ed
 //! (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.renameat.html>,
 //! <https://docs.rs/rustix/1.1.6/rustix/fs/fn.fsync.html>), as Saltbox's
@@ -304,8 +304,8 @@ impl Session {
         Ok(Plan::Write(data, new_role))
     }
 
-    /// The new bytes in a temp file on the pinned directory, with the
-    /// file's owner and mode, written and synced.
+    /// The new bytes in a temp file on the pinned directory, written,
+    /// given the file's owner and mode, and synced.
     fn prepare(&mut self, role: &str, changes: &[&Change]) -> Result<Prepared, SaveError> {
         for change in changes {
             if let Change::Edit { edit, .. } = change {
@@ -442,20 +442,24 @@ fn grouped(changes: &[Change]) -> BTreeMap<&str, Vec<&Change>> {
     grouped
 }
 
-/// Owner first, then mode (chown can clear the setuid and setgid bits),
-/// then the bytes, synced.
+/// The bytes first, then the owner, then the mode, then a sync: a write
+/// by a process without `CAP_FSETID` clears the setuid and setgid bits
+/// (write(2), <https://man7.org/linux/man-pages/man2/write.2.html>), and
+/// so does a chown (chown(2),
+/// <https://man7.org/linux/man-pages/man2/chown.2.html>), so the mode
+/// goes on last.
 fn write_temp(fd: OwnedFd, state: &RoleState, data: &[u8]) -> Result<(), SaveError> {
+    let mut file = std::fs::File::from(fd);
+    file.write_all(data)
+        .map_err(|err| SaveError::io("write temp file", err))?;
     rustix::fs::fchown(
-        &fd,
+        &file,
         Some(Uid::from_raw(state.uid)),
         Some(Gid::from_raw(state.gid)),
     )
     .map_err(|err| SaveError::io("preserve facts ownership", err))?;
-    rustix::fs::fchmod(&fd, Mode::from_raw_mode(state.mode))
+    rustix::fs::fchmod(&file, Mode::from_raw_mode(state.mode))
         .map_err(|err| SaveError::io("preserve facts mode", err))?;
-    let mut file = std::fs::File::from(fd);
-    file.write_all(data)
-        .map_err(|err| SaveError::io("write temp file", err))?;
     file.sync_all()
         .map_err(|err| SaveError::io("sync temp file", err))?;
     Ok(())

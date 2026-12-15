@@ -61,6 +61,8 @@ tempfile.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time", "io-util"] }
 proptest.workspace = true
+# The facts save's mode test drops CAP_FSETID from its thread (`capset`).
+rustix = { workspace = true, features = ["fs", "process", "thread"] }
 
 [lints]
 workspace = true

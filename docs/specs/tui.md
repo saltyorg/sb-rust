@@ -1375,10 +1375,11 @@ command can corrupt a file Saltbox owns or race Saltbox while it writes.
   check drift, prepare, commit, release the lock.
   - **Prepare:** check the role against its baseline, then create
     `.<role>-<rand>.tmp` relative to the pinned fd with
-    `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600, `fchown` it to the current
-    file's owner, then `fchmod` it to that file's mode (owner first,
-    because chown can clear setuid and setgid bits). Then write and
-    `fsync` it.
+    `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600, write it, `fchown` it to
+    the current file's owner, then `fchmod` it to that file's mode, then
+    `fsync` it: the mode goes last because a write without CAP_FSETID
+    and a chown can each clear the setuid and setgid bits (amended
+    2026-12-15; the owner was set first and the bytes written last).
   - **Commit:** check the baseline again (the bytes and the lock file's
     identity), `renameat` over the file, `fsync` the directory, then
     release the lock. There is no rollback. A failed role's temp file is

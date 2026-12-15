@@ -145,6 +145,42 @@ fn a_save_replaces_the_file_keeping_its_mode_and_unrelated_bytes() {
     assert_eq!(session.catalog(), vec![]);
 }
 
+/// A writer without `CAP_FSETID`, whose write clears a file's setuid and
+/// setgid bits (write(2); fchmod(2) keeps setgid only for a group the
+/// writer is in, here root's): the bytes go in first, then the owner,
+/// then the mode, so the file keeps them all. The capability is dropped
+/// on a thread of its own, the save's
+/// (<https://docs.rs/rustix/1.1.6/rustix/thread/fn.set_capabilities.html>).
+#[test]
+fn setuid_and_setgid_survive_a_writer_without_fsetid() {
+    if !sb_cli_core::testing::root_tests() {
+        return;
+    }
+    let (_dir, root) = temp_root();
+    let name = fixture(&root, "role", "[x]\nk = v\n");
+    std::os::unix::fs::chown(&name, Some(65534), Some(0)).expect("chown");
+    std::fs::set_permissions(&name, std::fs::Permissions::from_mode(0o6750)).expect("chmod");
+    let dir = root.clone();
+    let outcomes = std::thread::spawn(move || {
+        use rustix::thread::{CapabilitySet, capabilities, set_capabilities};
+        let mut sets = capabilities(None).expect("capget");
+        sets.effective.remove(CapabilitySet::FSETID);
+        set_capabilities(None, sets).expect("capset");
+        let mut session = Session::open(&dir).expect("open");
+        session.save(&[set("role", "x", "k", "w")], &mut Hooks::default())
+    })
+    .join()
+    .expect("save thread");
+    assert!(
+        matches!(outcomes["role"], RoleOutcome::Applied),
+        "{outcomes:?}"
+    );
+    let after = std::fs::metadata(&name).expect("stat");
+    assert_eq!((after.uid(), after.gid()), (65534, 0));
+    assert_eq!(after.permissions().mode() & 0o7777, 0o6750);
+    assert_eq!(read(&root, "role"), "[x]\nk = w\n");
+}
+
 /// Criterion 25, as root: a file owned by another user keeps its owner,
 /// and its mode, setuid included (chown before chmod).
 #[test]
