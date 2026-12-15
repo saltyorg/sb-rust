@@ -315,7 +315,10 @@ Each condition answers **holds**, **fails** or **unknown**.
   - nesting depth 4: a condition in `conditions` is at depth 1, and each
     `any`, `all` or `not` puts its members one deeper;
   - 32 conditions per entry, each `any`, `all` and `not` counted as well
-    as its members.
+    as its members. *Amended 2026-12-15:* the count is taken before the
+    conditions are decoded, so an entry past it is refused for that
+    (`ANN-C007`) whatever else is wrong in it, and none of its patterns
+    is compiled; nothing nested deeper than 4 is counted.
 - **Where it applies:** every place the legacy keys apply today:
   - `update`'s new entries and its migration prompt;
   - `sb announcements`;

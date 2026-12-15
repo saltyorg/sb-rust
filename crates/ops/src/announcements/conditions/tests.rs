@@ -632,6 +632,55 @@ fn an_empty_string_is_empty() {
     );
 }
 
+/// The count comes first: an entry of more than 32 conditions is refused
+/// for that, and none of its patterns is compiled, so a pattern that
+/// wouldn't compile, first or past the 32nd, isn't what is reported.
+#[test]
+fn too_many_conditions_are_refused_before_any_pattern_compiles() {
+    let good = |n: usize| "      - folder_match: /opt/a.*\n".repeat(n);
+    let bad = "      - folder_match: \"/opt/(\"\n";
+    assert_eq!(code(bad), "ANN-C030");
+    for body in [format!("{bad}{}", good(32)), format!("{}{bad}", good(40))] {
+        assert_eq!(code(&body), "ANN-C007", "{}", invalid(&body));
+    }
+    let nested = format!(
+        "      - any:\n          - file_match: \"/opt/(\"\n{}",
+        "          - not:\n              role: a\n".repeat(16)
+    );
+    assert_eq!(
+        invalid(&nested),
+        "conditions: has 34 conditions; at most 32"
+    );
+}
+
+/// The count before decoding: an item that isn't a condition counts as
+/// one, and nothing nested past depth 4 is counted, where decoding
+/// refuses it as too deep.
+#[test]
+fn the_count_before_decoding_stops_at_the_depth_limit() {
+    assert_eq!(code(&"      - x\n".repeat(33)), "ANN-C007");
+    assert_eq!(code(&"      - x\n".repeat(32)), "ANN-C002");
+    // A mapping with two kinds is one condition (decoding refuses it),
+    // its `any`'s members not counted.
+    let two_kinds =
+        "      - any:\n".to_string() + &"          - role: a\n".repeat(40) + "        role: a\n";
+    assert_eq!(code(&two_kinds), "ANN-C003");
+    // Three `not`s, then an `any` at depth 4: its 40 members are
+    // counted.
+    let at_four = "      - not:\n          not:\n            not:\n              any:\n"
+        .to_string()
+        + &"                - role: a\n".repeat(40);
+    assert_eq!(
+        invalid(&at_four),
+        "conditions: has 44 conditions; at most 32"
+    );
+    // Depth 5: the `any` there is too deep, and its members aren't counted.
+    let at_five =
+        "      - not:\n          not:\n            not:\n              not:\n                any:\n"
+            .to_string() + &"                  - role: a\n".repeat(40);
+    assert_eq!(code(&at_five), "ANN-C006");
+}
+
 #[test]
 fn not_counts_with_its_member() {
     let nots = |n: usize| "      - not:\n          role: a\n".repeat(n);

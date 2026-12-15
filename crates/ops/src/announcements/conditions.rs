@@ -371,11 +371,9 @@ pub(super) fn decode(node: Option<&MarkedYamlOwned>) -> Conditions {
     let Some(node) = node.filter(|n| !null(n)) else {
         return Conditions::None;
     };
-    let list = match list(node, path, 0) {
-        Ok(list) => list,
-        Err(problem) => return Conditions::Invalid(problem),
-    };
-    let count: usize = list.iter().map(Condition::count).sum();
+    // Counted before any is decoded, so an entry past the limit compiles
+    // none of its patterns.
+    let count = tally(node, 0);
     if count > MAX_CONDITIONS {
         return Conditions::Invalid(problem(
             path,
@@ -383,7 +381,41 @@ pub(super) fn decode(node: Option<&MarkedYamlOwned>) -> Conditions {
             format!("has {count} conditions; at most {MAX_CONDITIONS}"),
         ));
     }
-    Conditions::Valid(list)
+    match list(node, path, 0) {
+        Ok(list) => Conditions::Valid(list),
+        Err(problem) => Conditions::Invalid(problem),
+    }
+}
+
+/// The conditions in the list `node` whose members are at `depth + 1`,
+/// each `any`, `all` and `not` counted with its members, read from the
+/// YAML as [`list`] would decode it. A node that isn't a condition counts
+/// as one (decoding refuses it), and nothing is walked past
+/// [`MAX_DEPTH`].
+fn tally(node: &MarkedYamlOwned, depth: usize) -> usize {
+    let YamlDataOwned::Sequence(items) = &untagged(node).data else {
+        return 0;
+    };
+    items.iter().map(|item| tally_one(item, depth + 1)).sum()
+}
+
+/// One condition at `depth` and every one inside it, as [`tally`] counts.
+fn tally_one(node: &MarkedYamlOwned, depth: usize) -> usize {
+    if depth > MAX_DEPTH {
+        return 1;
+    }
+    let YamlDataOwned::Mapping(map) = &untagged(node).data else {
+        return 1;
+    };
+    let inside = match map.iter().next() {
+        Some((key, value)) if map.len() == 1 && !null(value) => match key_text(key).as_str() {
+            "any" | "all" => tally(value, depth),
+            "not" => tally_one(value, depth + 1),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    1 + inside
 }
 
 /// What a condition, and an entry, comes to (the spec's "Deciding an
@@ -677,15 +709,6 @@ impl Condition {
                 let (verdict, deciding) = inner.decide(env);
                 (!verdict, deciding)
             }
-        }
-    }
-
-    /// This condition and every one inside it.
-    fn count(&self) -> usize {
-        1 + match self {
-            Self::Any(list) | Self::All(list) => list.iter().map(Self::count).sum(),
-            Self::Not(inner) => inner.count(),
-            _ => 0,
         }
     }
 }
