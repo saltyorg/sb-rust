@@ -180,10 +180,13 @@ fn site_packages(venv: &Path) -> Vec<PathBuf> {
     let real_dir = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
     let lib = venv.join("lib");
     // A link on the way is never listed (a FUSE mount behind one could
-    // hang the listing); the files' opens refuse it anyway.
-    let entries = match std::fs::read_dir(&lib) {
-        Ok(entries) if real_dir(&lib) => entries,
-        _ => return Vec::new(),
+    // hang the listing); the files' opens refuse it anyway. The check
+    // comes before the listing, so a link is never opened.
+    if !real_dir(&lib) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(&lib) else {
+        return Vec::new();
     };
     let mut sites: Vec<PathBuf> = entries
         .filter_map(Result::ok)
@@ -1020,6 +1023,42 @@ mod tests {
         let found = packages(&venv, &token()).expect("checked");
         assert_eq!(found.missing, [venv.join("lib")]);
         assert_eq!(found.checked, 0);
+    }
+
+    /// A linked `lib` whose target holds a valid wheel is refused before
+    /// it is listed: its target directory is never opened, which inotify
+    /// would report as `IN_OPEN` on the target
+    /// (<https://docs.rs/rustix/1.1.6/rustix/fs/inotify/index.html>).
+    #[test]
+    fn a_linked_lib_is_never_opened() {
+        use rustix::fs::inotify;
+        let (dir, venv, _) = venv();
+        let moved = dir.path().join("lib-elsewhere");
+        std::fs::rename(venv.join("lib"), &moved).expect("move");
+        symlink(&moved, venv.join("lib")).expect("link");
+        let watcher = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)
+            .expect("inotify");
+        inotify::add_watch(&watcher, &moved, inotify::WatchFlags::OPEN).expect("watch");
+        assert_eq!(site_packages(&venv), [] as [PathBuf; 0]);
+        let found = packages(&venv, &token()).expect("checked");
+        assert_eq!(found.checked, 0);
+        let mut buf = [std::mem::MaybeUninit::uninit(); 1024];
+        let mut events = inotify::Reader::new(&watcher, &mut buf);
+        let mut opened = Vec::new();
+        loop {
+            match events.next() {
+                Ok(event) => opened.push(format!("{:?}", event.events())),
+                Err(rustix::io::Errno::AGAIN) => break,
+                Err(err) => panic!("inotify read: {err}"),
+            }
+        }
+        assert_eq!(opened, [] as [String; 0], "the linked lib was opened");
+        // The watch works: opening the target itself is reported.
+        drop(std::fs::read_dir(&moved).expect("list"));
+        let mut buf = [std::mem::MaybeUninit::uninit(); 1024];
+        let mut events = inotify::Reader::new(&watcher, &mut buf);
+        let event = events.next().expect("an open event");
+        assert!(event.events().contains(inotify::ReadFlags::OPEN));
     }
 
     #[test]
