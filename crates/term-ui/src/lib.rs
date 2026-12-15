@@ -2,6 +2,7 @@
 //! path, theme adapters, and later the task runner and tables.
 
 mod block;
+mod carry;
 mod child;
 mod heading;
 mod prompt;
@@ -18,6 +19,7 @@ mod tty;
 #[cfg(any(test, feature = "testing"))]
 pub use block::Screen;
 pub use block::{Block, BlockFrame};
+pub use carry::Carry;
 pub use child::ChildFailure;
 pub use heading::{Heading, rule};
 pub use prompt::{PromptError, can_ask, confirm, confirm_over};

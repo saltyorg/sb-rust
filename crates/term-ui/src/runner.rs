@@ -29,6 +29,7 @@ use tokio::task::JoinSet;
 use tracing::Instrument;
 
 use crate::block::{BLOCK_FRAME, Block, BlockArea};
+use crate::carry::Open;
 use crate::child::ChildFailure;
 use crate::rows::Rows;
 use crate::style::paint;
@@ -1101,12 +1102,11 @@ fn conclude<T>(
             let child = err.chain().find_map(|e| e.downcast_ref::<ChildFailure>());
             let screen = if status == Status::Failed {
                 let codes = lock(&context.shared).sink.codes;
-                let child_lines = child.map_or_default(ChildFailure::last_lines);
-                chain
-                    .iter()
-                    .chain(child_lines)
-                    .flat_map(|line| lines(line, codes))
-                    .collect()
+                failure_lines(
+                    &chain,
+                    child.map_or_default(ChildFailure::last_lines),
+                    codes,
+                )
             } else {
                 Vec::new()
             };
@@ -1461,11 +1461,55 @@ pub fn keeps_codes(colour: bool, profile: theme::Profile) -> bool {
     colour && profile != theme::Profile::Ascii
 }
 
-/// Text as the lines [`DisplayText`] makes of it, ready to draw.
-fn lines(text: &str, codes: bool) -> Vec<String> {
+/// Text as the lines [`DisplayText`] makes of it, ready to draw. A line
+/// that leaves colour codes on gets anstyle's reset
+/// (<https://docs.rs/anstyle/1.0.15/anstyle/struct.Reset.html>) at its
+/// end: a child's colour left on would run into the tree's guide lines,
+/// the next row and, at the end, the shell's prompt. What it left on
+/// (`carry::Open`: the codes since its last reset, each attribute's
+/// latest) opens the next line of the same text again, so a coloured
+/// block shows on every line, as a terminal shows it. A line that ends
+/// reset, or holds no code, is unchanged.
+pub(crate) fn lines(text: &str, codes: bool) -> Vec<String> {
+    lines_after(&mut Open::default(), text, codes)
+}
+
+/// [`lines`], opened with what the lines before them left on (`open`),
+/// which is left as these lines leave it.
+fn lines_after(open: &mut Open, text: &str, codes: bool) -> Vec<String> {
+    let reset = anstyle::Reset.render().to_string();
     DisplayText::from_bytes(text.as_bytes(), codes)
         .lines()
-        .map(str::to_owned)
+        .map(|line| {
+            let opened = if open.is_empty() {
+                line.to_owned()
+            } else {
+                format!("{}{line}", open.render())
+            };
+            open.after(line);
+            if open.is_empty() {
+                opened
+            } else {
+                format!("{opened}{reset}")
+            }
+        })
+        .collect()
+}
+
+/// A failure's lines on the screen: each error of the chain on its own,
+/// then the child's last lines, each opened with what the ones before it
+/// left on, as a child's lines in the step's output are (exec's
+/// [`crate::Carry`]).
+fn failure_lines(chain: &[String], child_lines: &[String], codes: bool) -> Vec<String> {
+    let mut open = Open::default();
+    chain
+        .iter()
+        .flat_map(|line| lines(line, codes))
+        .chain(
+            child_lines
+                .iter()
+                .flat_map(|line| lines_after(&mut open, line, codes)),
+        )
         .collect()
 }
 
@@ -2994,6 +3038,136 @@ mod tests {
         theme::Theme::resolve(&theme::Palette::default(), theme::Profile::Ascii)
     }
 
+    /// A line a child left in a colour (an SGR with no reset after it)
+    /// is closed at its end, so the colour doesn't run into the tree's
+    /// guide lines, the next row or the shell's prompt; a line that ends
+    /// reset, or holds no code, is kept as it is.
+    #[test]
+    fn a_line_left_in_a_colour_is_closed() {
+        assert_eq!(lines("\x1b[7mreverse", true), ["\x1b[7mreverse\x1b[0m"]);
+        assert_eq!(lines("\x1b[32mok\x1b[0m", true), ["\x1b[32mok\x1b[0m"]);
+        assert_eq!(lines("\x1b[32mok\x1b[m", true), ["\x1b[32mok\x1b[m"]);
+        assert_eq!(lines("plain", true), ["plain"]);
+        assert_eq!(
+            lines("\x1b[31mred\x1b[0m and", true),
+            ["\x1b[31mred\x1b[0m and"]
+        );
+        assert_eq!(lines("\x1b[7mreverse", false), ["reverse"]);
+        // A reset with a colour after it leaves the colour on.
+        assert_eq!(lines("\x1b[0;31mred", true), ["\x1b[0;31mred\x1b[0m"]);
+    }
+
+    /// The codes a line leaves on, those after its last reset, open the
+    /// next line of the same text again, so a coloured block keeps its
+    /// colour on every line, as a terminal shows it, each line closed.
+    #[test]
+    fn a_colour_left_on_goes_on_to_the_next_line() {
+        assert_eq!(
+            lines("\x1b[41ma\nb\x1b[0m", true),
+            ["\x1b[41ma\x1b[0m", "\x1b[41mb\x1b[0m"]
+        );
+        assert_eq!(
+            lines("\x1b[1m\x1b[31ma\nb\nc\x1b[0m d\ne", true),
+            [
+                "\x1b[1m\x1b[31ma\x1b[0m",
+                "\x1b[1m\x1b[31mb\x1b[0m",
+                "\x1b[1m\x1b[31mc\x1b[0m d",
+                "e"
+            ]
+        );
+        assert_eq!(
+            lines("\x1b[31ma\x1b[0m\x1b[4mb\nc", true),
+            ["\x1b[31ma\x1b[0m\x1b[4mb\x1b[0m", "\x1b[4mc\x1b[0m"]
+        );
+        assert_eq!(
+            lines("\x1b[0;31mred\nnext", true),
+            ["\x1b[0;31mred\x1b[0m", "\x1b[0;31mnext\x1b[0m"]
+        );
+        assert_eq!(
+            lines("\x1b[32mok\x1b[m\nnext", true),
+            ["\x1b[32mok\x1b[m", "next"]
+        );
+        assert_eq!(lines("\x1b[41ma\nb", false), ["a", "b"]);
+    }
+
+    /// Every reset form ends a line's colour, any SGR whose parameters
+    /// are all zero or empty: a line that ends in one is kept as it is,
+    /// and opens nothing on the next.
+    #[test]
+    fn every_reset_form_ends_the_colour() {
+        for reset in ["\x1b[00m", "\x1b[0;0m", "\x1b[;m", "\x1b[000m"] {
+            let text = format!("\x1b[31mred{reset}\nnext");
+            assert_eq!(
+                lines(&text, true),
+                [format!("\x1b[31mred{reset}"), "next".to_owned()],
+                "{reset:?}"
+            );
+        }
+    }
+
+    /// The codes carried stay few: a reset-and-set starts them afresh, a
+    /// colour replaces the one before it, a code set again goes once, and
+    /// a partial close drops what it closes (or goes after a code that
+    /// sets several attributes at once).
+    #[test]
+    fn the_codes_carried_stay_few() {
+        let text = "\x1b[0;31ma\n".repeat(50) + "end";
+        let got = lines(&text, true);
+        assert_eq!(got[1], "\x1b[0;31m\x1b[0;31ma\x1b[0m");
+        assert_eq!(got[50], "\x1b[0;31mend\x1b[0m");
+        assert_eq!(lines("\x1b[31ma\x1b[32mb\nc", true)[1], "\x1b[32mc\x1b[0m");
+        assert_eq!(
+            lines("\x1b[38;5;196ma\x1b[38;2;1;2;3mb\nc", true)[1],
+            "\x1b[38;2;1;2;3mc\x1b[0m"
+        );
+        assert_eq!(
+            lines("\x1b[1;31ma\x1b[1;31mb\nc", true)[1],
+            "\x1b[1;31mc\x1b[0m"
+        );
+        assert_eq!(
+            lines("\x1b[1m\x1b[31ma\x1b[39mb\nc", true),
+            ["\x1b[1m\x1b[31ma\x1b[39mb\x1b[0m", "\x1b[1mc\x1b[0m"]
+        );
+        assert_eq!(
+            lines("\x1b[41ma\x1b[49m\nb", true),
+            ["\x1b[41ma\x1b[49m", "b"]
+        );
+        assert_eq!(
+            lines("\x1b[2m\x1b[1ma\x1b[22m\nb", true),
+            ["\x1b[2m\x1b[1ma\x1b[22m", "b"]
+        );
+        assert_eq!(
+            lines("\x1b[1;31ma\x1b[22m\nb", true)[1],
+            "\x1b[1;31m\x1b[22mb\x1b[0m"
+        );
+    }
+
+    /// A failure's lines: each error of the chain on its own, the child's
+    /// last lines carrying a colour from one to the next.
+    #[test]
+    fn a_failures_child_lines_carry_their_colour() {
+        let chain = ["\x1b[31mfailed".to_owned(), "cause".to_owned()];
+        let child = [
+            "\x1b[41mone".to_owned(),
+            "two\x1b[0m".to_owned(),
+            "three".to_owned(),
+        ];
+        assert_eq!(
+            failure_lines(&chain, &child, true),
+            [
+                "\x1b[31mfailed\x1b[0m",
+                "cause",
+                "\x1b[41mone\x1b[0m",
+                "\x1b[41mtwo\x1b[0m",
+                "three"
+            ]
+        );
+        assert_eq!(
+            failure_lines(&chain, &child, false),
+            ["failed", "cause", "one", "two", "three"]
+        );
+    }
+
     /// Output text becomes lines: split at `\n`, only what follows the
     /// last `\r` kept (progress output), escape codes stripped with colour
     /// off.
@@ -3029,7 +3203,7 @@ mod tests {
             assert_eq!(lines("a\u{9b}2Jb", codes), ["ab"]);
             assert_eq!(lines("a\x1b[?1mb", codes), ["ab"]);
         }
-        assert_eq!(lines("a\u{9b}31mb", true), ["a\x1b[31mb"]);
+        assert_eq!(lines("a\u{9b}31mb", true), ["a\x1b[31mb\x1b[0m"]);
     }
 
     /// Output reaches the live area on the next frame, not per line.

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use sb_cli_core::cancel::Shutdown;
 use sb_cli_core::config::MAX_FILE_BYTES;
-use sb_term_ui::Step;
+use sb_term_ui::{Carry, Step};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
@@ -168,6 +168,10 @@ impl Cmd {
         // ends the read (a grandchild holding the pipe), what they had
         // read of a last line without `\n` is still delivered (exec-L2).
         let (mut out_line, mut err_line) = (Vec::new(), Vec::new());
+        // Each pipe's colour codes left on, opening its next line (term-ui
+        // spec, the output lines' colours): a child's coloured block spans
+        // lines the step gets one by one.
+        let (mut out_carry, mut err_carry) = (Carry::default(), Carry::default());
         let io = async {
             let shown = async {
                 while let Some(line) = queued.recv().await {
@@ -176,8 +180,20 @@ impl Cmd {
             };
             tokio::join!(
                 write_stdin(stdin.0, stdin.1),
-                read_lines(pipes.0, &mask, lines.clone(), None, &mut out_line),
-                read_lines(pipes.1, &mask, lines, Some(&mut tail), &mut err_line),
+                read_lines(
+                    pipes.0,
+                    &mask,
+                    lines.clone(),
+                    None,
+                    (&mut out_line, &mut out_carry)
+                ),
+                read_lines(
+                    pipes.1,
+                    &mask,
+                    lines,
+                    Some(&mut tail),
+                    (&mut err_line, &mut err_carry)
+                ),
                 shown,
             );
         };
@@ -187,9 +203,12 @@ impl Cmd {
         while let Ok(line) = queued.try_recv() {
             step.output(String::from_utf8_lossy(&line).into_owned());
         }
-        for (line, kept) in [(&out_line, None), (&err_line, Some(&mut tail))] {
+        for (line, kept, carry) in [
+            (&out_line, None, &mut out_carry),
+            (&err_line, Some(&mut tail), &mut err_carry),
+        ] {
             if !line.is_empty() {
-                let shown = keep_line(line, &mask, kept);
+                let shown = carry.line(keep_line(line, &mask, kept));
                 step.output(String::from_utf8_lossy(&shown).into_owned());
             }
         }
@@ -513,7 +532,9 @@ impl Cmd {
 /// [`LINE`] with the rest dropped up to its end) masked and sent to
 /// `lines`; with `tail`, the masked lines are also kept, the last
 /// [`STDERR_TAIL`] bytes of them. A final line without `\n` is sent too.
-/// `line` holds the line being read, empty between lines: tokio's
+/// Each sent line is opened with the colour codes the pipe's lines before
+/// it left on (`carry`; the tail keeps the lines as read). `line` holds
+/// the line being read, empty between lines: tokio's
 /// `read_until` appends what it has read to the buffer it was given, so
 /// if this future is dropped mid-line (the drain's end) the caller still
 /// has the start of the line
@@ -526,7 +547,7 @@ async fn read_lines(
     mask: &Mask,
     lines: mpsc::Sender<Vec<u8>>,
     mut tail: Option<&mut Kept>,
-    line: &mut Vec<u8>,
+    (line, carry): (&mut Vec<u8>, &mut Carry),
 ) {
     let Some(pipe) = pipe else { return };
     let mut reader = BufReader::new(pipe);
@@ -543,16 +564,17 @@ async fn read_lines(
             line.pop();
         } else if line.len() > window && !skip_line(&mut reader).await {
             // The pipe ended inside the dropped rest: this line is the last.
-            send_line(line, mask, &lines, tail.as_deref_mut()).await;
+            send_line(line, mask, &lines, tail.as_deref_mut(), carry).await;
             return;
         }
-        if !send_line(line, mask, &lines, tail.as_deref_mut()).await {
+        if !send_line(line, mask, &lines, tail.as_deref_mut(), carry).await {
             return;
         }
     }
 }
 
-/// Mask `line`, keep it in `tail` if given, send it and clear it; false
+/// Mask `line`, keep it in `tail` if given, send it opened with what
+/// the pipe's lines before it left on (`carry`) and clear it; false
 /// once no one takes lines any more. The channel's slot is reserved
 /// first, and the rest happens at once after it, so a reader dropped
 /// while it waits (the drain's end) has kept nothing and its caller keeps
@@ -564,12 +586,13 @@ async fn send_line(
     mask: &Mask,
     lines: &mpsc::Sender<Vec<u8>>,
     tail: Option<&mut Kept>,
+    carry: &mut Carry,
 ) -> bool {
     let Ok(slot) = lines.reserve().await else {
         line.clear();
         return false;
     };
-    slot.send(keep_line(line, mask, tail));
+    slot.send(carry.line(keep_line(line, mask, tail)));
     line.clear();
     true
 }

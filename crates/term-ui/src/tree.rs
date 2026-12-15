@@ -1380,6 +1380,65 @@ mod tests {
         );
     }
 
+    /// A kept line a child left in a colour, through the runner's lines:
+    /// on the screen its colour stays on its own text, and the next row's
+    /// guide lines start uncoloured.
+    #[test]
+    fn a_colour_left_on_stays_off_the_next_rows_guides() {
+        let theme = Theme::resolve(&Palette::default(), Profile::TrueColor);
+        let t0 = Instant::now();
+        let mut tree = Tree::default();
+        let id = tree.add(
+            None,
+            Labels::new("Running", "ran").failure("run failed"),
+            t0,
+        );
+        for text in ["\x1b[41mone\x1b[0m\n\x1b[41mtwo", "plain"] {
+            for line in crate::runner::lines(text, true) {
+                tree.output(id, line);
+            }
+        }
+        tree.set_error(id, vec!["failed".into()]);
+        tree.finish(id, Status::Failed, t0);
+        tree.end();
+        let mut d = draw(&theme, t0);
+        d.colour = true;
+        let printed = tree.take_printable(&d);
+        let mut screen =
+            vt100::Parser::new(crate::block::nonzero(30), crate::block::nonzero(100), 0);
+        screen.process(printed.join("\r\n").as_bytes());
+        let screen = screen.screen();
+        let row_of = |text: &str| {
+            (0..30)
+                .find(|&row| screen.contents_between(row, 0, row, 100).contains(text))
+                .unwrap_or_else(|| panic!("no {text:?} in {printed:#?}"))
+        };
+        let column_of = |row: u16, text: &str| {
+            let line = screen.contents_between(row, 0, row, 100);
+            u16::try_from(line[..line.find(text).expect("on the row")].chars().count())
+                .expect("a column")
+        };
+        let red = vt100::Color::Idx(1);
+        let two = row_of("two");
+        assert_eq!(
+            screen
+                .cell(two, column_of(two, "two"))
+                .expect("a cell")
+                .bgcolor(),
+            red
+        );
+        let plain = row_of("plain");
+        assert_eq!(plain, two + 1, "{printed:#?}");
+        for column in 0..=column_of(plain, "plain") {
+            let cell = screen.cell(plain, column).expect("a cell");
+            assert_eq!(
+                cell.bgcolor(),
+                vt100::Color::Default,
+                "column {column}: {printed:#?}"
+            );
+        }
+    }
+
     /// Two columns of room wrap a finished kept line; less cuts it, and
     /// no room leaves its row empty (ui-L4).
     #[test]

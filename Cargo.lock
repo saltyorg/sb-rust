@@ -3407,6 +3407,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "vt100 0.18.1",
 ]
 
 [[package]]

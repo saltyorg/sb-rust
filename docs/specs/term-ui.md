@@ -101,7 +101,21 @@ appears only under CI, redirection or `TERM=dumb` (no `-v`: decision 9).
   own colours kept where it has them, except under `SB_COLOR_PROFILE=ascii`,
   which strips them too (maintainer, 2026-11-05: `ascii` means no SGR code
   in anything term-ui draws; an `attached` child writes to the terminal
-  itself, exec decision 3).
+  itself, exec decision 3). A kept line that leaves colour codes on is
+  closed with a reset at its end, so the colour doesn't run into the
+  guide lines, the next rows or the shell's prompt; the codes it left on
+  open the next line of the same text again, and a child's next line on
+  the same pipe (exec keeps one carry for stdout and one for stderr), so
+  a coloured block keeps its colour on every line, as a terminal shows
+  it. What is left on: the codes since the last full reset (an SGR whose
+  parameters are all zero or empty: `ESC[m`, `ESC[0m`, `ESC[00m`,
+  `ESC[0;0m`, `ESC[;m`), a code with leading zeros (`ESC[0;31m`)
+  starting afresh with its colour on; each attribute's latest code (a
+  colour replaces the colour before it); a partial close (`ESC[39m`,
+  `ESC[22m`) dropping the codes it closes; and a code that sets several
+  attributes at once kept once. A line that ends reset in any form is
+  unchanged. A failure's child lines carry the same way from one to the
+  next.
 - **Labels:** each step has a running label and a done label
   ("Checking accounts.yml" → "accounts.yml checked"), and optionally a
   failure label, as proto-runner and sb-go's Running/Success/Failure.

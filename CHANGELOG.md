@@ -27,6 +27,11 @@ are tagged `X.Y.Z-rc.N`.
 - **Ctrl-C and SIGTERM end `sb logs` piped to a reader that stopped
   reading,** such as a paused `less`. sb waited until the reader read
   again or a second Ctrl-C forced it out.
+- **A colour left on in a step's output stays on the step's lines.** A
+  line of a step's output or a notice that set a colour without
+  resetting it could colour the rows after it and, at the end, the
+  shell's prompt. A child's coloured block over several lines still
+  shows its colour on each of them.
 
 ## [1.0.0] - 2026-12-15
 
