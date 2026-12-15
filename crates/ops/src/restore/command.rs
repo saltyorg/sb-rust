@@ -315,7 +315,8 @@ fn stdout_theme() -> Theme {
 /// Each file in [`FILES`] fetched, decrypted and placed, each reported
 /// as it starts and as it ends; the count restored, or `None` when
 /// `token` was cancelled first (the loop stops between files, a request
-/// under way dropped).
+/// under way dropped; a file being decrypted and placed is finished
+/// first, as `place` leaves nothing half-written).
 async fn fetch_all(
     client: &reqwest::Client,
     base: &str,
@@ -326,15 +327,19 @@ async fn fetch_all(
     mut report: impl FnMut(Report<'_>),
 ) -> Option<usize> {
     let mut restored = 0usize;
-    for (index, file) in FILES.iter().enumerate() {
+    for (index, &file) in FILES.iter().enumerate() {
         report(Report::Started(index));
-        let outcome = tokio::select! {
+        let fetched = tokio::select! {
             biased;
             () = token.cancelled() => {
                 tracing::info!(file, restored, "restore interrupted");
                 return None;
             }
-            outcome = one(client, base, key, file, password, root) => outcome,
+            fetched = fetch(client, base, key, file) => fetched,
+        };
+        let outcome = match fetched {
+            Ok(body) => settle(body, password, root, file).await,
+            Err(outcome) => outcome,
         };
         if outcome == Outcome::Done {
             restored += 1;
@@ -426,16 +431,14 @@ fn logged(base: &str, file: &str) -> String {
     format!("{}/load/[REDACTED]/{file}", base.trim_end_matches('/'))
 }
 
-/// `file` fetched from `base` under `key`, decrypted with `password` and
-/// placed in `root`.
-async fn one(
+/// `file` fetched from `base` under `key`: its encrypted body, or the
+/// file's outcome when there is none to decrypt.
+async fn fetch(
     client: &reqwest::Client,
     base: &str,
     key: &UserKey,
     file: &str,
-    password: &[u8],
-    root: &Path,
-) -> Outcome {
+) -> Result<Vec<u8>, Outcome> {
     // The key's URL, as sb-go builds it, cleared on drop (reqwest's own
     // copy isn't: Known limits).
     let url = Zeroizing::new(format!("{base}/load/{}/{file}", key.as_str()));
@@ -447,7 +450,7 @@ async fn one(
             // the URL: they name the host, not the key's path.
             let error = transport_error(&err.without_url());
             tracing::warn!(url = shown, error, "restore fetch failed");
-            return Outcome::quiet(error);
+            return Err(Outcome::quiet(error));
         }
     };
     let status = response.status();
@@ -457,13 +460,13 @@ async fn one(
             status = status.as_u16(),
             "restore file not there"
         );
-        return Outcome::Ignored;
+        return Err(Outcome::Ignored);
     }
     let body = match body(response).await {
         Ok(body) => body,
         Err(why) => {
             tracing::warn!(url = shown, error = why, "restore fetch failed");
-            return Outcome::quiet(why);
+            return Err(Outcome::quiet(why));
         }
     };
     if !body.starts_with(b"Salted__") {
@@ -472,9 +475,37 @@ async fn one(
             bytes = body.len(),
             "restore file has no Salted__ header"
         );
-        return Outcome::quiet("not an encrypted file (no Salted__ header)".to_owned());
+        return Err(Outcome::quiet(
+            "not an encrypted file (no Salted__ header)".to_owned(),
+        ));
     }
-    let plaintext = match decrypt(&body, password) {
+    Ok(body)
+}
+
+/// `body` decrypted with `password` and placed in `root` as `file`, on
+/// the blocking pool through cli-core's `spawn::blocking` (which carries
+/// the run's span), as release's and python-env's file work: PBKDF2, AES
+/// and the synced writes would otherwise hold up the current-thread
+/// runtime that draws the screen
+/// (<https://docs.rs/tokio/1.54.1/tokio/task/fn.spawn_blocking.html>).
+/// The password goes over in a copy cleared on drop.
+async fn settle(body: Vec<u8>, password: &[u8], root: &Path, file: &'static str) -> Outcome {
+    let (password, root) = (Zeroizing::new(password.to_vec()), root.to_path_buf());
+    sb_cli_core::spawn::blocking(move || decrypt_and_place(&body, &password, &root, file))
+        .await
+        // A panic in the work is resumed here, as `JoinError::into_panic`'s
+        // example does and release's copy (sb's runtime never cancels a
+        // blocking task it awaits)
+        // (<https://docs.rs/tokio/1.54.1/tokio/task/struct.JoinError.html#method.into_panic>).
+        .unwrap_or_else(|err| std::panic::resume_unwind(err.into_panic()))
+}
+
+/// `body` decrypted with `password` and placed in `root` as `file`: the
+/// file's outcome.
+fn decrypt_and_place(body: &[u8], password: &[u8], root: &Path, file: &str) -> Outcome {
+    #[cfg(test)]
+    tests::worked_on(root);
+    let plaintext = match decrypt(body, password) {
         Ok(plaintext) => plaintext,
         Err(err) if err.is_wrong_password() => {
             tracing::warn!(file, error = %err, "restore decryption failed");
@@ -519,6 +550,45 @@ async fn body(response: reqwest::Response) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    /// The thread each [`decrypt_and_place`] ran on, by its root (each
+    /// test's own temporary one).
+    static WORKED_ON: std::sync::Mutex<Vec<(PathBuf, std::thread::ThreadId)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn worked_on(root: &Path) {
+        WORKED_ON
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((root.to_path_buf(), std::thread::current().id()));
+    }
+
+    /// The decrypting and placing run on the blocking pool, off the
+    /// runtime's thread: on a current-thread runtime, the work ran on
+    /// another thread, and the file was placed.
+    #[test]
+    fn the_decrypt_and_place_work_leaves_the_runtime_thread() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("saltbox");
+        let outcome = runtime.block_on(settle(
+            fixture("settings.yml.enc"),
+            b"synthetic-restore-pass",
+            &root,
+            FILES[0],
+        ));
+        assert_eq!(outcome.status(), Status::Done);
+        let worked = WORKED_ON
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(at, _)| *at == root)
+            .map(|(_, thread)| *thread);
+        assert!(worked.is_some(), "the work didn't run");
+        assert_ne!(worked, Some(std::thread::current().id()));
+    }
+
     use super::*;
 
     /// Set in this test binary's child that runs without CA certificates:
@@ -707,6 +777,83 @@ mod tests {
             .await
             .expect_err("refused");
         assert!(err.is_builder(), "{err:?}");
+    }
+
+    /// An openssl-made fixture (tests/fixtures/restore, invented
+    /// plaintexts; made-with.sh's password).
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/tests/fixtures/restore/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(&path).unwrap_or_else(|err| panic!("{path}: {err}"))
+    }
+
+    /// What the decrypting and placing part decides reaches the report,
+    /// for each file: a file placed is done; a wrong password's and a
+    /// failed placement's lines are the file's failure.
+    #[tokio::test]
+    async fn the_decrypt_and_place_outcomes_reach_the_report() {
+        let service = crate::testing::restore::RestoreService::start().expect("fake");
+        let key = user_key("someone");
+        let at = |file: &str| format!("/load/{}/{file}", key.as_str());
+        let good = fixture("settings.yml.enc");
+        service.reply(
+            &at(FILES[0]),
+            crate::testing::restore::Reply::Body(good.clone()),
+        );
+        service.reply(
+            &at(FILES[1]),
+            crate::testing::restore::Reply::Body(fixture("long.conf.enc")),
+        );
+        let password = b"synthetic-restore-pass";
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("saltbox");
+        let client = client("sb-test", true).expect("client");
+        let token = CancellationToken::new();
+        let run = async |root: &Path, password: &[u8]| {
+            let mut finished = Vec::new();
+            let restored = fetch_all(
+                &client,
+                service.url(),
+                &key,
+                password,
+                root,
+                &token,
+                |report| {
+                    if let Report::Finished(index, outcome) = report {
+                        finished.push((FILES[index], outcome.status()));
+                    }
+                },
+            )
+            .await;
+            (restored, finished)
+        };
+        let (restored, finished) = run(&root, password).await;
+        assert_eq!(restored, Some(2), "{finished:?}");
+        assert_eq!(finished[0], (FILES[0], Status::Done));
+        assert_eq!(
+            std::fs::read(root.join(FILES[0])).expect("placed"),
+            fixture("settings.yml")
+        );
+        let (restored, finished) = run(&root, b"wrong").await;
+        assert_eq!(restored, Some(0), "{finished:?}");
+        assert_eq!(
+            finished[0],
+            (FILES[0], Status::Failed(WRONG_PASSWORD.to_owned()))
+        );
+        // A root that is a file: the placement fails.
+        let file_root = dir.path().join("a-file");
+        std::fs::write(&file_root, "x").expect("file");
+        let (restored, finished) = run(&file_root, password).await;
+        assert_eq!(restored, Some(0), "{finished:?}");
+        let Status::Failed(reason) = &finished[0].1 else {
+            panic!("{finished:?}");
+        };
+        assert!(
+            reason.starts_with("(Technical error: failed to move file: "),
+            "{reason}"
+        );
     }
 
     /// The run log's URL: the key and the base's credentials and secret
