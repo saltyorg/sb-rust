@@ -69,7 +69,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.runner }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       # The tools at CONSTRAINTS.md's Tools pins, prebuilt (nextest's own
@@ -79,8 +79,8 @@ jobs:
       # the action checks each release archive's SHA-256 from its own
       # manifest, and a tool it has no release for is an error instead of
       # its default fallback, cargo-binstall, unchecked by the action
-      # (https://github.com/taiki-e/install-action/blob/v2.90.8/README.md, "Inputs").
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      # (https://github.com/taiki-e/install-action/blob/v2.91.1/README.md, "Inputs").
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.151,cargo-deny@0.20.2,hyperfine@2.0.0,zizmor@1.32.0,uv@0.13.4
           fallback: none
@@ -88,7 +88,7 @@ jobs:
       # install it (https://mutants.rs/installation.html), each crate
       # checked against the index's checksum, its dependencies at its own
       # Cargo.lock. Its 27.1.0 release has one Linux build, x86_64 glibc
-      # (https://github.com/taiki-e/install-action/blob/v2.90.8/manifests/cargo-mutants.json),
+      # (https://github.com/taiki-e/install-action/blob/v2.91.1/manifests/cargo-mutants.json),
       # which needs glibc 2.39 and doesn't start on 22.04's 2.35; there is
       # no aarch64 one at all.
       - name: cargo-mutants
@@ -181,7 +181,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: zizmor@1.32.0
           fallback: none
