@@ -617,23 +617,33 @@ fn backups_folder(folder: &Path, owner: (u32, u32)) -> std::io::Result<OwnedFd> 
 /// `folder` opened, made first (with any missing parent) as root's,
 /// 0755, through each parent's handle when it is missing.
 fn parent_folder(folder: &Path) -> std::io::Result<OwnedFd> {
-    let dir = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     match open_folder(folder) {
         Err(Errno::NOENT) => {
             let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else {
                 return Err(std::io::Error::other("no parent folder"));
             };
-            let parent = parent_folder(parent)?;
-            match rustix::fs::mkdirat(&parent, name, Mode::from_raw_mode(0o755)) {
-                Ok(()) | Err(Errno::EXIST) => {}
-                Err(errno) => return Err(errno.into()),
-            }
-            let fd = rustix::fs::openat(&parent, name, dir | OFlags::NOFOLLOW, Mode::empty())?;
-            rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o755))?;
-            Ok(fd)
+            made_parent(&parent_folder(parent)?, name)
         }
         opened => Ok(opened?),
     }
+}
+
+/// `name` in `parent` made as root's, 0755, and opened without following
+/// a link. One made by someone else meanwhile (`EEXIST`) is opened with
+/// its mode kept, as a parent found there is: root doesn't widen it.
+fn made_parent(parent: &OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<OwnedFd> {
+    let dir = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let made = match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(0o755)) {
+        Ok(()) => true,
+        Err(Errno::EXIST) => false,
+        Err(errno) => return Err(errno.into()),
+    };
+    let fd = rustix::fs::openat(parent, name, dir, Mode::empty())?;
+    if made {
+        // The process's umask may have taken bits off 0755.
+        rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o755))?;
+    }
+    Ok(fd)
 }
 
 /// `text` written over motd.yml in `root` atomically: a new temporary
@@ -714,6 +724,30 @@ mod tests {
             dockerhub_url: String::new(),
             backoff: crate::cloudflare::backoff,
         }
+    }
+
+    /// A backups parent made meanwhile by someone else (the folder was
+    /// missing, then `mkdirat` found it) is opened with its mode kept, as
+    /// one found there is; one sb makes is 0755 whatever the umask; a
+    /// link or a file found there is refused.
+    #[test]
+    fn a_parent_made_meanwhile_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let theirs = dir.path().join("theirs");
+        fs::create_dir(&theirs).expect("theirs");
+        fs::set_permissions(&theirs, fs::Permissions::from_mode(0o700)).expect("0700");
+        let parent = open_folder(dir.path()).expect("parent");
+        made_parent(&parent, std::ffi::OsStr::new("theirs")).expect("opened");
+        let mode = |path: &Path| fs::metadata(path).expect("stat").permissions().mode() & 0o7777;
+        assert_eq!(mode(&theirs), 0o700);
+        made_parent(&parent, std::ffi::OsStr::new("ours")).expect("made");
+        assert_eq!(mode(&dir.path().join("ours")), 0o755);
+        // A link to a folder, or a file, put there meanwhile isn't opened.
+        std::os::unix::fs::symlink(&theirs, dir.path().join("link")).expect("link");
+        made_parent(&parent, std::ffi::OsStr::new("link")).expect_err("a link");
+        fs::write(dir.path().join("file"), "").expect("file");
+        made_parent(&parent, std::ffi::OsStr::new("file")).expect_err("a file");
     }
 
     /// A current motd.yml's text and parse go to its check; a migrated
