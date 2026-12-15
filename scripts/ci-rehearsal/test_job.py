@@ -299,6 +299,45 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(run.execute(["true"], {}, Path(tmp)), 0)
         self.assertEqual(run.outputs, {"exists": "true"})
 
+    def test_a_composite_actions_steps_see_its_earlier_steps_and_their_env(
+        self,
+    ) -> None:
+        # A composite action's step reads its own `env` through `${{ env }}`,
+        # and what an earlier step of the action wrote to GITHUB_ENV and
+        # GITHUB_PATH.
+        data = {"jobs": {"j": {"runs-on": "ubuntu-24.04", "steps": []}}}
+        run = job.Job(data, "j", "ubuntu-24.04", Path("/src"), "0" * 40)
+        steps: list[dict[str, Any]] = [
+            {"run": "first", "shell": "bash"},
+            {
+                "run": "second ${{ env.LOCAL }} ${{ env.EARLIER }}",
+                "shell": "bash",
+                "env": {"LOCAL": "mine"},
+            },
+        ]
+        seen: list[tuple[str, dict[str, str]]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            run.temp = Path(tmp)
+
+            def step(argv: list[str], env: dict[str, str], **_: object) -> object:
+                text = Path(argv[-1]).read_text()
+                seen.append((text, dict(env)))
+                if text == "first":
+                    Path(env["GITHUB_ENV"]).write_text("EARLIER=set\n")
+                    Path(env["GITHUB_PATH"]).write_text("/opt/invented/bin\n")
+                return subprocess.CompletedProcess(argv, 0)
+
+            with (
+                mock.patch.object(run, "chown"),
+                mock.patch.object(job.subprocess, "run", side_effect=step),
+            ):
+                self.assertEqual(run.composite(steps, run.env_for(), {}, Path(tmp)), 0)
+        self.assertEqual([text for text, _ in seen], ["first", "second mine set"])
+        self.assertEqual(seen[1][1]["EARLIER"], "set")
+        self.assertEqual(seen[1][1]["LOCAL"], "mine")
+        self.assertTrue(seen[1][1]["PATH"].startswith("/opt/invented/bin:"))
+        self.assertNotIn("EARLIER", seen[0][1])
+
     def test_a_tag_push_is_the_tags_context(self) -> None:
         data = {"jobs": {"j": {"runs-on": "ubuntu-24.04", "steps": []}}}
         main = job.Job(data, "j", "ubuntu-24.04", Path("/src"), "0" * 40)
@@ -559,6 +598,82 @@ class PushBase(unittest.TestCase):
 
     def test_a_pull_request_keeps_its_merge_base(self) -> None:
         self.assertEqual(self.base("second", base_ref="main")[0], "first")
+
+
+class RootFilesystem(unittest.TestCase):
+    """rootfs.sh's helpers (the arm64 rehearsal's root): its bind list and
+    its checksum line."""
+
+    def rootfs(
+        self, *argv: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        script = 'p=$1; shift; args=("$@"); set --; source "$p"; "${args[@]}"'
+        return subprocess.run(  # nosec B603 B607
+            ["bash", "-c", script, "bash", str(HERE / "rootfs.sh"), *argv],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={"PATH": os.environ["PATH"], **(env or {})},
+        )
+
+    def test_bind_paths_are_split_at_colons_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # A file a glob in a path would match, in the current directory.
+            Path(tmp, "x1").write_text("")
+            binds = "/a dir/with spaces:/b*:/c?"
+            r = subprocess.run(  # nosec B603 B607
+                [
+                    "bash",
+                    "-c",
+                    'p=$1; set --; source "$p"; bind_dirs',
+                    "bash",
+                    str(HERE / "rootfs.sh"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=tmp,
+                env={"PATH": os.environ["PATH"], "ROOTFS_BINDS": binds},
+            )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            r.stdout.splitlines(), ["/src", "/a dir/with spaces", "/b*", "/c?"]
+        )
+        none = self.rootfs("bind_dirs")
+        self.assertEqual(none.stdout.splitlines(), ["/src"], none.stderr)
+
+    def test_a_tarball_has_exactly_one_checksum_line(self) -> None:
+        name = "ubuntu-base-24.04.3-base-arm64.tar.gz"
+        digest = "a" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            sums = Path(tmp) / "SHA256SUMS"
+            sums.write_text(
+                f"{'b' * 64} *ubuntu-base-24.04.3-base-arm64xtar.gz\n"
+                f"{digest} *{name}\n"
+                f"{'c' * 64} *{name}.zsync\n"
+            )
+            r = self.rootfs("sum_line", name, str(sums))
+            self.assertEqual(r.stdout, f"{digest}  {name}\n", r.stderr)
+            # A dot is a dot: no other name matches it.
+            r = self.rootfs(
+                "sum_line", "ubuntu-base-24.04.3-base-arm64.tar_gz", str(sums)
+            )
+            self.assertEqual(r.stdout, "")
+            # Two lines for the name: none.
+            sums.write_text(f"{digest} *{name}\n{'d' * 64}  {name}\n")
+            self.assertEqual(self.rootfs("sum_line", name, str(sums)).stdout, "")
+
+    def test_every_download_is_https_only_with_a_time_limit(self) -> None:
+        calls = [
+            line
+            for line in (HERE / "rootfs.sh").read_text().splitlines()
+            if re.match(r"\s*curl\b", line)
+        ]
+        self.assertTrue(calls)
+        for line in calls:
+            with self.subTest(line=line):
+                for flag in ("--proto =https", "--proto-redir =https", "--max-time"):
+                    self.assertIn(flag, line)
 
 
 class Pins(unittest.TestCase):

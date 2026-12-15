@@ -865,8 +865,19 @@ class Job:
         extra: dict[str, Any],
         folder: Path,
     ) -> int:
+        # What the action's own steps write to GITHUB_ENV and GITHUB_PATH
+        # reaches its later steps, as each step's file commands reach the
+        # steps after it (the runner's file commands:
+        # https://docs.github.com/actions/reference/workflows-and-actions/workflow-commands).
+        exported, paths = dict(self.exported), len(self.paths)
         for step in steps:
-            ctx = self.contexts({**env}, extra)
+            base = {
+                **env,
+                **{k: v for k, v in self.exported.items() if exported.get(k) != v},
+            }
+            if len(self.paths) > paths:
+                base["PATH"] = ":".join([*reversed(self.paths[paths:]), env["PATH"]])
+            ctx = self.contexts(base, extra)
             if not condition(step.get("if"), ctx, "success"):
                 continue
             if "run" not in step:
@@ -878,10 +889,12 @@ class Job:
                 raise JobError(
                     f"a composite action's step with {sorted(unread)}: not run by the rehearsal"
                 )
-            step_env = {**env, "GITHUB_ACTION_PATH": str(folder)}
+            step_env = {**base, "GITHUB_ACTION_PATH": str(folder)}
             for key, value in (step.get("env") or {}).items():
                 step_env[str(key)] = interpolate(value, {**ctx, "env": step_env})
-            text = interpolate(step["run"], ctx)
+            # The step's own `env` is in its `env` context, as a job's
+            # step's is (env_for).
+            text = interpolate(step["run"], {**ctx, "env": step_env})
             status = self.script(text, step.get("shell"), step_env, self.workspace)
             if status != 0:
                 return status

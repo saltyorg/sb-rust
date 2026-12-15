@@ -34,9 +34,9 @@
 #   rootfs.sh enter ARCH ROOTFS CMD...    run CMD as the namespace's root
 #                                         inside ROOTFS, with /src and
 #                                         each directory in
-#                                         ROOTFS_BINDS (spaces between)
-#                                         bound in read-only at the same
-#                                         paths
+#                                         ROOTFS_BINDS (colons between,
+#                                         as in PATH) bound in read-only
+#                                         at the same paths
 set -euo pipefail
 
 # The namespace's ids on the host, and its root as the process's user
@@ -49,13 +49,36 @@ usage() {
   exit 2
 }
 
+# download URL FILE: over HTTPS only, redirects included, given up after
+# ten minutes, a failure tried again.
+# https://curl.se/docs/manpage.html#--proto
+download() {
+  curl -fsSL --proto =https --proto-redir =https --connect-timeout 30 --max-time 600 --retry 3 -o "$2" "$1"
+}
+
+# sum_line FILE SUMS: FILE's line of the SHA256SUMS file SUMS, as
+# sha256sum --check reads it; nothing unless exactly one line names FILE
+# itself (its name compared whole, not as a pattern).
+sum_line() {
+  awk -v f="$1" '$2 == f || $2 == "*" f { n++; line = $1 "  " f } END { if (n == 1) print line }' "$2"
+}
+
+# bind_dirs: /src, then each directory of ROOTFS_BINDS, one a line; a
+# path is split at colons alone, never at a space, nor globbed.
+bind_dirs() {
+  local -a binds=()
+  echo /src
+  [[ -z ${ROOTFS_BINDS:-} ]] || IFS=: read -r -a binds <<<"$ROOTFS_BINDS"
+  ((${#binds[@]} == 0)) || printf '%s\n' "${binds[@]}"
+}
+
 # The ubuntu-base images: https://cdimage.ubuntu.com/ubuntu-base/releases/
 fetch() {
-  local release=$1 arch=$2 rootfs=$3 base work file
+  local release=$1 arch=$2 rootfs=$3 base work file line
   base="https://cdimage.ubuntu.com/ubuntu-base/releases/$release/release"
   work=$(mktemp -d)
-  curl -fsSL --retry 3 -o "$work/SHA256SUMS" "$base/SHA256SUMS"
-  curl -fsSL --retry 3 -o "$work/SHA256SUMS.gpg" "$base/SHA256SUMS.gpg"
+  download "$base/SHA256SUMS" "$work/SHA256SUMS"
+  download "$base/SHA256SUMS.gpg" "$work/SHA256SUMS.gpg"
   gpgv --keyring /usr/share/keyrings/ubuntu-archive-keyring.gpg "$work/SHA256SUMS.gpg" "$work/SHA256SUMS"
   # The latest point release: ubuntu-base-24.04.5-base-arm64.tar.gz
   # after 24.04.4's.
@@ -63,8 +86,10 @@ fetch() {
     sort -V | tail -n 1)
   [[ -n $file ]] || { echo "rootfs: no $arch tarball in $base/SHA256SUMS" >&2; exit 1; }
   echo "rootfs: $file"
-  curl -fsSL --retry 3 -o "$work/$file" "$base/$file"
-  (cd "$work" && grep -E " \*?$file\$" SHA256SUMS | sed 's/ \*/  /' | sha256sum -c -)
+  download "$base/$file" "$work/$file"
+  line=$(sum_line "$file" "$work/SHA256SUMS")
+  [[ -n $line ]] || { echo "rootfs: no single line for $file in $base/SHA256SUMS" >&2; exit 1; }
+  (cd "$work" && sha256sum --check --strict - <<<"$line")
   # Unpacked by the namespace's root, so the files are its ids'.
   mkdir -p "$rootfs"
   chown 100000:100000 "$rootfs" "$work" "$work/$file"
@@ -75,6 +100,7 @@ fetch() {
 # Inside the namespaces: the mounts, the handler, the new root, then CMD.
 inner() {
   local arch=$1 rootfs=$2 d
+  local -a dirs
   shift 2
   mount --bind "$rootfs" "$rootfs"
   mount -t proc proc "$rootfs/proc"
@@ -85,7 +111,8 @@ inner() {
     printf '%s' ':qemu-aarch64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-aarch64:FC' \
       >"$rootfs/proc/sys/fs/binfmt_misc/register"
   fi
-  for d in /src ${ROOTFS_BINDS:-}; do
+  mapfile -t dirs < <(bind_dirs)
+  for d in "${dirs[@]}"; do
     [[ -d $d ]] || continue
     mkdir -p "$rootfs$d"
     mount --rbind "$d" "$rootfs$d"
@@ -102,6 +129,9 @@ inner() {
   exec "$@"
 }
 
+# Sourced (test_job.py's tests): the definitions above only.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 case ${1:-} in
 fetch)
   (($# == 4)) || usage
@@ -114,7 +144,7 @@ enter)
   rootfs=$(realpath -- "$3")
   shift 3
   exec unshare "${MAP[@]}" --mount --pid --fork --kill-child --propagation private -- \
-    bash -c "set -euo pipefail; $(declare -f inner)"'; inner "$@"' inner "$arch" "$rootfs" "$@"
+    bash -c "set -euo pipefail; $(declare -f inner bind_dirs)"'; inner "$@"' inner "$arch" "$rootfs" "$@"
   ;;
 *) usage ;;
 esac
