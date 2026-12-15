@@ -163,7 +163,7 @@ doesn't fail every run.
 | diff-cover | 9.7.2 | exact | `scripts/install-diff-cover.sh <venv-dir> <bin-dir>`, which installs `diff-cover==9.7.2` with uv into a virtual environment of its own, every package at `scripts/diff-cover/requirements.txt`'s version and hashes (`--require-hashes`, wheels only); the lock is `requirements.in` compiled with the command in its header |
 | cargo-mutants | 27.1.0 | exact | `cargo install --locked cargo-mutants` |
 | cargo-nextest | 0.9.152 | exact | `cargo install --locked cargo-nextest` (runs the mutation passes' tests, ADR-021, the coverage run and sb's tests on the release binary) |
-| cargo-deny | 0.20.2 | exact | `cargo install --locked cargo-deny` |
+| cargo-deny | 0.22.3 | exact | `cargo install --locked cargo-deny` |
 | hyperfine | 2.0.0 | exact | `cargo install --locked hyperfine` |
 | gitleaks | 8.30.1 | exact | `scripts/install-gitleaks.sh <bin-dir>`, which downloads the release's prebuilt linux binary and checks its archive against the SHA-256 the script pins for it beside `GITLEAKS_VERSION` (this row's version) |
 | check-jsonschema | 0.39.0 | exact | `scripts/install-check-jsonschema.sh <venv-dir> <bin-dir>`, which installs `check-jsonschema==0.39.0` with uv into a virtual environment of its own on Python 3.12 (in CI, actions/setup-python's; on a host with no Python 3.12, uv downloads its own CPython and checks its SHA-256), every package at `scripts/check-jsonschema/requirements.txt`'s version and hashes (`--require-hashes`, wheels only); the lock is `requirements.in` compiled with the command in its header; not under `/tmp`, nor its Python: the schemas' tests run it in the gate's sandbox, whose `/tmp` is its own |
