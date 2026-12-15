@@ -1039,7 +1039,7 @@ fn preview_runs_the_migrations_with_the_flag() {
     }
     assert!(!err.contains("Would run"), "{}", both(&out));
     let recorded = files.recorded();
-    assert!(recorded.contains("--tags settings_move"), "{recorded}");
+    assert!(recorded.contains("--tags=settings_move"), "{recorded}");
     files.recording_playbook(2);
     let out = files.run(&["preview", "--run-migrations"]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
@@ -1150,7 +1150,7 @@ fn preview_on_a_terminal_runs_when_asked_and_ctrl_c_ends_it() {
     let status = pty.exit();
     assert!(status.success(), "{status:?}\n{}", pty.contents());
     assert!(
-        files.recorded().contains("--tags settings_move"),
+        files.recorded().contains("--tags=settings_move"),
         "{}",
         pty.contents()
     );

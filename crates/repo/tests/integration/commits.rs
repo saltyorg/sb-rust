@@ -176,3 +176,24 @@ async fn a_git_that_cant_be_run_may_answer_later() {
         .expect_err("a commit git doesn't have");
     assert!(!refused.may_answer_later(), "{refused:?}");
 }
+
+/// A commit starting with `-` is the ref's error, on either side, before
+/// git runs: `merge-base` would read it as an option.
+#[tokio::test]
+async fn a_commit_starting_with_a_dash_never_reaches_merge_base() {
+    let dir = fixture();
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = open(dir.path(), bin.path());
+    let token = CancellationToken::new();
+    let head = git(dir.path(), &["rev-parse", "HEAD"]);
+    for (ancestor, descendant) in [("-p", head.as_str()), (head.as_str(), "--help")] {
+        let err = repo
+            .is_ancestor(ancestor, descendant, &token)
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(&err, RepoError::Ref { reference, .. } if reference.starts_with('-')),
+            "{ancestor} {descendant}: {err:?}"
+        );
+    }
+}

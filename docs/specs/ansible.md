@@ -158,7 +158,7 @@ Steps, in sb-go's order (cmd/install.go:60-210):
    waits for it before the error.
 6. **Runs:** Saltbox, then saltbox_mod, then Sandbox, each only if it has
    tags (:192-210). Each is
-   `/usr/local/bin/ansible-playbook <playbook> --become --tags <a,b>
+   `/usr/local/bin/ansible-playbook <playbook> --become --tags=<a,b>
    [--extra-vars=<v>]... [--skip-tags=<x,y>] [-v...]`, `attached`, in the
    repo directory, environment inherited (exec adds `COLORTERM` by the
    colour profile, exec decision 3). `<playbook>` is the file name
@@ -166,7 +166,7 @@ Steps, in sb-go's order (cmd/install.go:60-210):
    - Before each: `Executing Ansible playbook with command: <command>`,
      where `<command>` is exec's rendering with every argument as given,
      as sb-go prints it (decision 17): the program, the literals
-     (`saltbox.yml`, `--become`, `--tags`, `-vvv`), the tags,
+     (`saltbox.yml`, `--become`, `-vvv`), `--tags=<a,b>`,
      `--extra-vars=<value>` and `--skip-tags=<x,y>`, each user value
      through exec's `shown_value` (amendment 5). The run log has the same
      rendering (exec's start record), and so has exec's failure block. A
@@ -307,7 +307,7 @@ death by signal for an interrupted run (cli-core).
 
 ### `sb diag`
 
-`ansible-playbook saltbox.yml --become --tags diag`, attached, in the
+`ansible-playbook saltbox.yml --become --tags=diag`, attached, in the
 Saltbox repo (sb-go cmd/diag.go; attached since 93702bf), with the same
 `Executing...` and success lines and the same failure, Ctrl-C and exit
 rules as an `install` run. No LXC or disk check, no cache, no flags
@@ -456,6 +456,12 @@ nothing from ops, so it lands here.
     and always perform tag checks`, the opposite of what the flag does in
     both: it skips the cache and the tag checks. The contract test lists
     the pair in `REWORDED`.
+21. **The tags are passed as one `--tags=<a,b>` element**, as
+    `--extra-vars=` and `--skip-tags=` are, so a tag starting with `-`
+    is the option's value, never an option of its own (amended
+    2026-12-15). sb-go passes `--tags` and the tags as two elements, so
+    its `Executing...` line reads `--tags a,b` where sb's reads
+    `--tags=a,b`; Ansible reads both the same.
 
 ### Scope
 
@@ -545,8 +551,9 @@ let mut cmd = Cmd::new(self.program.clone())
     .cwd(&repo.dir)
     .arg(repo.playbook) // "saltbox.yml": the run is in its directory
     .arg("--become")
-    .arg("--tags")
-    .shown_value(tags.join(","));
+    // One argv element, as `--extra-vars`: a tag starting with `-` is
+    // the option's value.
+    .shown_value(format!("--tags={}", tags.join(",")));
 for value in &args.extra_vars {
     // One argv element: argparse refuses `--extra-vars -x=1` (assumption 6).
     cmd = cmd.shown_value(format!("--extra-vars={value}"));
@@ -730,7 +737,7 @@ for validate-config.
     live").
 14. **`sb list` drops `-v`.** Source: config decision 1, docker decision
     6, term-ui decision 9.
-15. **`sb diag` lands here**, the same attached run with `--tags diag`.
+15. **`sb diag` lands here**, the same attached run with `--tags=diag`.
     Source: map decision 1 (the command kept); it needs nothing from ops.
 16. **`list`'s columns through `uutils_term_grid`.** Source: capability
     map library policy 2 (don't own terminal layout) and CLAUDE.md's

@@ -42,6 +42,10 @@ are tagged `X.Y.Z-rc.N`.
   lines, the log picker) ends at the request timeout when the daemon
   stalls part way through its answer, and refuses a list larger than
   64 MiB instead of reading it without a limit.
+- **`sb install`** passes a tag starting with `-` to Ansible as a tag:
+  the tags go as one `--tags=<tags>` argument, which the `Executing
+  Ansible playbook with command:` line shows. `sb setup`'s clone puts
+  `--` before the repository's URL.
 
 ## [1.0.0] - 2026-12-15
 

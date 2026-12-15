@@ -319,10 +319,14 @@ impl Repo {
         let cloning = format!("Cloning {name} repository to {destination} (branch: {branch})");
         step.step(Labels::new(&cloning, &cloning), async |step| {
             outside
+                // `--` before the URL and the destination: neither is read
+                // as an option, whatever it starts with
+                // (<https://git-scm.com/docs/gitcli>, "--" separates
+                // options from arguments).
                 .remote_with(
                     step,
                     &["clone", "--progress", "--depth", "1", "-b"],
-                    &[branch, url, destination],
+                    &[branch, "--", url, destination],
                 )
                 .await
                 .with_context(|| {

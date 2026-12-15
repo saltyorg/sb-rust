@@ -90,10 +90,14 @@ pub enum RunError {
 }
 
 impl Ansible {
-    /// The command for one run: `<program> <playbook> --become --tags
-    /// <tags> [--extra-vars=<v>]... [--skip-tags=<x,y>] [-v...]` in the
-    /// repository's directory (spec, step 6). Every user value is one
-    /// element, through `shown_value`: never split, joined with another,
+    /// The command for one run: `<program> <playbook> --become
+    /// --tags=<tags> [--extra-vars=<v>]... [--skip-tags=<x,y>] [-v...]` in
+    /// the repository's directory (spec, step 6). Every user value is one
+    /// element, its option and value joined by `=` (argparse's
+    /// `--option=value`, so a value starting with `-` is never read as an
+    /// option,
+    /// <https://docs.python.org/3/library/argparse.html#option-value-syntax>),
+    /// through `shown_value`: never split, joined with another,
     /// or passed through a shell, and shown as given on the `Executing...`
     /// line, in exec's failure block and in the run log, as sb-go prints
     /// them (decision 17: the maintainer, 2026-11-14; an `@file` keeps a
@@ -104,11 +108,10 @@ impl Ansible {
             .cwd(repo.dir())
             // The file name: the run is in its directory (difference 3).
             .arg(repo.kind().playbook())
-            .arg("--become")
-            .arg("--tags");
+            .arg("--become");
         let mut cmd = match tags {
-            Tags::Literal(tags) => cmd.arg(tags),
-            Tags::Given(tags) => cmd.shown_value(tags.join(",")),
+            Tags::Literal(tags) => cmd.shown_value(format!("--tags={tags}")),
+            Tags::Given(tags) => cmd.shown_value(format!("--tags={}", tags.join(","))),
         };
         for value in &args.extra_vars {
             // One argv element: argparse refuses `--extra-vars -x=1`
@@ -210,7 +213,7 @@ mod tests {
         let cmd = ansible().command(&saltbox(), Tags::Literal("diag"), &RunArgs::default());
         assert_eq!(
             cmd.shown(),
-            "/usr/local/bin/ansible-playbook saltbox.yml --become --tags diag"
+            "/usr/local/bin/ansible-playbook saltbox.yml --become --tags=diag"
         );
     }
 
@@ -226,9 +229,22 @@ mod tests {
             verbose: 3,
         };
         let cmd = ansible().command(&saltbox(), Tags::Given(&tags), &args);
-        let shown = "/usr/local/bin/ansible-playbook saltbox.yml --become --tags plex,sonarr \
+        let shown = "/usr/local/bin/ansible-playbook saltbox.yml --become --tags=plex,sonarr \
              --extra-vars={\"a\": 1, \"b\": [2, 3]} --extra-vars=k=v --skip-tags=x,y -vvv";
         assert_eq!(cmd.shown(), shown);
+    }
+
+    /// The tags are one `--tags=<tags>` element, as `--extra-vars` and
+    /// `--skip-tags` are: a tag starting with `-` is the option's value,
+    /// never an option of its own.
+    #[test]
+    fn a_tag_starting_with_a_dash_is_the_options_value() {
+        let tags = ["-v".to_string(), "plex".to_string()];
+        let cmd = ansible().command(&saltbox(), Tags::Given(&tags), &RunArgs::default());
+        assert_eq!(
+            cmd.shown(),
+            "/usr/local/bin/ansible-playbook saltbox.yml --become --tags=-v,plex"
+        );
     }
 
     /// No `-v` element at 0, and the count's `v`s up to clap's 255.
@@ -243,9 +259,9 @@ mod tests {
                 .command(&saltbox(), Tags::Literal("diag"), &args)
                 .shown()
         };
-        assert!(shown(0).ends_with("--tags diag"));
-        assert!(shown(1).ends_with("--tags diag -v"));
-        assert!(shown(4).ends_with("--tags diag -vvvv"));
+        assert!(shown(0).ends_with("--tags=diag"));
+        assert!(shown(1).ends_with("--tags=diag -v"));
+        assert!(shown(4).ends_with("--tags=diag -vvvv"));
         let most = shown(u8::MAX);
         let last = most.rsplit(' ').next().expect("an element");
         assert_eq!(last.len(), 256);

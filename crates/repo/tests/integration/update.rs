@@ -1231,6 +1231,35 @@ async fn a_failed_clone_leaves_no_directory() {
     assert!(!path.exists(), "git removes the directory it made");
 }
 
+/// The URL and the destination come after `--`: a URL starting with `-`
+/// is a repository git can't find, never an option of its own.
+#[tokio::test]
+async fn a_url_starting_with_a_dash_is_never_an_option() {
+    let fixture = Fixture::new();
+    let bin = tempfile::tempdir().expect("bin");
+    let path = fixture.dir.path().join("sandbox");
+    let (repo, ran) = clone(&arguments_git(bin.path()), &path, "--bare", "master").await;
+    assert!(repo.is_none());
+    assert!(
+        ran.screen.contains("repository '--bare' does not exist"),
+        "{}",
+        ran.screen
+    );
+    let log = std::fs::read_to_string(bin.path().join("args.log")).expect("log");
+    let clone = log
+        .lines()
+        .find(|line| line.starts_with("clone "))
+        .expect("a clone");
+    assert_eq!(
+        clone,
+        format!(
+            "clone --progress --depth 1 -b master -- --bare {}",
+            path.display()
+        )
+    );
+    assert!(!path.exists(), "nothing cloned");
+}
+
 #[tokio::test]
 async fn clone_checks_the_branch_name_before_git_runs() {
     let fixture = Fixture::new();
@@ -1502,7 +1531,7 @@ async fn a_clone_asked_for_credentials_is_retried_with_its_values() {
         .filter(|line| line.contains("clone"))
         .collect();
     let args = format!(
-        "--progress --depth 1 -b master {} {}",
+        "--progress --depth 1 -b master -- {} {}",
         fixture.url(),
         path.display()
     );

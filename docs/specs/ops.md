@@ -2976,7 +2976,9 @@ too), which `file_at` now calls; and `Repo::is_ancestor(ancestor,
 descendant)`, `git merge-base --is-ancestor` within 10 s: exit 0 is
 true, exit 1 false
 (https://git-scm.com/docs/git-merge-base#Documentation/git-merge-base.txt---is-ancestor),
-and any other exit git's own error. *Amended 2026-12-14:* a read of
+and any other exit git's own error; a commit starting with `-` is
+`RepoError::Ref` before git runs, as `commit` refuses one (amended
+2026-12-15). *Amended 2026-12-14:* a read of
 `commit`, `file_at`, `head` or `is_ancestor` stopped before git
 answered (its token cancelled, or past the 10 s limit) is
 `RepoError::Stopped`, around the error it is otherwise and showing its

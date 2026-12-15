@@ -34,7 +34,7 @@ pub(crate) fn ansible() -> Ansible {
     }
 }
 
-/// `sb diag`: `ansible-playbook saltbox.yml --become --tags diag`, attached,
+/// `sb diag`: `ansible-playbook saltbox.yml --become --tags=diag`, attached,
 /// in the Saltbox repository (`SB_SALTBOX_DIR`'s root), its lines on
 /// stdout, its failure passed on with Ansible's own code (sb-go
 /// cmd/diag.go; spec, `sb diag`). No LXC or disk check, no cache. exec's

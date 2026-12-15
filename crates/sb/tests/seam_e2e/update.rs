@@ -858,9 +858,9 @@ fn migrations_run_with_the_flag_in_their_checkouts() {
             "2026-11-02",
             // ansible's lines on stdout, as `sb install`'s.
             "Executing Ansible playbook with command:",
-            "--tags migrate-b",
+            "--tags=migrate-b",
             "Executing Ansible playbook with command:",
-            "--tags migrate-a",
+            "--tags=migrate-a",
         ],
     );
     in_order(
@@ -876,8 +876,8 @@ fn migrations_run_with_the_flag_in_their_checkouts() {
     assert_eq!(
         tag_runs(&world),
         [
-            "ansible-playbook sandbox.yml --become --tags migrate-b",
-            "ansible-playbook saltbox.yml --become --tags migrate-a"
+            "ansible-playbook sandbox.yml --become --tags=migrate-b",
+            "ansible-playbook saltbox.yml --become --tags=migrate-a"
         ]
     );
     assert_eq!(

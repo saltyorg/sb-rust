@@ -97,14 +97,13 @@ async fn diag_runs_in_the_repo_with_its_lines() {
             FAKE.to_string(),
             "saltbox.yml".into(),
             "--become".into(),
-            "--tags".into(),
-            "diag".into(),
+            "--tags=diag".into(),
         ]]
     );
     assert_eq!(
         out,
         format!(
-            "Executing Ansible playbook with command: {program} saltbox.yml --become --tags diag\n\
+            "Executing Ansible playbook with command: {program} saltbox.yml --become --tags=diag\n\
              \nPlaybook {} executed successfully.\n",
             repo.playbook_path().display()
         )
@@ -137,8 +136,7 @@ async fn every_value_reaches_the_child_whole() {
         [
             "saltbox.yml",
             "--become",
-            "--tags",
-            "plex,sonarr",
+            "--tags=plex,sonarr",
             r#"--extra-vars={"a": 1, "b": [2, 3]}"#,
             "--extra-vars=-x=1",
             "--extra-vars=greeting=hello world",
@@ -151,7 +149,7 @@ async fn every_value_reaches_the_child_whole() {
     let first = out.lines().next().expect("a line");
     assert!(
         first.ends_with(
-            " saltbox.yml --become --tags plex,sonarr --extra-vars={\"a\": 1, \"b\": [2, 3]} \
+            " saltbox.yml --become --tags=plex,sonarr --extra-vars={\"a\": 1, \"b\": [2, 3]} \
              --extra-vars=-x=1 --extra-vars=greeting=hello world --extra-vars=@vars.yml \
              --extra-vars= --skip-tags=x,y -vv"
         ),
@@ -185,7 +183,7 @@ async fn a_failure_passes_its_code_with_the_hint() {
         let err = String::from_utf8(err).expect("UTF-8");
         assert!(
             err.contains(&format!(
-                "saltbox.yml --become --tags diag exited with code {code}"
+                "saltbox.yml --become --tags=diag exited with code {code}"
             )),
             "{err}"
         );

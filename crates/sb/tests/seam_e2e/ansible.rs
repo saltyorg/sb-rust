@@ -149,7 +149,7 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// `sb diag`: `<program> saltbox.yml --become --tags diag` in the Saltbox
+/// `sb diag`: `<program> saltbox.yml --become --tags=diag` in the Saltbox
 /// root, attached, with sb-go's lines on stdout and the command in the
 /// run log.
 #[test]
@@ -168,21 +168,20 @@ fn diag_runs_the_diag_tag_in_the_saltbox_repo() {
             FAKE.to_string(),
             "saltbox.yml".into(),
             "--become".into(),
-            "--tags".into(),
-            "diag".into(),
+            "--tags=diag".into(),
         ]]
     );
     assert_eq!(
         stdout(&output),
         format!(
-            "Executing Ansible playbook with command: {FAKE} saltbox.yml --become --tags diag\n\
+            "Executing Ansible playbook with command: {FAKE} saltbox.yml --become --tags=diag\n\
              \nPlaybook {root}/saltbox.yml executed successfully.\n"
         )
     );
     let log = world.log();
     assert!(log.contains("child started"), "{log}");
     assert!(
-        log.contains(&format!("{FAKE} saltbox.yml --become --tags diag")),
+        log.contains(&format!("{FAKE} saltbox.yml --become --tags=diag")),
         "{log}"
     );
     assert!(
@@ -216,7 +215,7 @@ fn a_failed_playbook_passes_its_code_through() {
         let err = console::strip_ansi_codes(&stderr(&output)).into_owned();
         assert!(
             err.contains(&format!(
-                "{FAKE} saltbox.yml --become --tags diag exited with code {code}"
+                "{FAKE} saltbox.yml --become --tags=diag exited with code {code}"
             )),
             "{code}: {err}"
         );
@@ -309,15 +308,15 @@ fn install_runs_each_repo_in_sb_gos_order() {
     assert_eq!(dirs, [&saltbox, &modded, &sandbox]);
     assert_eq!(
         args_of(&runs[0]),
-        ["saltbox.yml", "--become", "--tags", "plex,sonarr"]
+        ["saltbox.yml", "--become", "--tags=plex,sonarr"]
     );
     assert_eq!(
         args_of(&runs[1]),
-        ["saltbox_mod.yml", "--become", "--tags", "jf"]
+        ["saltbox_mod.yml", "--become", "--tags=jf"]
     );
     assert_eq!(
         args_of(&runs[2]),
-        ["sandbox.yml", "--become", "--tags", "tautulli"]
+        ["sandbox.yml", "--become", "--tags=tautulli"]
     );
     let out = stdout(&output);
     for (playbook, tags) in [
@@ -327,7 +326,7 @@ fn install_runs_each_repo_in_sb_gos_order() {
     ] {
         assert!(
             out.contains(&format!(
-                "Executing Ansible playbook with command: {FAKE} {playbook} --become --tags {tags}\n"
+                "Executing Ansible playbook with command: {FAKE} {playbook} --become --tags={tags}\n"
             )),
             "{out}"
         );
@@ -428,12 +427,12 @@ fn every_extra_vars_value_reaches_ansible_whole() {
     let runs = world.runs();
     assert_eq!(runs.len(), 2);
     for run in &runs {
-        assert_eq!(args_of(run)[4..], expected, "{run:?}");
+        assert_eq!(args_of(run)[3..], expected, "{run:?}");
     }
     // The `Executing...` line shows each as given, escaped as sb's
     // screen text is (the newline as `\n`).
     let shown = format!(
-        "--tags plex {} --skip-tags=x,y,z\n",
+        "--tags=plex {} --skip-tags=x,y,z\n",
         expected[..values.len()].join(" ").replace('\n', "\\n")
     );
     assert!(stdout(&output).contains(&shown), "{}", stdout(&output));
@@ -462,7 +461,7 @@ fn several_extra_vars_keep_their_order() {
         .expect("run sb");
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
-        args_of(&world.runs()[0])[4..],
+        args_of(&world.runs()[0])[3..],
         [
             "--extra-vars=a=1",
             r#"--extra-vars={"b": 2}"#,
@@ -539,7 +538,7 @@ fn an_extra_vars_json_is_shown_and_logged_whole() {
         .output()
         .expect("run sb");
     assert!(output.status.success(), "{}", stderr(&output));
-    let command = format!("{FAKE} saltbox.yml --become --tags x --extra-vars={json}");
+    let command = format!("{FAKE} saltbox.yml --become --tags=x --extra-vars={json}");
     assert!(
         stdout(&output).contains(&format!(
             "Executing Ansible playbook with command: {command}\n"
@@ -577,7 +576,7 @@ fn an_extra_vars_value_is_in_the_line_the_log_and_the_failure() {
     // It reached Ansible, whole.
     assert!(args_of(&world.runs()[0]).contains(&format!("--extra-vars={value}").as_str()));
     let (out, err, log) = (stdout(&output), stderr(&output), world.log());
-    let shown = format!("--tags plex --extra-vars={value} --extra-vars=t={token}");
+    let shown = format!("--tags=plex --extra-vars={value} --extra-vars=t={token}");
     assert!(out.contains(&shown), "{out}");
     let err = console::strip_ansi_codes(&err).into_owned();
     assert!(
@@ -705,7 +704,7 @@ fn no_cache_runs_without_a_listing() {
     assert_eq!(runs.len(), 1);
     assert_eq!(
         args_of(&runs[0]),
-        ["saltbox.yml", "--become", "--tags", "my-role"]
+        ["saltbox.yml", "--become", "--tags=my-role"]
     );
 }
 
@@ -792,12 +791,9 @@ fn a_missing_cache_is_rebuilt_as_steps_before_the_runs() {
     assert_eq!(listed, ["saltbox.yml", "sandbox.yml"]);
     assert_eq!(
         args_of(&runs[2]),
-        ["saltbox.yml", "--become", "--tags", "plex"]
+        ["saltbox.yml", "--become", "--tags=plex"]
     );
-    assert_eq!(
-        args_of(&runs[3]),
-        ["sandbox.yml", "--become", "--tags", "b"]
-    );
+    assert_eq!(args_of(&runs[3]), ["sandbox.yml", "--become", "--tags=b"]);
     let err = stderr(&output);
     assert!(err.starts_with("sb install\n"), "{err}");
     let saltbox = err.find("Updating Saltbox tags cache");
@@ -915,7 +911,7 @@ fn mod_tags_alone_read_no_cache() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         args_of(&world.runs()[0]),
-        ["saltbox_mod.yml", "--become", "--tags", "a"]
+        ["saltbox_mod.yml", "--become", "--tags=a"]
     );
 }
 

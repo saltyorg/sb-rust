@@ -1576,8 +1576,8 @@ async fn migrations_run_by_date_each_in_its_checkout() {
     assert_eq!(
         tag_runs(&world),
         [
-            "ansible-playbook sandbox.yml --become --tags migrate-b",
-            "ansible-playbook saltbox.yml --become --tags migrate-a"
+            "ansible-playbook sandbox.yml --become --tags=migrate-b",
+            "ansible-playbook saltbox.yml --become --tags=migrate-a"
         ]
     );
     let dirs = std::fs::read_to_string(&cwd).expect("cwd");

@@ -306,10 +306,13 @@ impl Repo {
     /// when it isn't
     /// (<https://git-scm.com/docs/git-merge-base#Documentation/git-merge-base.txt---is-ancestor>),
     /// a local read within 10 s. Both are full commit ids the caller
-    /// read, never an option.
+    /// read; one starting with `-` is refused before git runs, as
+    /// [`Repo::commit`] refuses one, since `merge-base` would read it as
+    /// an option.
     ///
     /// # Errors
     ///
+    /// [`RepoError::Ref`] for a commit starting with `-`, the first such;
     /// [`RepoError::Git`] for any other ending: a commit git doesn't have
     /// (128), no repository; inside [`RepoError::Stopped`] for a
     /// cancelled or timed-out read and [`RepoError::NotRun`] when git
@@ -320,6 +323,15 @@ impl Repo {
         descendant: &str,
         token: &CancellationToken,
     ) -> Result<bool, RepoError> {
+        if let Some(option) = [ancestor, descendant]
+            .into_iter()
+            .find(|commit| commit.starts_with('-'))
+        {
+            return Err(RepoError::Ref {
+                reference: option.escape_debug().to_string(),
+                path: self.path.clone(),
+            });
+        }
         let cmd = self
             .git()
             .arg("merge-base")

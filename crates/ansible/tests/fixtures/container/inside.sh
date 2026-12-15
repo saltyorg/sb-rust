@@ -79,7 +79,7 @@ values=()
 e_case() {
   local name=$1 want=$2 value code=0 got
   shift 2
-  local args=() shown="--tags check"
+  local args=() shown="--tags=check"
   for value; do
     args+=(-e "$value")
     values+=("$value")
