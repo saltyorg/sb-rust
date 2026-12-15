@@ -404,6 +404,39 @@ fn a_file_not_restored_shows_why() {
     assert!(screen_text(&mut h).contains("Not on the restore service for this user"));
 }
 
+/// A failure's reason is shown as text: an escape sequence in it goes
+/// with its payload, and its lines run together on one, in the live
+/// list and in the viewer.
+#[test]
+fn a_failures_reason_is_shown_safely() {
+    let reason = "\x1b]0;title\x07bad\x1b[31m reply\r\nsecond line";
+    let mut h = harness(Prefill::default());
+    submit(&mut h, "someone", "pw");
+    h.updates
+        .send(Update::Finished(0, Status::Failed(reason.into())))
+        .expect("send");
+    h.screen.wake();
+    let text = screen_text(&mut h);
+    assert!(text.contains("bad reply second line"), "{text}");
+    assert!(!text.contains("title"), "{text}");
+    assert!(!text.contains("[31m"), "{text}");
+    ended(
+        &mut h,
+        [
+            Status::Failed(reason.into()),
+            Status::Ignored,
+            Status::Ignored,
+        ],
+    );
+    let text = screen_text(&mut h);
+    assert!(
+        text.contains("Not restored: bad reply second line. Nothing"),
+        "{text}"
+    );
+    assert!(!text.contains("title"), "{text}");
+    assert!(!text.contains("[31m"), "{text}");
+}
+
 /// Tab and Shift-Tab go round the menu, the content and Continue; Enter
 /// goes into the file and Esc back to the menu; Enter on Continue, `q`
 /// anywhere and Esc in the menu close. `c` copies elsewhere, so it no

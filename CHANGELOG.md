@@ -32,6 +32,9 @@ are tagged `X.Y.Z-rc.N`.
   resetting it could colour the rows after it and, at the end, the
   shell's prompt. A child's coloured block over several lines still
   shows its colour on each of them.
+- **`sb restore` shows a failed file's reason as plain text.** An escape
+  sequence in it showed its payload or parameters as text, and its lines
+  ran together.
 
 ## [1.0.0] - 2026-12-15
 
