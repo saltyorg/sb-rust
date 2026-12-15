@@ -324,6 +324,10 @@ you could trip over.
   `source <(SB_COMPLETE=bash sb2)`), and never touches the files of an
   `sb` that is another program. Installed as `sb` over sb-go, it
   replaces sb-go's completion files in place, as before.
+- **`sb update` refreshes shell completion even when validation fails,**
+  then ends with validation's error; sb-go's update skipped the refresh
+  then. A host whose configuration fails sb's stricter checks gets sb's
+  completion files on its first update after the move.
 - **The disk space check reports a path it can't look up** (a symlink
   loop, a permission error, a failing mount) as `unable to check disk
   usage for <path>`, where sb-go measured a parent folder's filesystem

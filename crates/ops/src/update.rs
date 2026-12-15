@@ -228,9 +228,9 @@ struct Opened {
 /// 6. the new announcements: on stdout's terminal tui's viewer (the tree
 ///    paused over it), every entry that applies marked new or not, else
 ///    the new ones inline; then their [`migrations`];
-/// 7. validate-config's checks (sb-config's `run`), then, when they
-///    passed, the completion refresh ([`completions`], a failure a
-///    warning);
+/// 7. validate-config's checks (sb-config's `run`), then the completion
+///    refresh ([`completions`], a failure a warning), after a failed
+///    validation too (a run stopped before it skips it);
 /// 8. the tree printed, then what moved, on `lines` (ops spec, "What
 ///    moved, and the closing hint"): each checkout whose pull finished,
 ///    and the closing hint when the run ended well; after a failure from
@@ -549,13 +549,13 @@ async fn checkouts_onward(
     migrations(update, &shown, confirm, settled, steps, shutdown, lines).await?;
     let validated = sb_config::run::run(steps, update.settings, update.backups).await;
     // Then the completion refresh, under a step of its own, a failure a
-    // warning (step 12); sb-go's update returns before it when
-    // validation failed.
-    let refreshed = if validated.is_ok() {
-        completions::refresh(steps, &update.completions).await
-    } else {
-        Ok(())
-    };
+    // warning (step 12), after a failed validation too: a host just moved
+    // from sb-go gets sb's completion files even when its configuration
+    // fails sb's checks (sb-go's update returned before its refresh).
+    // A run stopped before it (Ctrl-C, a signal) skips it: term-ui starts
+    // no step once the run's token is cancelled (term-ui's
+    // `no_step_starts_after_a_cancel`).
+    let refreshed = completions::refresh(steps, &update.completions).await;
     validated.context("error validating Saltbox configuration")?;
     Ok(refreshed?)
 }

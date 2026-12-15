@@ -907,11 +907,13 @@ migrations question) and below for the migrations' playbooks.
     migration from its older format first, its backup in
     `/opt/saltbox/backups`: motd spec, decision 4).
 12. **Completion refresh** (completion's `refresh`): a failure is a warning
-    (cmd/completion.go:160-179). After validation passed, in the
-    validation's runner, as a step of its own, "Checking shell
+    (cmd/completion.go:160-179). After validation, passed or failed, in
+    the validation's runner, as a step of its own, "Checking shell
     completions" (success "Shell completions checked"), holding
     completion's "Refreshing shell completions" and a step per shell
-    (M87).
+    (M87). A failed validation is refreshed after too, and the run then
+    ends with validation's error (difference 83); a run stopped before
+    the refresh (Ctrl-C, a signal) skips it.
 13. **What moved, then the closing hint** ("What moved, and the closing
     hint", below), once the last runner is done.
 
@@ -1784,6 +1786,12 @@ Git hooks (the maintainer, 2026-12-12; decision 53):
     *Amended 2026-12-13:* `update` and `setup` remove the links it left
     in the Saltbox checkout and put back the hooks it moved to
     `<name>.local` (decision 53); sb-go has no such step.
+83. `update` refreshes completion after a failed validation too, then
+    ends with validation's error (step 12); sb-go's update returns
+    before its refresh then. A host just moved from sb-go whose
+    configuration fails sb's stricter checks would otherwise keep
+    sb-go's completion files, which call a command sb doesn't have
+    (the maintainer, 2026-12-15).
 
 ## Scope
 

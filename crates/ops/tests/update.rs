@@ -394,6 +394,19 @@ struct Ran {
     lines: String,
 }
 
+/// bash and bash-completion's loader under the completion root `root`,
+/// so the refresh writes bash's file there.
+fn bash_stand_in(root: &std::path::Path) {
+    for (path, text) in [
+        ("usr/bin/bash", "#!/bin/sh\nexit 0\n"),
+        ("usr/share/bash-completion/bash_completion", ""),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        sb_cli_core::testing::write_program(&path, text);
+    }
+}
+
 /// A completion root holding sb's stand-in executable and nothing else
 /// (no shell, so the refresh checks each and writes nothing).
 fn completion_root() -> tempfile::TempDir {
@@ -1096,16 +1109,67 @@ async fn validation_shows_issues_as_validate_config_does() {
     runner.finish();
     // Both runners draw to memory, whose clock term-ui freezes: their
     // timings are the same.
-    let ours = validation(&ran.screen);
+    // The completion refresh follows validation in update's tree (step
+    // 12), so validation's lines there stop at it and carry one more
+    // level of the tree's line ("│ ") than validate-config's own.
+    let ours: Vec<String> = validation(&ran.screen)
+        .into_iter()
+        .take_while(|line| !line.contains("Shell completions checked"))
+        .enumerate()
+        .map(|(n, line)| {
+            if n == 0 {
+                return line;
+            }
+            line.strip_prefix("│ ")
+                .unwrap_or_else(|| panic!("one level in: {line:?}"))
+                .to_owned()
+        })
+        .collect();
     let theirs = validation(&term.contents());
     assert!(
         ours.iter().any(|line| line.contains("hetzner_vlan.yml")),
         "{ours:#?}"
     );
     assert_eq!(ours, theirs);
-    // A failed validation ends the run before the completion refresh, as
-    // sb-go's update returns before it.
-    assert!(!ran.screen.contains("Shell completion"), "{}", ran.screen);
+}
+
+/// A failed validation still refreshes completion before the run ends
+/// with validation's error (ops spec, step 12): a host just moved from
+/// sb-go gets sb's completion files even when its configuration fails
+/// sb's checks, where sb-go's update returned before its refresh.
+#[tokio::test]
+async fn a_failed_validation_still_refreshes_completion() {
+    let _spawns = SPAWNS.lock().await;
+    let world = World::new("master", "master");
+    std::fs::write(
+        world.saltbox().join("hetzner_vlan.yml"),
+        "hetzner:\n  vlan_id: not-a-number\n",
+    )
+    .expect("break hetzner_vlan.yml");
+    let root = world.completion.path();
+    bash_stand_in(root);
+    let ran = world
+        .run(&args(&PIPED), Err("piped".to_owned()), &[], None, &roomy())
+        .await;
+    let error = ran.error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("error validating Saltbox configuration"),
+        "{error}\n{}",
+        ran.screen
+    );
+    in_order(
+        &ran.screen,
+        &[
+            "Validating Saltbox configuration",
+            "Shell completions checked",
+        ],
+    );
+    assert!(
+        root.join("usr/local/share/bash-completion/completions/sb.bash")
+            .is_file(),
+        "{}",
+        ran.screen
+    );
 }
 
 /// A completion refresh that fails is a warning, never update's failure
@@ -1136,14 +1200,7 @@ async fn the_completion_refresh_writes_each_installed_shells_file() {
     let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let root = world.completion.path();
-    for (path, text) in [
-        ("usr/bin/bash", "#!/bin/sh\nexit 0\n"),
-        ("usr/share/bash-completion/bash_completion", ""),
-    ] {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
-        sb_cli_core::testing::write_program(&path, text);
-    }
+    bash_stand_in(root);
     let ran = world
         .run(&args(&PIPED), Err("piped".to_owned()), &[], None, &roomy())
         .await;
