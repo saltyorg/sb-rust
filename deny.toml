@@ -15,9 +15,8 @@ unmaintained = "all"
 yanked = "deny"
 ignore = [
     # CONSTRAINTS.md exception E1: syntect (tui-markdown's code highlighting)
-    # needs these two; unmaintained, not vulnerable.
+    # needs this one; unmaintained, not vulnerable.
     { id = "RUSTSEC-2025-0141", reason = "E1: bincode via syntect, reads only syntax dumps built into the binary" },
-    { id = "RUSTSEC-2024-0320", reason = "E1: yaml-rust via syntect, used only by syntect" },
 ]
 
 [licenses]
