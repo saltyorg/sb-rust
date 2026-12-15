@@ -345,7 +345,9 @@ pub enum InspectError {
 /// generation's manifest, healthy when the schema is 1, the Python and
 /// the lock match the toolchain and the environment check passes. A
 /// manifest that is missing or isn't JSON of the right shape makes it
-/// unhealthy too (sb-go fails; spec, difference 17). Why a check failed
+/// unhealthy too (sb-go fails; spec, difference 17), and so does one
+/// listing a command that isn't a venv command's (difference 23), each
+/// with no previous manifest. Why a check failed
 /// goes to the run log. Under a `force` the environment check doesn't
 /// run and the venv counts as unhealthy: the rebuild replaces it whatever
 /// the check would say, and its seven probes are about a second of CPU
@@ -397,6 +399,17 @@ pub(crate) async fn inspect(
         tracing::info!("the active manifest is incomplete");
         return Ok(Active::default());
     };
+    // Its commands get wrappers on the healthy path and stale ones are
+    // removed after a rebuild: a name no build lists (spec, step 10)
+    // leaves the manifest unused, as an unreadable one.
+    if let Some(name) = manifest
+        .exported_commands
+        .iter()
+        .find(|name| !wrappers::exported(name))
+    {
+        tracing::info!(name = %name.escape_debug(), "the active manifest lists a command that isn't a venv command");
+        return Ok(Active::default());
+    }
     // The install's kind too (sb-go 69b968b's `manifestMatches`): moving
     // between a pinned and a pin-less checkout rebuilds the venv even
     // when the Python and the lock's bytes are the same.
@@ -898,8 +911,6 @@ pub enum BuildError {
     Commands(io::Error),
     #[error("inspect venv command {name}: {cause}")]
     Command { name: String, cause: io::Error },
-    #[error("unsafe venv command name {0:?}")]
-    UnsafeName(String),
     #[error("required command {0} is missing from staged venv")]
     Missing(&'static str),
     /// Shown in the validation's own step; the build then ends as
@@ -1320,7 +1331,14 @@ async fn stage<'a>(
     })
     .await?;
     requirements(step, env, toolchain, &venv, force).await?;
-    let commands = discover(&venv)?;
+    let Discovered { commands, skipped } = discover(&venv)?;
+    for name in &skipped {
+        let name = name.escape_debug();
+        tracing::warn!(%name, "skipped a venv command whose name a wrapper can't hold");
+        step.warn(format!(
+            "Skipped venv command \"{name}\": a wrapper can't hold its name"
+        ));
+    }
     validate(step, env, &venv, &toolchain.python).await?;
     let manifest = Manifest {
         schema_version: manifest::SCHEMA,
@@ -1471,16 +1489,30 @@ fn created_at(at: jiff::Timestamp) -> String {
     at.to_string()
 }
 
+/// What a staged venv's `bin` exports ([`discover`]).
+#[derive(Debug, PartialEq, Eq)]
+struct Discovered {
+    /// The commands that get wrappers, sorted.
+    commands: Vec<String>,
+    /// The `ansible*` programs whose names a wrapper can't hold, sorted
+    /// (lossy where a name isn't UTF-8).
+    skipped: Vec<String>,
+}
+
 /// The commands a staged venv exports (sb-go's `discoverCommands`; spec,
 /// step 10): regular executable files in `bin` named `ansible*`, `certbot`
-/// or `apprise`, sorted; `ansible`, `certbot` and `apprise` required. A
-/// symlink is no command: sb-go reads `lstat`'s type, and std's
-/// `DirEntry::metadata` doesn't follow symlinks
-/// (<https://doc.rust-lang.org/std/fs/struct.DirEntry.html#method.metadata>).
-fn discover(venv: &Path) -> Result<Vec<String>, BuildError> {
+/// or `apprise`, sorted; `ansible`, `certbot` and `apprise` required. Such
+/// a name with a byte a wrapper can't hold ([`wrappers::exported`]) is
+/// skipped and returned apart, so one odd program in a future Saltbox
+/// requirement doesn't stop every build (difference 23). A symlink is no
+/// command: sb-go reads `lstat`'s type, and std's `DirEntry::metadata`
+/// doesn't follow symlinks
+/// (<https://doc.rust-lang.org/1.100.1/std/fs/struct.DirEntry.html#method.metadata>).
+fn discover(venv: &Path) -> Result<Discovered, BuildError> {
     let bin = venv.join("bin");
     let entries = std::fs::read_dir(&bin).map_err(BuildError::Commands)?;
     let mut commands = Vec::new();
+    let mut skipped = Vec::new();
     for entry in entries {
         let entry = entry.map_err(BuildError::Commands)?;
         let name = entry.file_name();
@@ -1493,19 +1525,22 @@ fn discover(venv: &Path) -> Result<Vec<String>, BuildError> {
             cause,
         })?;
         if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
-            if name.contains(['\n', '\r']) || entry.file_name().to_str().is_none() {
-                return Err(BuildError::UnsafeName(name.to_string()));
+            // A name that isn't UTF-8 is lossy here, its U+FFFD refused.
+            if wrappers::exported(&name) {
+                commands.push(name.into_owned());
+            } else {
+                skipped.push(name.into_owned());
             }
-            commands.push(name.into_owned());
         }
     }
     commands.sort();
+    skipped.sort();
     for required in ENTRY_POINTS {
         if !commands.iter().any(|name| name == required) {
             return Err(BuildError::Missing(required));
         }
     }
-    Ok(commands)
+    Ok(Discovered { commands, skipped })
 }
 
 #[cfg(test)]
@@ -1563,7 +1598,7 @@ mod tests {
         std::fs::create_dir(bin.join("ansible-dir")).expect("dir");
         std::os::unix::fs::symlink(bin.join("ansible"), bin.join("ansible-link")).expect("link");
         assert_eq!(
-            discover(dir.path()).expect("commands"),
+            discover(dir.path()).expect("commands").commands,
             ["ansible", "ansible-playbook", "apprise", "certbot"]
         );
     }
@@ -1586,17 +1621,29 @@ mod tests {
         }
     }
 
+    /// An `ansible*` program whose name a wrapper can't hold (a byte a
+    /// shell would read, a line break) is skipped, named among the
+    /// skipped ones, and the build goes on with the others: its wrapper's
+    /// `exec` line holds the name unquoted.
     #[test]
-    fn a_command_name_with_a_line_break_is_refused() {
+    fn a_command_name_a_wrapper_cant_hold_is_skipped() {
         let dir = tempfile::tempdir().expect("tempdir");
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).expect("bin");
-        for name in ENTRY_POINTS {
+        for name in ENTRY_POINTS.iter().chain(&["ansible-ok"]) {
             executable(&bin.join(name));
         }
-        executable(&bin.join("ansible\nx"));
-        let err = discover(dir.path()).expect_err("unsafe");
-        assert_eq!(err.to_string(), "unsafe venv command name \"ansible\\nx\"");
+        let mut bad = vec!["ansible\nx", "ansible;id", "ansible foo", "ansible$(id)"];
+        for name in &bad {
+            executable(&bin.join(name));
+        }
+        let found = discover(dir.path()).expect("commands");
+        assert_eq!(
+            found.commands,
+            ["ansible", "ansible-ok", "apprise", "certbot"]
+        );
+        bad.sort_unstable();
+        assert_eq!(found.skipped, bad);
     }
 
     /// A tree with an active `old` generation and a staged `new` one

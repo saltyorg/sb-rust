@@ -18,7 +18,7 @@ const HEADER: &str = "#!/bin/sh\n# Managed by sb-go Saltbox venv\n";
 /// Why a wrapper couldn't be written or removed, in sb-go's words.
 #[derive(Debug, thiserror::Error)]
 pub enum WrapperError {
-    /// A command name that isn't one plain file name.
+    /// A command name that isn't a venv command's ([`exported`]).
     #[error("unsafe venv command name {0:?}")]
     UnsafeName(String),
     #[error("create wrapper for {}: {cause}", path.display())]
@@ -40,16 +40,32 @@ pub enum WrapperError {
     },
 }
 
-/// `name`'s wrapper path in `dir`, refusing a name that isn't one plain
-/// file name (sb-go's `wrapperPath`: `filepath.Base(name) != name`, or a
-/// line break).
+/// Whether `name` is a venv command's (python-env spec, step 10):
+/// `ansible*`, `certbot` or `apprise`, every byte an ASCII letter or
+/// digit, `.`, `_` or `-`. The wrapper's `exec` line holds the name
+/// unquoted, as sb-go's does, so such a name is one shell word with
+/// nothing to expand; and only the venv's own commands get a wrapper in
+/// a folder that holds other programs (sb, uv). Every command Saltbox's
+/// requirements export is one (ansible-core's, ansible-lint's,
+/// `ansible-community`, certbot, apprise). Why not quoting the name with
+/// shlex's `try_quote`
+/// (<https://docs.rs/shlex/2.0.1/shlex/fn.try_quote.html>): it lets `/`
+/// and wider punctuation through, and the name is also the wrapper's file
+/// name in `/usr/local/bin`; the text also stays sb-go's byte for byte
+/// (decision 7).
+pub(crate) fn exported(name: &str) -> bool {
+    (name.starts_with("ansible") || name == "certbot" || name == "apprise")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// `name`'s wrapper path in `dir`, refusing a name that isn't a venv
+/// command's ([`exported`]; sb-go's `wrapperPath` refuses only a name
+/// that isn't one plain file name, `filepath.Base(name) != name`, or has
+/// a line break).
 fn wrapper_path(dir: &Path, name: &str) -> Result<PathBuf, WrapperError> {
-    let plain = !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains('/')
-        && !name.contains(['\n', '\r']);
-    if plain {
+    if exported(name) {
         Ok(dir.join(name))
     } else {
         Err(WrapperError::UnsafeName(name.to_string()))
@@ -629,7 +645,7 @@ mod tests {
     #[test]
     fn a_wrapper_that_cant_be_looked_up_stops_the_set_before_any_rename() {
         let (_dir, layout) = tree();
-        let long = "x".repeat(300);
+        let long = format!("ansible{}", "x".repeat(300));
         let mut renames = 0;
         let err = publish_with(&layout, &names(&["ansible", &long]), |temporary, path| {
             renames += 1;
@@ -685,6 +701,40 @@ mod tests {
         }
     }
 
+    /// A name that isn't a venv command's (`ansible*`, `certbot` or
+    /// `apprise`, of letters, digits, `.`, `_` and `-`) is refused before
+    /// anything is written or removed: the wrapper's `exec` line holds it
+    /// unquoted, and the folder holds other programs (sb's, uv's).
+    #[test]
+    fn a_name_outside_the_venvs_commands_is_refused() {
+        let (_dir, layout) = tree();
+        let sb = layout.wrappers.join("sb");
+        std::fs::write(&sb, HEADER).expect("sb");
+        for bad in [
+            "ansible;id",
+            "ansible$(id)",
+            "ansible foo",
+            "ansible'x",
+            "ansible*",
+            "sb",
+            "uv",
+            "certbot2",
+        ] {
+            let err = write_all(&layout, &names(&["ansible", bad])).expect_err(bad);
+            assert!(
+                matches!(&err, WrapperError::UnsafeName(name) if name == bad),
+                "{bad}: {err:?}"
+            );
+            let err = remove_stale(&layout, &names(&[bad]), &[]).expect_err(bad);
+            assert!(
+                matches!(&err, WrapperError::UnsafeName(name) if name == bad),
+                "{bad}: {err:?}"
+            );
+        }
+        assert_eq!(std::fs::read(&sb).expect("sb"), HEADER.as_bytes());
+        assert!(!layout.wrappers.join("ansible").exists());
+    }
+
     /// sb-go's `TestStaleWrapperCleanupOnlyUsesPreviousManifest` and
     /// `TestManagedWrapperDetectionRequiresExactHeader`: only a wrapper the
     /// previous manifest listed, the new one doesn't, and that starts with
@@ -692,26 +742,26 @@ mod tests {
     #[test]
     fn only_managed_stale_wrappers_are_removed() {
         let (_dir, layout) = tree();
-        write_all(&layout, &names(&["current", "stale"])).expect("written");
+        write_all(&layout, &names(&["ansible-current", "ansible-stale"])).expect("written");
         let user_script = layout.wrappers.join("ansible-lint");
         std::fs::write(&user_script, "#!/bin/sh\necho mine\n").expect("user script");
-        let binary = layout.wrappers.join("binary");
+        let binary = layout.wrappers.join("ansible-binary");
         let mut bytes = b"\x7fELF compiled program data: ".to_vec();
         bytes.extend_from_slice(HEADER.as_bytes());
         std::fs::write(&binary, bytes).expect("binary");
-        let short = layout.wrappers.join("short");
+        let short = layout.wrappers.join("ansible-short");
         std::fs::write(&short, "#!/bin/sh\n").expect("short");
         let previous = names(&[
-            "current",
-            "stale",
+            "ansible-current",
+            "ansible-stale",
             "ansible-lint",
-            "binary",
-            "short",
-            "absent",
+            "ansible-binary",
+            "ansible-short",
+            "ansible-absent",
         ]);
-        remove_stale(&layout, &previous, &names(&["current"])).expect("removed");
-        assert!(layout.wrappers.join("current").exists());
-        assert!(!layout.wrappers.join("stale").exists());
+        remove_stale(&layout, &previous, &names(&["ansible-current"])).expect("removed");
+        assert!(layout.wrappers.join("ansible-current").exists());
+        assert!(!layout.wrappers.join("ansible-stale").exists());
         assert!(user_script.exists(), "a user's own script stays");
         assert!(binary.exists());
         assert!(short.exists());

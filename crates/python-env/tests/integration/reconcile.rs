@@ -634,6 +634,74 @@ async fn stale_wrappers_go() {
     );
 }
 
+/// A venv program named `ansible*` that a wrapper can't hold (a space
+/// in its name) is skipped with a notice naming it: the build goes on,
+/// the other commands get their wrappers, and the manifest leaves it out.
+#[tokio::test]
+async fn a_command_a_wrapper_cant_hold_is_skipped_with_a_notice() {
+    let _spawns = SPAWNS.lock().await;
+    let tree = Tree::new();
+    let odd = tree.root.path().join("templates/bin/ansible odd");
+    sb_cli_core::testing::write_program(&odd, "#!/bin/sh\n");
+    let env = tree.env();
+    let mut outcome = None;
+    let ran = in_step(async |step| {
+        outcome = Some(reconcile_venv(step, &env, None, Force::None).await?);
+        Ok(())
+    })
+    .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(outcome, Some(VenvOutcome::Rebuilt));
+    assert!(
+        ran.screen
+            .contains("Skipped venv command \"ansible odd\": a wrapper can't hold its name"),
+        "{}",
+        ran.screen
+    );
+    let written = sb_python_env::manifest::read(&active_generation(&tree))
+        .expect("manifest")
+        .expect("complete");
+    assert!(
+        !written
+            .exported_commands
+            .iter()
+            .any(|name| name == "ansible odd")
+    );
+    assert!(!tree.layout.wrappers.join("ansible odd").exists());
+    assert!(tree.layout.wrappers.join("ansible").exists());
+}
+
+/// An active manifest naming a command that isn't a venv command's (a
+/// program of the wrapper folder's, `sb`) makes the venv unhealthy, with
+/// no previous manifest: it is rebuilt, and the program of that name is
+/// never written over or removed.
+#[tokio::test]
+async fn a_manifest_naming_another_program_is_rebuilt() {
+    let _spawns = SPAWNS.lock().await;
+    let tree = Tree::new();
+    let active = tree.healthy();
+    let mut listed = active.manifest.clone();
+    listed.exported_commands.push("sb".to_string());
+    tree.manifest(&active.dir, &listed);
+    std::fs::create_dir_all(&tree.layout.wrappers).expect("bin");
+    let sb = tree.layout.wrappers.join("sb");
+    std::fs::write(&sb, "sb's own program\n").expect("sb");
+    let env = tree.env();
+    let mut outcome = None;
+    let ran = in_step(async |step| {
+        outcome = Some(reconcile_venv(step, &env, None, Force::None).await?);
+        Ok(())
+    })
+    .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(outcome, Some(VenvOutcome::Rebuilt), "{}", ran.screen);
+    assert_ne!(active_generation(&tree), active.dir);
+    assert_eq!(
+        std::fs::read_to_string(&sb).expect("sb"),
+        "sb's own program\n"
+    );
+}
+
 /// The state a failed or cancelled rebuild must leave as it found:
 /// the active link, the wrappers' bytes and both `releases/`.
 #[derive(Debug, PartialEq)]

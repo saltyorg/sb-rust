@@ -162,6 +162,8 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
      JSON of the right shape: unhealthy, no previous manifest (difference
      17; sb-go fails); another read error still fails, `inspect active
      Ansible environment: read generation manifest <path>: <cause>`;
+   - a manifest whose `exported_commands` lists a name step 10 never
+     exports: unhealthy, no previous manifest (difference 23);
    - a symlink: read its generation's `manifest.json`. Healthy only when
      the schema is 1, the Python version and lock digest match, the
      manifest's `requirements_unhashed` matches the checkout (true
@@ -277,8 +279,12 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
    failure reads `error installing unhashed requirements`.
 10. **Command discovery:** regular executables in `venv/bin` named
     `ansible*`, `certbot` or `apprise`. ansible, certbot and apprise are
-    required. A name with `/`, `\n` or `\r` fails: `unsafe venv command name
-    "<n>"`.
+    required. Such a name with a byte other than an ASCII letter or
+    digit, `.`, `_` or `-` is skipped, with the notice `Skipped venv
+    command "<n>": a wrapper can't hold its name` (controls escaped) and a
+    run-log line, and the build goes on (difference 23). The wrappers
+    (step 12) and the stale wrappers' removal (step 14) refuse any name
+    that isn't one of these: `unsafe venv command name "<n>"`.
 11. **Staged check:** the environment check on the new venv, in the step
     **"Validating the new Ansible virtual environment"** (done "New
     Ansible virtual environment validated"; decision 24), where its
@@ -672,6 +678,23 @@ moved), so `ops` callers and the tests can read them.
     path, a full disk) leaves the earlier ones replaced; sb puts every
     wrapper back as it was, byte for byte, and removes the new ones, also
     when the activation then fails. The active link isn't touched.
+23. **Only the venv's own commands get a wrapper** (step 10; the
+    maintainer, 2026-12-15): sb-go's `discoverCommands` takes any
+    `ansible*` name, and its `wrapperPath` refuses only a name that isn't
+    one plain file name, so an `ansible*` file in `venv/bin` whose name
+    holds a space or a shell character, or a manifest naming any other
+    program (`sb`, `uv`), got a root-owned `/bin/sh` wrapper in
+    `/usr/local/bin` with the name unquoted in its `exec` line. sb takes
+    `ansible*`, `certbot` and `apprise` of ASCII letters, digits, `.`,
+    `_` and `-` only: discovery skips another `ansible*` name with a
+    notice (so one odd program in a later Saltbox requirement doesn't stop
+    every build), the wrappers and their removal refuse it, and an active
+    manifest listing
+    one is unhealthy with no previous manifest, so the venv is rebuilt
+    and the program of that name is left alone. Every command Saltbox's
+    requirements export (ansible-core's ten, `ansible-lint`,
+    `ansible-community`, `certbot`, `apprise`) is such a name, and the
+    wrapper text is unchanged.
 
 ### Scope
 

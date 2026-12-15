@@ -60,6 +60,10 @@ are tagged `X.Y.Z-rc.N`.
   the tags go as one `--tags=<tags>` argument, which the `Executing
   Ansible playbook with command:` line shows. `sb setup`'s clone puts
   `--` before the repository's URL.
+- **The Ansible command wrappers** in `/usr/local/bin` are written only
+  for the virtual environment's own commands (`ansible*`, `certbot`,
+  `apprise`) with plain names; another `ansible*` program is skipped
+  with a notice, and a manifest naming any other program is rebuilt.
 - **The run log** in `/var/log/sb` is opened without following a link
   at `sb.log` or another user's link at the folder, and an `sb.log` that
   is another user's file or has a second name (a hard link) is not
