@@ -46,6 +46,11 @@ are tagged `X.Y.Z-rc.N`.
   the tags go as one `--tags=<tags>` argument, which the `Executing
   Ansible playbook with command:` line shows. `sb setup`'s clone puts
   `--` before the repository's URL.
+- **The run log** in `/var/log/sb` is opened without following a link
+  at `sb.log` or another user's link at the folder, and an `sb.log` that
+  is another user's file or has a second name (a hard link) is not
+  written to: each is refused with a warning, and the run goes on
+  without a log. A folder root made a link to another disk still works.
 
 ## [1.0.0] - 2026-12-15
 

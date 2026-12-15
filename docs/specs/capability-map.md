@@ -116,9 +116,13 @@ Rust libraries in place of sb-go's internals.
       - What did each step print (its complete output, not just the tail on
         screen)?
       - How long did each step take?
-    - **Libraries:** `tracing` events, written by `tracing-subscriber` to a
-      `tracing-appender` `RollingFileAppender` that never rotates: one file,
-      `/var/log/sb/sb.log`. Saltbox's logrotate, which Saltbox already
+    - **Libraries:** `tracing` events, written by `tracing-subscriber` to
+      one file, `/var/log/sb/sb.log`, that sb never rotates. *Amendment
+      proposed 2026-12-15 (ADR-038, awaiting the maintainer's
+      acceptance): sb opens the file on its directory's descriptor
+      without following a link, and the `File` is the writer, in place
+      of tracing-appender's `RollingFileAppender`, which opened it by
+      path.* Saltbox's logrotate, which Saltbox already
       manages, rotates and compresses it (maintainer, 2026-10-30; replaces
       daily files pruned by `max_log_files`). The rule:
       docs/platform-notes/logrotate.md. *Confirmed 2026-11-18 (the
@@ -179,7 +183,7 @@ GitHub API (last push, archived flag).
 | Signals | `signal-hook` | 0.4.5 / 2026-10 | 67M | signals pkg | proto-runner |
 | Host OS release | `sysinfo` (`system` feature), reading `/etc/os-release`. *Amended 2026-11-13 by the ops spec; its `disk` feature withdrawn 2026-11-16 (ops decision 32: bench lists the mounts through procfs).* | 0.40.0 / 2026-10 | 58M | host/ubuntu.go parser | cli-core (approved 2026-10-30; os_info rejected: runs `lsb_release`) |
 | Errors | `anyhow` (bin), `thiserror` (lib modules) | 2026 | 260M / 464M | — | untested |
-| Logging | `tracing` + `tracing-subscriber`, one file via `tracing-appender` (never rotating; Saltbox's logrotate rotates it) | 0.2.5 (appender) / 2026-04 | 240M / 42M | terminal/logging (screen only) | proto-runner; decision 11 |
+| Logging | `tracing` + `tracing-subscriber`, one file opened by sb with `openat` and written through `File`'s `MakeWriter` (never rotating; Saltbox's logrotate rotates it; ADR-038, proposed 2026-12-15) | 0.3.23 (subscriber) / 2026-03 | 346M / 239M (checked 2026-12-15) | terminal/logging (screen only) | proto-runner; decision 11 |
 | Async + HTTP | `tokio`, `reqwest` (rustls, aws-lc-rs); sb-host runs the journal reads and the follow's wake wait on tokio's blocking pool, through cli-core's `spawn`, which carries the run's span (host spec, Tech Stack; cli-core spec, "Logging") | 2026-10 | 276M / 234M | net/http, x/net | proto-musl, proto-logs, sb-host |
 | Docker | `bollard` | 0.21.1 / 2026-08 | 20M | moby client | proto-musl, proto-logs, proto-inline |
 | systemctl JSON output | `serde_json`. *Superseded 2026-11-28 by the D-Bus row below (ADR-032).* | 1.0.154 / 2026-10 | 389M | parsing systemctl's human-readable columns | proto-logs |

@@ -147,7 +147,6 @@ nix = { version = "0.32.0", default-features = false, features = ["fs", "user", 
 # check its own ownership walk against (host spec, assumption 3).
 walkdir = "3.0.0"
 tracing = "0.1.44"
-tracing-appender = "0.2.5"
 tracing-log = { version = "0.2.0", default-features = false, features = ["std", "log-tracer"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "tracing-log"] }
 unicode-width = "0.2.3"

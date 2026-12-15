@@ -638,7 +638,8 @@ Each command's shape is in its module's spec: `version` above;
 Rust 1.100.1, edition 2024 (`rust-toolchain.toml`). From the capability
 map's stack: clap 4 (derive), colorchoice-clap, anstream/anstyle, console,
 tokio (signals, cancellation via `tokio-util`'s `CancellationToken`),
-tracing + tracing-subscriber + tracing-appender, rustix (euid), std's
+tracing + tracing-subscriber (tracing-appender until 1.0.0; ADR-038,
+proposed 2026-12-15), rustix (euid; the run log's `openat`), std's
 `File::try_lock` and procfs (the run lock's `flock`, its parent pids
 and Saltbox's backup playbook process;
 2026-11-18), serde and
@@ -834,8 +835,16 @@ boundaries that callers match on.
 - `SB_LOG_DIR` stays in release builds. The log directory must belong to
   the user running sb (another user's could hold a planted
   `sb.log` link to a root file); an existing one that isn't already 0700
-  and holds anything but sb's logs (`sb.log` and logrotate's copies) is
-  refused, not changed.
+  and holds anything but sb's logs (`sb.log` and logrotate's copies,
+  regular files of the running user) is refused, not changed. A name
+  with a `..` in it is refused. A link at the directory's name (a
+  trailing separator ignored) is followed only when it is the running
+  user's own link, still the same one after the open, and anything there
+  that is neither such a link nor a directory is refused. `sb.log` is
+  opened on the directory without following a link, non-blocking (a
+  FIFO there can't hold the open) and without taking a controlling
+  terminal, and must be a regular file of the running user with no
+  other name (ADR-038, proposed 2026-12-15).
 - One log file, `sb.log`, rotated by Saltbox's logrotate instead of daily
   files that sb prunes (maintainer, 2026-10-30): one path to follow,
   compressed history, handled like Saltbox's other logs. No signal from

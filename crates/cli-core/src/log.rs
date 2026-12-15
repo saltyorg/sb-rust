@@ -5,14 +5,18 @@
 //! the command's name, the command's own events, and how the run ended.
 //! Argument values are never logged: they can carry secrets
 //! (`sb install -e password=...`). tracing-subscriber's fmt layer writes
-//! plain text to one file, `sb.log`, through a tracing-appender
-//! `RollingFileAppender` that never rotates, built with `Builder` and
-//! `Rotation::NEVER`
-//! (<https://docs.rs/tracing-appender/0.2.5/tracing_appender/rolling/struct.Builder.html>).
-//! Why not `rolling::never`
-//! (<https://docs.rs/tracing-appender/0.2.5/tracing_appender/rolling/fn.never.html>):
-//! it panics when the file can't be opened; `Builder::build` returns the
-//! error, and an unopenable log is only a warning.
+//! plain text to one file, `sb.log`, never rotated by sb: the file itself
+//! is the writer, through tracing-subscriber's `MakeWriter` for `File`,
+//! each record one write through `&File`, unbuffered
+//! (<https://docs.rs/tracing-subscriber/0.3.23/tracing_subscriber/fmt/writer/trait.MakeWriter.html>).
+//! sb opens it on the log directory's descriptor, `openat` with
+//! `O_APPEND|O_CREAT|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY` (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.openat.html>),
+//! after checking and locking down that same descriptor, so a link
+//! planted at `sb.log`, or a directory swapped after the check, is never
+//! written through; `sb.log` must be a regular file of the user running
+//! sb with no other name, so a hard link can't redirect the records. Why not tracing-appender's `RollingFileAppender`,
+//! which wrote it before: it opens the file only by path, following any
+//! link (ADR-038). An unopenable log is only a warning.
 //! Saltbox's logrotate rotates it (maintainer, 2026-10-30): one path to
 //! follow, compressed history, managed like Saltbox's other logs. Each run
 //! opens the file afresh, so logrotate needs no signal: a run that
@@ -21,9 +25,11 @@
 
 use std::error::Error;
 use std::ffi::OsString;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
+use rustix::fs::OFlags;
 use tracing::span::EnteredSpan;
 use tracing_log::AsLog;
 use tracing_subscriber::Layer;
@@ -33,6 +39,21 @@ use crate::cancel::Shutdown;
 
 /// The log file's name in the log directory.
 const LOG_FILE: &str = "sb.log";
+
+/// The log directory's open: read-only, a directory, closed across exec
+/// (`O_NOFOLLOW` added for one that isn't a link).
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+
+/// `sb.log`'s open on the directory (`RunLog::open`).
+const LOG_FLAGS: OFlags = OFlags::WRONLY
+    .union(OFlags::CREATE)
+    .union(OFlags::APPEND)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::CLOEXEC);
 
 /// The level dependencies log at by default (term-ui decision 9), for the
 /// tracing filter and the `log` bridge alike (converted with tracing-log's
@@ -144,52 +165,115 @@ impl RunLog {
     ///
     /// # Errors
     ///
-    /// The I/O error when the directory can't be created or read, belongs
-    /// to another user, holds files that aren't sb's logs while its
-    /// permissions are looser than root-only, can't be made root-only, or
-    /// the log file can't be opened.
+    /// The I/O error when the directory's name has a `..` in it, the
+    /// directory can't be created or read, is a link of another user or
+    /// one replaced during the open, belongs to another user, holds files
+    /// that aren't sb's logs while its permissions are looser than
+    /// root-only, can't be made root-only, or the log file can't be
+    /// opened, isn't a regular file, is another user's or has another
+    /// name.
     pub fn open(
         dir: &Path,
     ) -> std::io::Result<(Self, impl tracing::Subscriber + Send + Sync + use<>)> {
+        // Without a trailing separator, which would make lstat and the
+        // `O_NOFOLLOW` open below both follow a link at the last name
+        // (path_resolution(7)): `components()` drops it.
+        // https://doc.rust-lang.org/std/path/struct.Path.html#method.components
+        let dir = &dir.components().collect::<PathBuf>();
+        // `components()` keeps a `..`, and the link before it would be
+        // followed without the checks below.
+        if dir
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(std::io::Error::other(format!(
+                "{} names a parent directory (`..`); not logging there",
+                dir.display()
+            )));
+        }
         // Root-only, also when the directory already existed with looser
         // permissions (the files inside follow the umask). An existing
         // directory is only locked down when it holds nothing but sb's logs:
         // a mistaken `SB_LOG_DIR=/tmp` as root must not make /tmp 0700.
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        let meta = std::fs::metadata(dir)?;
+        // Created when nothing is there; whatever is there is checked by
+        // `open_dir`, a link and a file included. A look that fails for
+        // another reason (a file on the way) fails the create the same way.
+        if std::fs::symlink_metadata(dir).is_err() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+        let refused = |why: &str| std::io::Error::other(format!("{} {why}", dir.display()));
+        let dir_fd = open_dir(dir).map_err(|why| match why {
+            DirRefusal::Rule(why) => refused(why),
+            DirRefusal::Io(err) => err,
+        })?;
+        let meta = rustix::fs::fstat(&dir_fd)?;
         // Only a directory of the user running sb: another user's could hold
-        // `sb.log` as a link to a root file, which the appender would follow
-        // and append to.
-        if meta.uid() != crate::root::effective_uid() {
-            return Err(std::io::Error::other(format!(
-                "{} belongs to another user; not logging there",
-                dir.display()
-            )));
+        // `sb.log` as a link to a root file.
+        if meta.st_uid != crate::root::effective_uid() {
+            return Err(refused("belongs to another user; not logging there"));
         }
-        if meta.permissions().mode() & 0o777 != 0o700 {
-            if !holds_only_sb_logs(dir)? {
-                return Err(std::io::Error::other(format!(
-                    "{} holds files that aren't sb's logs; not making it root-only",
-                    dir.display()
-                )));
+        if meta.st_mode & 0o777 != 0o700 {
+            if !holds_only_sb_logs(&dir_fd)? {
+                return Err(refused(
+                    "holds files that aren't sb's logs; not making it root-only",
+                ));
             }
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            rustix::fs::fchmod(&dir_fd, rustix::fs::Mode::from_raw_mode(0o700))?;
+            // Listed again: an entry added between the listing and the
+            // lock-down stays, and nothing can be added once it is 0700.
+            if !holds_only_sb_logs(&dir_fd)? {
+                return Err(refused(
+                    "changed while it was made root-only; not logging there",
+                ));
+            }
         }
-        let appender = tracing_appender::rolling::Builder::new()
-            .rotation(tracing_appender::rolling::Rotation::NEVER)
-            .filename_prefix(LOG_FILE)
-            .build(dir)
-            .map_err(std::io::Error::other)?;
+        // Appended to (runs that overlap append whole lines), created if
+        // missing, never through a link at its name; its mode follows the
+        // umask, the directory keeping it private. `O_NONBLOCK` keeps a
+        // FIFO at the name from holding the open (it fails with ENXIO
+        // without a reader, open(2)); a regular file's writes ignore it.
+        let log_fd = rustix::fs::openat(
+            &dir_fd,
+            LOG_FILE,
+            LOG_FLAGS,
+            rustix::fs::Mode::from_raw_mode(0o644),
+        )
+        .map_err(|err| {
+            // A link (ELOOP) or a FIFO without a reader (ENXIO).
+            if err == rustix::io::Errno::LOOP || err == rustix::io::Errno::NXIO {
+                refused("has an sb.log that isn't a regular file; not logging there")
+            } else {
+                err.into()
+            }
+        })?;
+        // A regular file of the user running sb with no other name: a
+        // hard link at `sb.log` would hand the run's records to whatever
+        // file it names, and another user's file to its owner.
+        let log_meta = rustix::fs::fstat(&log_fd)?;
+        if rustix::fs::FileType::from_raw_mode(log_meta.st_mode)
+            != rustix::fs::FileType::RegularFile
+        {
+            return Err(refused(
+                "has an sb.log that isn't a regular file; not logging there",
+            ));
+        }
+        if log_meta.st_uid != crate::root::effective_uid() {
+            return Err(refused("has an sb.log of another user; not logging there"));
+        }
+        if log_meta.st_nlink != 1 {
+            return Err(refused("has an sb.log with other links; not logging there"));
+        }
+        let writer = std::fs::File::from(log_fd);
         // No colours of fmt's own. Every record goes through `OneLine`, so
         // no value can break it over lines. Child output is sanitized
         // before it is logged (term-ui's runner, `DisplayText` with colour
         // off). A failed write (full disk) isn't reported on stderr, where
         // it would land among the command's own output.
         let subscriber = tracing_subscriber::fmt()
-            .with_writer(appender)
+            .with_writer(writer)
             .with_ansi(false)
             // Every line names its source, so a dependency's warning says
             // which crate wrote it (maintainer, docker Checkpoint A).
@@ -237,8 +321,6 @@ impl RunLog {
                     .wrapping_add(u64::from(d.subsec_nanos()))
             });
         let id = format!("{:016x}", nanos ^ u64::from(std::process::id()));
-        // Never rotating, the appender names the file by its prefix alone
-        // (tracing-appender 0.2.5 rolling.rs `join_date`).
         let file = dir.join(LOG_FILE);
         Ok((
             Self {
@@ -409,19 +491,87 @@ impl<W: std::fmt::Write> std::fmt::Write for Escaping<W> {
 /// `sb.log-20261030` with `dateext`; not `extension`, other `dateformat`s
 /// or `olddir`: docs/platform-notes/logrotate.md). An empty directory
 /// counts as sb's.
-fn holds_only_sb_logs(dir: &Path) -> std::io::Result<bool> {
-    for entry in std::fs::read_dir(dir)? {
+fn holds_only_sb_logs(dir: &OwnedFd) -> std::io::Result<bool> {
+    // Listed through the checked descriptor (rustix's `Dir::read_from`
+    // reopens it as `.`,
+    // <https://docs.rs/rustix/1.1.6/rustix/fs/struct.Dir.html#method.read_from>),
+    // never by path again.
+    for entry in rustix::fs::Dir::read_from(dir)? {
         let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
+        let name = entry.file_name().to_string_lossy();
+        if name == "." || name == ".." {
+            continue;
+        }
         let is_sb_log = name
             .strip_prefix(LOG_FILE)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '-']));
-        if !(entry.file_type()?.is_file() && is_sb_log) {
+        if !is_sb_log {
+            return Ok(false);
+        }
+        // Its type and owner, without following a link: only a regular
+        // file of the user running sb is one of sb's logs.
+        let meta = rustix::fs::statat(
+            dir,
+            entry.file_name(),
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )?;
+        if rustix::fs::FileType::from_raw_mode(meta.st_mode) != rustix::fs::FileType::RegularFile
+            || meta.st_uid != crate::root::effective_uid()
+        {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Why the log directory couldn't be opened: a rule's refusal, or the
+/// system's error.
+enum DirRefusal {
+    Rule(&'static str),
+    Io(std::io::Error),
+}
+
+/// `dir` opened as a directory: a link only when the user running sb owns
+/// the link itself (root's `/var/log/sb` pointing at another disk), then
+/// followed; a directory without following a link put there since; else
+/// refused.
+fn open_dir(dir: &Path) -> Result<OwnedFd, DirRefusal> {
+    open_dir_between(dir, || {})
+}
+
+/// [`open_dir`], with `between` run after the first look at `dir` and
+/// before its open (a test's swap of the link).
+fn open_dir_between(dir: &Path, between: impl FnOnce()) -> Result<OwnedFd, DirRefusal> {
+    let meta = std::fs::symlink_metadata(dir).map_err(DirRefusal::Io)?;
+    let flags = if meta.file_type().is_symlink() {
+        if meta.uid() != crate::root::effective_uid() {
+            return Err(DirRefusal::Rule(
+                "is a link of another user; not logging there",
+            ));
+        }
+        DIR_FLAGS
+    } else if meta.is_dir() {
+        DIR_FLAGS.union(OFlags::NOFOLLOW)
+    } else {
+        return Err(DirRefusal::Rule("isn't a directory; not logging there"));
+    };
+    between();
+    let opened = rustix::fs::open(dir, flags, rustix::fs::Mode::empty())
+        .map_err(|err| DirRefusal::Io(err.into()))?;
+    // A link is looked at again: one renamed away and replaced between
+    // the look and the open (`/var/log` is group-writable without the
+    // sticky bit) is a different link, or no longer the user's own.
+    if meta.file_type().is_symlink() {
+        let again = std::fs::symlink_metadata(dir).map_err(DirRefusal::Io)?;
+        if (again.dev(), again.ino()) != (meta.dev(), meta.ino())
+            || again.uid() != crate::root::effective_uid()
+        {
+            return Err(DirRefusal::Rule(
+                "changed while it was opened; not logging there",
+            ));
+        }
+    }
+    Ok(opened)
 }
 
 /// How a run ended, for its last log line: a signal, a requested or quiet
@@ -442,6 +592,8 @@ pub fn outcome(shutdown: &Shutdown, error: Option<&(dyn Error + 'static)>) -> St
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     /// The one log file a test run wrote.
@@ -661,7 +813,7 @@ mod tests {
         );
     }
 
-    /// The pointer names the file the appender writes, and the run.
+    /// The pointer names the file the run writes, and the run.
     #[test]
     fn the_pointer_names_the_file_and_run() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -670,7 +822,7 @@ mod tests {
             let _run = log.enter();
             log.started("version", "0.1.0");
         });
-        // The one file in the directory is the one the appender wrote.
+        // The one file in the directory is the one the run wrote.
         let written: Vec<_> = std::fs::read_dir(dir.path())
             .expect("dir")
             .map(|e| e.expect("entry").path())
@@ -749,6 +901,297 @@ mod tests {
             .expect("chmod");
         std::os::unix::fs::chown(dir.path(), Some(65534), Some(65534)).expect("chown");
         assert_refused(dir.path(), "belongs to another user; not logging there");
+    }
+
+    /// A link at the log directory, made by the user running sb (root's
+    /// `/var/log/sb` pointing at another disk), is followed: its target
+    /// is made root-only and the log is written there.
+    #[test]
+    fn a_link_of_the_runs_own_user_is_followed_and_its_target_made_private() {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let target = parent.path().join("elsewhere");
+        std::fs::create_dir(&target).expect("target");
+        std::fs::write(target.join("sb.log.1"), "old run\n").expect("write");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let link = parent.path().join("sb");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let (log, subscriber) = RunLog::open(&link).expect("open");
+        tracing::subscriber::with_default(subscriber, || {
+            let _run = log.enter();
+            log.started("version", "0.1.0");
+        });
+        let mode = std::fs::metadata(&target)
+            .expect("dir")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+        let written = std::fs::read_to_string(target.join("sb.log")).expect("the log");
+        assert!(written.contains(log.id()), "{written}");
+    }
+
+    /// A link at the log directory owned by another user isn't trusted,
+    /// whoever owns its target: it is refused, and the target's mode is
+    /// left as it was. Making one needs root (`SB_TEST_ROOT=1`).
+    #[test]
+    fn another_users_link_is_refused_and_its_target_left_alone() {
+        if !crate::testing::root_tests() {
+            return;
+        }
+        let parent = tempfile::tempdir().expect("temp dir");
+        let target = parent.path().join("elsewhere");
+        std::fs::create_dir(&target).expect("target");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let link = parent.path().join("sb");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        std::os::unix::fs::lchown(&link, Some(65534), Some(65534)).expect("lchown");
+        assert_refused(&link, "is a link of another user; not logging there");
+        let mode = std::fs::metadata(&target)
+            .expect("dir")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+        assert!(!target.join("sb.log").exists());
+    }
+
+    /// A trailing separator doesn't make the link at the directory's name
+    /// followed unchecked (lstat and `O_NOFOLLOW` both follow the last
+    /// link of `link/`): another user's is refused there too.
+    #[test]
+    fn another_users_link_with_a_trailing_separator_is_refused() {
+        if !crate::testing::root_tests() {
+            return;
+        }
+        let parent = tempfile::tempdir().expect("temp dir");
+        let target = parent.path().join("elsewhere");
+        std::fs::create_dir(&target).expect("target");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let link = parent.path().join("sb");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        std::os::unix::fs::lchown(&link, Some(65534), Some(65534)).expect("lchown");
+        let given = PathBuf::from(format!("{}/", link.display()));
+        let Err(err) = RunLog::open(&given) else {
+            panic!("{} opened as a log directory", given.display());
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{} is a link of another user; not logging there",
+                link.display()
+            )
+        );
+        let mode = std::fs::metadata(&target)
+            .expect("dir")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+        assert!(!target.join("sb.log").exists());
+    }
+
+    /// The rule `dir`'s open was refused by, if it was.
+    fn refusal(opened: &Result<OwnedFd, DirRefusal>) -> Option<&'static str> {
+        match opened {
+            Err(DirRefusal::Rule(why)) => Some(*why),
+            _ => None,
+        }
+    }
+
+    /// The link at the directory's name renamed away and replaced by
+    /// another of the same user between the look and the open is refused,
+    /// not followed.
+    #[test]
+    fn a_link_swapped_before_the_open_is_refused() {
+        let parent = tempfile::tempdir().expect("temp dir");
+        for target in ["first", "second"] {
+            std::fs::create_dir(parent.path().join(target)).expect("target");
+        }
+        let link = parent.path().join("sb");
+        std::os::unix::fs::symlink(parent.path().join("first"), &link).expect("symlink");
+        // Renamed away, as a writer of the parent could, then replaced.
+        let opened = open_dir_between(&link, || {
+            std::fs::rename(&link, parent.path().join("moved")).expect("rename");
+            std::os::unix::fs::symlink(parent.path().join("second"), &link).expect("symlink");
+        });
+        assert_eq!(
+            refusal(&opened),
+            Some("changed while it was opened; not logging there")
+        );
+    }
+
+    /// Root's link swapped for another user's between the look and the
+    /// open is refused (`SB_TEST_ROOT=1`).
+    #[test]
+    fn a_link_handed_to_another_user_before_the_open_is_refused() {
+        if !crate::testing::root_tests() {
+            return;
+        }
+        let parent = tempfile::tempdir().expect("temp dir");
+        let target = parent.path().join("elsewhere");
+        std::fs::create_dir(&target).expect("target");
+        let link = parent.path().join("sb");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let opened = open_dir_between(&link, || {
+            std::os::unix::fs::lchown(&link, Some(65534), Some(65534)).expect("lchown");
+        });
+        assert_eq!(
+            refusal(&opened),
+            Some("changed while it was opened; not logging there")
+        );
+    }
+
+    /// An `sb.log` hard-linked to another user's file is refused, and the
+    /// file isn't written (`SB_TEST_ROOT=1`).
+    #[test]
+    fn a_hard_link_to_another_users_file_is_refused_and_not_written() {
+        if !crate::testing::root_tests() {
+            return;
+        }
+        let parent = tempfile::tempdir().expect("temp dir");
+        let dir = parent.path().join("logs");
+        std::fs::create_dir(&dir).expect("dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let theirs = parent.path().join("theirs");
+        std::fs::write(&theirs, "someone else's\n").expect("write");
+        std::os::unix::fs::chown(&theirs, Some(65534), Some(65534)).expect("chown");
+        std::fs::hard_link(&theirs, dir.join("sb.log")).expect("hard link");
+        assert_refused(&dir, "has an sb.log of another user; not logging there");
+        assert_eq!(
+            std::fs::read_to_string(&theirs).expect("read"),
+            "someone else's\n"
+        );
+        // Another user's file at the name, not linked, the same.
+        std::fs::remove_file(dir.join("sb.log")).expect("unlink");
+        std::fs::rename(&theirs, dir.join("sb.log")).expect("rename");
+        assert_refused(&dir, "has an sb.log of another user; not logging there");
+    }
+
+    /// An `sb.log` with a second name is refused: the other name could be
+    /// anywhere on the file system.
+    #[test]
+    fn an_sb_log_with_other_links_is_refused() {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let dir = parent.path().join("logs");
+        std::fs::create_dir(&dir).expect("dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let other = parent.path().join("other");
+        std::fs::write(&other, "kept\n").expect("write");
+        std::fs::hard_link(&other, dir.join("sb.log")).expect("hard link");
+        assert_refused(&dir, "has an sb.log with other links; not logging there");
+        assert_eq!(std::fs::read_to_string(&other).expect("read"), "kept\n");
+    }
+
+    /// A rotated log of another user isn't one of sb's: the directory is
+    /// neither used nor made root-only (`SB_TEST_ROOT=1`).
+    #[test]
+    fn another_users_rotated_log_keeps_the_directory_as_it_is() {
+        if !crate::testing::root_tests() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        let rotated = dir.path().join("sb.log.1");
+        std::fs::write(&rotated, "old\n").expect("write");
+        std::os::unix::fs::chown(&rotated, Some(65534), Some(65534)).expect("chown");
+        assert_refused(
+            dir.path(),
+            "holds files that aren't sb's logs; not making it root-only",
+        );
+        let mode = std::fs::metadata(dir.path())
+            .expect("dir")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+    }
+
+    /// A `..` in the directory's name is refused before anything is
+    /// looked at or made: the link before it would be followed unchecked.
+    #[test]
+    fn a_parent_component_is_refused() {
+        let parent = tempfile::tempdir().expect("temp dir");
+        let given = parent.path().join("a").join("..").join("b");
+        let Err(err) = RunLog::open(&given) else {
+            panic!("{} opened as a log directory", given.display());
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{} names a parent directory (`..`); not logging there",
+                given.display()
+            )
+        );
+        assert!(!parent.path().join("a").exists());
+        assert!(!parent.path().join("b").exists());
+    }
+
+    /// An `sb.log` that is a link to another file is refused, in a
+    /// private directory too, and nothing is written through it.
+    #[test]
+    fn a_log_file_that_is_a_link_is_refused_and_not_written() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        let other = tempfile::NamedTempFile::new().expect("temp file");
+        std::fs::write(other.path(), "someone else's\n").expect("write");
+        std::os::unix::fs::symlink(other.path(), dir.path().join("sb.log")).expect("symlink");
+        let opened = RunLog::open(dir.path());
+        if let Ok((log, subscriber)) = opened {
+            tracing::subscriber::with_default(subscriber, || {
+                let _run = log.enter();
+                log.started("version", "0.1.0");
+            });
+            panic!("a linked sb.log opened");
+        }
+        assert_refused(
+            dir.path(),
+            "has an sb.log that isn't a regular file; not logging there",
+        );
+        assert_eq!(
+            std::fs::read_to_string(other.path()).expect("read"),
+            "someone else's\n"
+        );
+    }
+
+    /// An `sb.log` that isn't a regular file is refused, a FIFO without
+    /// blocking the open and one with a reader by its type.
+    #[test]
+    fn a_log_file_that_isnt_a_regular_file_is_refused() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        let fifo = dir.path().join("sb.log");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .expect("fifo");
+        assert_refused(
+            dir.path(),
+            "has an sb.log that isn't a regular file; not logging there",
+        );
+        let _reader = rustix::fs::open(
+            &fifo,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .expect("reader");
+        assert_refused(
+            dir.path(),
+            "has an sb.log that isn't a regular file; not logging there",
+        );
+    }
+
+    /// A file where the directory should be is refused by name.
+    #[test]
+    fn a_file_at_the_directorys_name_is_refused() {
+        let file = tempfile::NamedTempFile::new().expect("temp file");
+        assert_refused(file.path(), "isn't a directory; not logging there");
     }
 
     /// Only sb's log names count: another program's `.log` makes

@@ -59,6 +59,10 @@ pointed at a scratch directory and `logrotate -f` run by hand:
   `rolling.rs`), so runs that overlap each other append whole lines
   rather than overwrite.
 
+With ADR-038 (proposed 2026-12-15) sb opens `sb.log` itself, with `O_APPEND`
+and `O_CREAT` as tracing-appender did (and `O_NOFOLLOW`), so the
+behaviour above holds; it wasn't measured again.
+
 sb accepts logrotate's names for rotated copies (`sb.log.1`,
 `sb.log.2.gz`, and `sb.log-YYYYMMDD` with `dateext`) as its own when it
 checks an existing log directory.
