@@ -101,11 +101,27 @@ and sb-host's tests) under this profile:
   that far, fails, and the mutant counts as caught with no assertion
   failing. The margin (six times the slowest test) keeps that to a
   mutant that slows a test sixfold, and check.sh unsets the inherited
-  `CARGO_MUTANTS_*` variables, so no job count runs several mutants at
-  once beside each other's tests. The rejected
+  `CARGO_MUTANTS_*` and `NEXTEST_*` variables, so the job count and the
+  test threads are its own. The rejected
   alternative below has the same property at the whole mutant's 300 s,
   for any test, where a slow build or one slow test of hundreds can't be
   told from a hang.
+  *Amended 2026-12-14 (the maintainer):* several mutants run at once
+  (check.sh's `SB_MUTATION_JOBS`, cargo-mutants' `--jobs`, 3 by
+  default), so one job's tests run beside the others' tests and builds.
+  cargo-mutants' jobserver bounds the builds only; the tests don't take
+  its tokens (https://mutants.rs/jobserver.html). check.sh bounds both,
+  of N CPUs (the lowest CPU quota on its cgroup's path, else the CPU
+  count) with J jobs: each job's nextest runs N/J test threads
+  (`--test-threads`), and the jobs' builds share N/J jobserver tasks
+  (`--jobserver-tasks`). A job builds or tests, never both, so while a
+  build runs at most J − 1 jobs test: the threads busy at once stay
+  within N, as with one job, whose tests ran N threads after its build.
+  That keeps the busy-host margin above. Each job keeps four test
+  threads at least: check.sh runs fewer jobs when N/J would be under
+  four, and one job alone keeps N threads and N tasks. The baseline,
+  which cargo-mutants runs alone before the mutants, gets the same
+  count, so it is less loaded than the mutants' runs.
 - **The same tests run, except doc tests.** `cargo nextest list` and
   `cargo test -- --list` give the same 1,360 test names at 6ba7f93.
   nextest doesn't run doc tests (https://mutants.rs/nextest.html); there

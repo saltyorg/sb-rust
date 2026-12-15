@@ -62,7 +62,18 @@ leak-timeout = { period = "500ms", result = "fail" }
 # and sb-tui's journal adapter's. sb-journal's and sb-host's own follow
 # tests hold their instance for milliseconds and stay out (2026-11-21).
 # The group's max-threads is sb-journal's `testing::follow_slot::AT_ONCE`
-# (a unit test there checks the two agree). The `default` profile's overrides apply to
+# (a unit test there checks the two agree). It bounds one nextest run;
+# the instance count is per uid, so the runs at once add up, and root's
+# is shared with the host's other root processes and, in the CI
+# rehearsal, with the containers job's journal follow containers: a
+# mutation pass runs SB_MUTATION_JOBS (3 by default, check.sh), so up to
+# three times the group's two follow at once there, and the other follow
+# tests stay within the test threads, which check.sh divides among the
+# jobs (no more in all than one job's); the CI rehearsal's runners,
+# whose root is the host's, run three coverage runs at once, the same
+# three times two. That stays within the kernel's default of 128
+# instances a user (inotify(7), max_user_instances), with the rest left
+# to the host's other root processes. The `default` profile's overrides apply to
 # the `mutants` and `release-tests` profiles too (`cargo nextest
 # show-config test-groups --profile release-tests` lists them), the
 # coverage run under cargo llvm-cov nextest included. The cargo test

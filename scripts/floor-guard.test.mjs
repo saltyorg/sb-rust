@@ -1859,6 +1859,10 @@ const checkRun = (stage, { files = {}, work = {}, commits = [], side = [], base 
     // its calls.
     writeFileSync(join(bin, 'id'), '#!/bin/sh\nif [ -n "${STUB_UID:-}" ] && [ "$*" = -u ]; then echo "$STUB_UID"; exit 0; fi\n'
       + 'exec "' + join(sys, 'id') + '" "$@"\n', { mode: 0o755 });
+    // `nproc` answers STUB_NPROC when it is set; anything else is the
+    // system's.
+    writeFileSync(join(bin, 'nproc'), '#!/bin/sh\nif [ -n "${STUB_NPROC:-}" ]; then echo "$STUB_NPROC"; exit 0; fi\n'
+      + 'exec "' + execFileSync('bash', ['-c', 'command -v nproc'], { encoding: 'utf8' }).trim() + '" "$@"\n', { mode: 0o755 });
     writeFileSync(logFile, '');
     // TMPDIR is the run's own, unless a test names one: check.sh sweeps
     // the pass directories it finds there, and a stubbed pass makes its
@@ -3057,6 +3061,71 @@ test('check.sh task: the mutation score is the passes\' sum, held to MUTATION_MI
   assert.match(none.output, /caught 0 of 0 viable mutants: 100\.0%/, none.output);
   // A timed-out mutant counts as tested and not caught.
   refuses(two(outcomesOf(8, 1), outcomesOf(0, 0, 2)), 1, /caught 8 of 11 viable mutants: 72\.7%/);
+});
+
+// A pass builds and tests SB_MUTATION_JOBS mutants at once (cargo-mutants'
+// --jobs, https://mutants.rs/parallelism.html), 3 by default; an inherited
+// CARGO_MUTANTS_JOBS is unset, and a malformed count is refused. Of the N
+// CPUs check.sh may use (the lowest CPU quota on its cgroup's path, read
+// here from a cgroup directory of the case's, SB_CHECK_CGROUP, else
+// nproc's count, whatever OMP_NUM_THREADS says) and J jobs, each job's
+// nextest runs N/J test threads and the jobs' builds share N/J jobserver
+// tasks; fewer jobs when one would get under four threads.
+test('check.sh task: a mutation pass runs SB_MUTATION_JOBS mutants at once, 3 by default, sharing the scope\'s threads', () => {
+  const work = { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' };
+  const dir = mkdtempSync(join(tmpdir(), 'cg-'));
+  // A cgroup path of three levels under a root with no limit, each a
+  // directory with cgroup.controllers; the case's dir, above the root,
+  // has none, so it is never read.
+  const root = join(dir, 'root'), mid = join(root, 'mid'), leaf = join(mid, 'leaf');
+  mkdirSync(leaf, { recursive: true });
+  for (const d of [root, mid, leaf]) writeFileSync(join(d, 'cgroup.controllers'), 'cpu memory\n');
+  writeFileSync(join(dir, 'cpu.max'), '100000 100000\n');
+  writeFileSync(join(root, 'cpu.max'), 'max 100000\n');
+  const quota = (midCpus, leafCpus) => {
+    writeFileSync(join(mid, 'cpu.max'), (midCpus === null ? 'max' : String(midCpus * 100000)) + ' 100000\n');
+    writeFileSync(join(leaf, 'cpu.max'), (leafCpus === null ? 'max' : String(leafCpus * 100000)) + ' 100000\n');
+  };
+  const run = (env) => checkRun('task', { work, env: { MUTANTS_LISTED: outcomesOf(1, 0), SB_CHECK_CGROUP: leaf, ...env } });
+  const passArgs = (r) => r.calls.filter((c) => c.tool === 'cargo' && c.args.startsWith('mutants ') && !/ --list( |$)/.test(c.args));
+  const shape = (r) => passArgs(r).map((c) => [/ --jobs (\S+)/, / --cargo-test-arg=--test-threads=(\S+)/, / --jobserver-tasks=(\S+)/]
+    .map((re) => c.args.match(re)?.[1] ?? 'none').join(' '));
+  try {
+    // 48 CPUs, no quota: three jobs of 16 threads, 16 build tasks.
+    quota(null, null);
+    const byDefault = run({ CARGO_MUTANTS_JOBS: '9', STUB_NPROC: '48' });
+    passes(byDefault, 'task');
+    assert.deepEqual(shape(byDefault), ['3 16 16'], byDefault.output);
+    // The lowest quota on the path, wherever it is.
+    quota(24, 36);
+    assert.deepEqual(shape(run({ STUB_NPROC: '48' })), ['3 8 8']);
+    quota(36, 12);
+    assert.deepEqual(shape(run({ STUB_NPROC: '48' })), ['3 4 4']);
+    quota(null, null);
+    const five = run({ SB_MUTATION_JOBS: '5', STUB_NPROC: '48' });
+    passes(five, 'task');
+    assert.deepEqual(shape(five), ['5 9 9'], five.output);
+    // Fewer jobs when each would get under four threads: 12 CPUs keep
+    // three jobs of four, 11 two jobs of five, under eight one job with
+    // every thread.
+    quota(11, null);
+    const eleven = run({ STUB_NPROC: '48' });
+    assert.deepEqual(shape(eleven), ['2 5 5'], eleven.output);
+    assert.match(eleven.output, /mutants: 2 job\(s\) at once, not 3: each keeps 4 of the 11 CPUs' test threads at least/, eleven.output);
+    quota(null, null);
+    assert.deepEqual(shape(run({ STUB_NPROC: '7' })), ['1 7 7']);
+    assert.deepEqual(shape(run({ STUB_NPROC: '2' })), ['1 2 2']);
+    assert.deepEqual(shape(run({ STUB_NPROC: '7', SB_MUTATION_JOBS: '1' })), ['1 7 7']);
+    // OpenMP's variables don't change the count (nproc(1) honours them).
+    const real = Number(execFileSync('bash', ['-c', 'env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc'], { encoding: 'utf8' }));
+    const omp = run({ OMP_NUM_THREADS: '1', OMP_THREAD_LIMIT: '1', SB_MUTATION_JOBS: '1' });
+    assert.deepEqual(shape(omp), ['1 ' + real + ' ' + real], omp.output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  for (const n of ['0', '08', 'x', '-1', '2 3']) {
+    refuses(checkRun('fast', { env: { SB_MUTATION_JOBS: n } }), 2, /SB_MUTATION_JOBS must be a whole number of jobs/);
+  }
 });
 
 test('check.sh task: an outcomes file without counts, or a pass with no verdict, means the check could not run', () => {

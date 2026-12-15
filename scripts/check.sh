@@ -27,6 +27,12 @@
 # Mutation). Only in GitHub Actions (GITHUB_ACTIONS=true): elsewhere a run
 # is the commit's gate, and the local gate is where mutation is judged.
 # Unset or `on`, they run; anything else is refused (exit 2).
+# SB_MUTATION_JOBS: how many mutants a pass builds and tests at once
+# (cargo-mutants' --jobs), 3 by default, their tests and builds sharing
+# the CPUs of the cgroup check.sh runs in, fewer when each would get
+# under four; not a whole number of 1 or more, refused (exit 2).
+# SB_CHECK_CGROUP names another cgroup directory to read that CPU quota
+# from (the floor guard's tests).
 # A change that touches only docs/ and tasks/ ends task and full after the
 # fast checks (and full's commit messages): no build can read those files
 # (ADR-016). With nothing changed since the base, every step runs, but
@@ -86,8 +92,10 @@ unset SB_TEST_BINARY SB_LIVE_DOCKER SB_LIVE_PYTHON SB_TEST_NO_SYSTEMD SB_CONFIGP
 # test-thread count, another config file) would override it
 # (https://nexte.st/docs/configuration/env-vars/). So
 # would an inherited CARGO_MUTANTS_* one (cargo-mutants 27.1.0 reads its
-# job count and its minimum test timeout from them): more mutants at once
-# slow every test towards the per-test timeout (ADR-021).
+# job count and its minimum test timeout from them): the job count is
+# SB_MUTATION_JOBS's alone (below), and the jobs' tests and builds share
+# the threads one job's tests had (mutation_pass), since more busy threads
+# at once slow every test towards the per-test timeout (ADR-021).
 while IFS= read -r v; do unset -v "$v"; done < <(compgen -e NEXTEST_; compgen -e CARGO_MUTANTS_)
 # Every stage builds in and reads from target/ (the production build in its
 # own directory under it, set below): an inherited target directory, or a
@@ -102,6 +110,16 @@ SB_MUTATION_ORPHAN_AGE=${SB_MUTATION_ORPHAN_AGE:-120}
 # No leading zero: bash would read the number as octal.
 if [[ ! $SB_MUTATION_ORPHAN_AGE =~ ^(0|[1-9][0-9]*)$ ]]; then
   echo "check: SB_MUTATION_ORPHAN_AGE must be a whole number of seconds" >&2
+  exit 2
+fi
+# How many mutants a mutation pass builds and tests at once (cargo-mutants'
+# --jobs, mutation_pass): 3, the most cargo-mutants' guide suggests
+# starting with, as cargo and rustc already use every CPU
+# (https://mutants.rs/parallelism.html). Their tests and builds share one
+# job's threads (scope_cpus, mutation_pass).
+SB_MUTATION_JOBS=${SB_MUTATION_JOBS:-3}
+if [[ ! $SB_MUTATION_JOBS =~ ^[1-9][0-9]*$ ]]; then
+  echo "check: SB_MUTATION_JOBS must be a whole number of jobs, 1 or more" >&2
   exit 2
 fi
 export CARGO_TARGET_DIR="$root/target"
@@ -1218,6 +1236,31 @@ sandboxed_run() {
   return "$status"
 }
 
+# scope_cpus: the CPUs check.sh may use: the lowest CPU quota in whole
+# CPUs on the path from its cgroup up to the root (cgroup v2's cpu.max,
+# "QUOTA PERIOD", as scripts/ci-rehearsal.sh reads it:
+# https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files),
+# as std's available_parallelism reads it
+# (https://doc.rust-lang.org/std/thread/fn.available_parallelism.html),
+# when it is below nproc's count, else nproc's; at least 1. nproc's count
+# is the CPUs this process may run on, without the OpenMP variables that
+# would change it (nproc(1)).
+scope_cpus() {
+  local cg max period n
+  n=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
+  cg=${SB_CHECK_CGROUP:-/sys/fs/cgroup$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)}
+  while :; do
+    if read -r max period <"$cg/cpu.max" 2>/dev/null && [[ $max =~ ^[0-9]+$ && $period =~ ^[1-9][0-9]*$ ]] &&
+      ((max / period < n)); then
+      n=$((max / period))
+    fi
+    [[ -f $cg/../cgroup.controllers ]] || break
+    cg=$(cd "$cg/.." && pwd)
+  done
+  ((n >= 1)) || n=1
+  echo "$n"
+}
+
 # mutation_pass N ARGS...: one cargo-mutants pass over the changed code with
 # the given package arguments; appends its outcomes file to `outcomes`.
 mutation_pass() {
@@ -1269,8 +1312,38 @@ mutation_pass() {
   # mutants' tests (no_git_config).
   mkdir -p "target/mutants-run-$n" "$SB_LOG_DIR"
   no_git_config "$mutation_tmp"
+  # SB_MUTATION_JOBS mutants at once (https://mutants.rs/parallelism.html):
+  # each job builds and tests in a copy of its own, every copy under the
+  # pass's directory, so the sweeps (mutation_sweep, mutation_sweeper,
+  # mutation_sweep_stale) find each job's processes as they found the
+  # one's; the 300 s timeout is each mutant's own; every test process
+  # appends its skips in one O_APPEND write (testing::skip), whichever job
+  # it is in. One job's tests run beside the others' tests and builds, and
+  # cargo-mutants' jobserver bounds the builds only, not the tests
+  # (https://mutants.rs/jobserver.html). Of the scope's N CPUs, J jobs:
+  # each job's nextest runs N/J test threads (--test-threads, which
+  # overrides the profile's:
+  # https://nexte.st/docs/configuration/reference/#profiletest-threads),
+  # and the jobs' builds share N/J jobserver tasks (--jobserver-tasks). A
+  # job builds or tests a mutant, one after the other, so while a build
+  # runs at most J - 1 jobs test: no more than N threads are busy at once,
+  # as with one job, whose tests ran N threads after its build; the margin
+  # the 60 s per-test timeout was set with (ADR-021). Each job keeps four
+  # test threads at least, fewer jobs otherwise; one job keeps N threads
+  # and N tasks. cargo-mutants gives its --cargo-test-arg to every test
+  # run, the baseline's too: it runs alone, so less loaded.
+  local cpus jobs=$SB_MUTATION_JOBS threads
+  cpus=$(scope_cpus)
+  if ((jobs > cpus / 4)); then
+    jobs=$((cpus / 4))
+    ((jobs >= 1)) || jobs=1
+    ((jobs == SB_MUTATION_JOBS)) ||
+      echo "mutants: $jobs job(s) at once, not $SB_MUTATION_JOBS: each keeps 4 of the $cpus CPUs' test threads at least"
+  fi
+  threads=$((cpus / jobs))
   sandbox_argv "$mutation_tmp" "$(cd "target/mutants-run-$n" && pwd -P)" "$(cd "$SB_LOG_DIR" && pwd -P)" -- \
-    "${git_env[@]}" "${mutants[@]}" -o "target/mutants-run-$n" --timeout 300
+    "${git_env[@]}" "${mutants[@]}" -o "target/mutants-run-$n" --timeout 300 --jobs "$jobs" \
+    "--jobserver-tasks=$threads" "--cargo-test-arg=--test-threads=$threads"
   # Each mutant's tests, and the baseline's, append their skips
   # (testing::skip) to the pass's file, listed once the pass ends.
   TMPDIR=$mutation_tmp SB_TEST_SKIPS="$mutation_tmp/skips" PATH="$root/target/no-sudo:$PATH" "${sandboxed[@]}" || rc=$?
