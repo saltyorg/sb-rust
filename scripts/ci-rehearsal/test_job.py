@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import job
 
 CI = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
-RELEASE = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release.yml"
+RELEASE = CI.parent / "release.yml"
 
 
 class Expressions(unittest.TestCase):
@@ -171,43 +171,9 @@ class Workflow(unittest.TestCase):
                         job.interpolate(value, ctx)
                     job.condition(step.get("if"), ctx, "failure")
 
-    def test_release_yml_containers_steps_are_ones_the_rehearsal_runs(self) -> None:
-        # release.yml's containers job is rehearsed by ci-rehearsal.sh --containers:
-        # job_of and every runner/step must remain readable by job.py.
-        data = job.load(RELEASE)
-        containers = job.job_of(data, "containers")
-        shell = ((data.get("defaults") or {}).get("run") or {}).get("shell")
-        for label, combo in job.runners(data, "containers"):
-            ctx = {
-                "matrix": combo,
-                "github": {
-                    "base_ref": "",
-                    "ref_name": "0.0.0-rehearsal",
-                    "token": job.NO_TOKEN,
-                },
-                "runner": {"os": "Linux"},
-                "env": {},
-                "steps": {"released": {"outputs": {"released": "no"}}},
-            }
-            for step in containers["steps"]:
-                with self.subTest(
-                    label=label, step=step.get("name") or step.get("uses")
-                ):
-                    self.assertTrue(("run" in step) != ("uses" in step))
-                    if "uses" in step:
-                        _, _, ref = job.uses_parts(step["uses"])
-                        self.assertRegex(ref, r"^[0-9a-f]{40}$")
-                    else:
-                        job.shell_argv(step.get("shell") or shell, Path("/x.sh"))
-                    job.interpolate(step.get("name", ""), ctx)
-                    for value in (step.get("env") or {}).values():
-                        job.interpolate(value, ctx)
-                    job.condition(step.get("if"), ctx, "failure")
-
     def test_jobs_and_steps_the_rehearsal_cannot_run_fail(self) -> None:
         extras: tuple[dict[str, Any], ...] = (
             {"if": "always()"},
-            {"needs": "x"},
             {"services": {}},
             {"container": "a"},
         )
@@ -215,6 +181,55 @@ class Workflow(unittest.TestCase):
             data = {"jobs": {"j": {"runs-on": "ubuntu-24.04", "steps": [], **extra}}}
             with self.subTest(extra=extra), self.assertRaises(job.JobError):
                 job.job_of(data, "j")
+
+    def test_a_jobs_needs_orders_it_and_gives_its_steps_nothing(self) -> None:
+        # The rehearsal runs one job alone: the jobs it needs ran on GitHub
+        # before it, and their outputs aren't there, so a step that reads
+        # one fails rather than read it as empty.
+        step = {"run": "echo ${{ needs.plan.outputs.version }}"}
+        data = {
+            "jobs": {
+                "j": {"runs-on": "ubuntu-24.04", "needs": ["plan"], "steps": [step]}
+            }
+        }
+        run = job.Job(data, "j", "ubuntu-24.04", Path("/src"), "0" * 40)
+        with self.assertRaises(job.JobError):
+            job.interpolate(step["run"], run.contexts({}))
+
+    def test_release_yml_builds_nothing_before_plan_passes(self) -> None:
+        # plan checks the tag and the tagged commit's CI and conformance
+        # runs: every other job waits for it, so a tag that fails it starts
+        # none of the gate's hours.
+        jobs = job.load(RELEASE)["jobs"]
+        for name, spec in jobs.items():
+            if name == "plan":
+                continue
+            needs = spec.get("needs") or []
+            with self.subTest(job=name):
+                self.assertIn("plan", [needs] if isinstance(needs, str) else needs)
+
+    def test_release_yml_containers_steps_are_ones_the_rehearsal_runs(self) -> None:
+        # The containers job's rehearsal (ci-rehearsal.sh --containers)
+        # loads the job and evaluates each step's name, env and condition
+        # as a tag push gives them.
+        data = job.load(RELEASE)
+        run = job.Job(
+            data, "containers", "ubuntu-26.04", Path("/src"), "0" * 40, tag="1.0.0"
+        )
+        shell = ((data.get("defaults") or {}).get("run") or {}).get("shell")
+        ctx = run.contexts(run.env_for(data.get("env"), run.job.get("env")))
+        for step in run.job["steps"]:
+            with self.subTest(step=step.get("name") or step.get("uses")):
+                if "uses" in step:
+                    _, _, ref = job.uses_parts(step["uses"])
+                    self.assertRegex(ref, r"^[0-9a-f]{40}$")
+                else:
+                    job.shell_argv(step.get("shell") or shell, Path("/x.sh"))
+                    job.interpolate(step["run"], ctx)
+                job.interpolate(step.get("name", ""), ctx)
+                for value in (step.get("env") or {}).values():
+                    job.interpolate(value, ctx)
+                job.condition(step.get("if"), ctx, "success")
 
     def test_a_steps_outputs_are_its_context(self) -> None:
         data = {

@@ -113,6 +113,8 @@ jobs:
 
   # `check.sh full` with no base: every step, the production build's size,
   # its runs on each release and the aarch64 build under QEMU included.
+  # This job, gate-arm64 and containers wait for plan, so a tag plan
+  # refuses starts none of their hours.
   # On 26.04, whose image has the Docker 29 CONSTRAINTS.md's Tools table
   # asks for; the 22.04 and 24.04 images have Docker 28 (each image's
   # README: https://github.com/actions/runner-images/tree/main/images/ubuntu).
@@ -204,10 +206,9 @@ jobs:
   # check.sh's production build make it, so it needs 22.04's glibc at most
   # and runs in every release's container. A build on the runner would
   # need the runner's glibc (26.04's 2.43), which 22.04's lacks.
-  # Rehearsed standalone by scripts/ci-rehearsal.sh --containers (job.py
-  # refuses `needs` on a rehearsed job), so no `needs: [plan]` here.
   containers:
     name: container suites
+    needs: [plan]
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     env:
@@ -224,7 +225,10 @@ jobs:
           fallback: none
       # Built with the release variables, which the install-script
       # containers check (`sb version` against the tag and the release
-      # channel); Cross.toml passes them into cross's container.
+      # channel); Cross.toml passes them into cross's container. The tag
+      # is plan's checked one (its `version` output is the tag as it is);
+      # read from github.ref_name, which the containers job's rehearsal
+      # gives, where plan's outputs aren't there (scripts/ci-rehearsal.sh).
       - name: sb, built as it ships
         env:
           TAG: ${{ github.ref_name }}

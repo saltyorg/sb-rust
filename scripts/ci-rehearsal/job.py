@@ -32,7 +32,10 @@ the workflow and runs the job's steps as GitHub's runner does
 
 Not done: post steps (cache saves and checkout's cleanup), `services`,
 containers, Docker actions, `include` and `exclude` in a matrix; a
-workflow using one fails here rather than run differently.
+workflow using one fails here rather than run differently. A job's
+`needs` orders it after other jobs on GitHub; the rehearsal runs the one
+job alone, without the `needs` context, so a step that reads another
+job's outputs fails.
 
 Why not nektos/act, the common way to run a workflow locally: it runs
 the steps as root in its own images, with no `runner` user and no 0750
@@ -338,7 +341,7 @@ def job_of(data: dict[str, Any], name: str) -> dict[str, Any]:
     job = data["jobs"].get(name)
     if not isinstance(job, dict):
         raise JobError(f"no job {name!r}")
-    for key in ("services", "container", "uses", "if", "needs", "outputs"):
+    for key in ("services", "container", "uses", "if", "outputs"):
         if key in job:
             raise JobError(f"job {name}: the rehearsal doesn't run a job's {key!r}")
     return job
