@@ -347,6 +347,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write # to create the release and upload its assets
+      id-token: write # to sign the assets' provenance with the run's identity (Sigstore)
+      attestations: write # to store the provenance attestation with GitHub
     steps:
       # Each artifact in a directory of its own name (merge-multiple off),
       # so a file of the same name in another `asset-*` artifact can't
@@ -387,6 +389,22 @@ jobs:
             sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq '.object.sha')
           fi
           [[ $sha == "$GITHUB_SHA" ]] || { echo "tag $TAG names $sha, not the built $GITHUB_SHA" >&2; exit 1; }
+      # Each asset's build provenance, before anyone can download it: a
+      # SLSA provenance attestation naming this workflow run, the tag and
+      # the commit, signed through Sigstore's public instance with the run's
+      # OIDC identity and stored with GitHub's attestations, so
+      # `gh attestation verify sb_linux_amd64 --repo saltyorg/sb-rust`
+      # checks a downloaded binary. actions/attest, which supersedes
+      # attest-build-provenance (a wrapper of it since v4), in its
+      # provenance mode: https://github.com/actions/attest
+      # Public repositories have attestations on every plan (its README);
+      # no storage record is made without push-to-registry, so no
+      # artifact-metadata permission:
+      # https://docs.github.com/en/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds
+      - name: Build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
       # GitHub records each asset's sha256 digest, which self-update
       # requires (release spec, assumption 3); install.sh checks the pinned
       # URL, the ELF machine, the version and the channel instead.

@@ -211,6 +211,24 @@ class Workflow(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertIn("plan", [needs] if isinstance(needs, str) else needs)
 
+    def test_release_yml_attests_the_assets_from_publish_alone(self) -> None:
+        # The assets' build provenance is signed and stored by publish,
+        # before the release is made from them; publish alone may mint an
+        # OIDC token or write an attestation.
+        data = job.load(RELEASE)
+        self.assertEqual(data["permissions"], {"contents": "read"})
+        for name, spec in data["jobs"].items():
+            granted = spec.get("permissions") or {}
+            with self.subTest(job=name):
+                for scope in ("id-token", "attestations"):
+                    want = "write" if name == "publish" else None
+                    self.assertEqual(granted.get(scope), want)
+        steps = data["jobs"]["publish"]["steps"]
+        uses = [str(s.get("uses", "")).split("@")[0] for s in steps]
+        attest = uses.index("actions/attest")
+        self.assertEqual(steps[attest]["with"], {"subject-path": "dist/*"})
+        self.assertLess(attest, uses.index("softprops/action-gh-release"))
+
     def test_release_yml_containers_steps_are_ones_the_rehearsal_runs(self) -> None:
         # The containers job's rehearsal (ci-rehearsal.sh --containers)
         # loads the job and evaluates each step's name, env and condition
