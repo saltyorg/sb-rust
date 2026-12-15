@@ -12,7 +12,7 @@
 # journal matrix, the install-script containers), opt-in, before each
 # release tag (release spec, "Release channels", CI) and at check.sh full
 # when a suite or the job changed; about 75 to 90 minutes. Its runner is
-# the job's (ubuntu-24.04), its Docker a docker:29-dind sidecar, run
+# the job's (ubuntu-26.04), its Docker a docker:29-dind sidecar, run
 # privileged (root in it is the host's) on a network of its own, its API
 # for TLS clients only, the runner holding the client certificate,
 # sharing the runner's /home/runner
@@ -263,7 +263,7 @@ commit_image() {
 # flock(1) on a file of the output directory, one per image
 # (https://man7.org/linux/man-pages/man1/flock.1.html). check.sh full
 # runs the task job's and the containers job's rehearsals at once, both
-# with ubuntu-24.04's runner, and two runs making one image would make it
+# with ubuntu-26.04's runner, and two runs making one image would make it
 # twice and write the same build log; each run waits only for the images
 # it uses. An exit, die's included, closes the lock.
 image_lock() {
@@ -443,7 +443,7 @@ main() {
   done
 
   if ((containers)); then
-    # release.yml's job, on amd64: its runner is ubuntu-24.04.
+    # release.yml's job, on amd64: its runner is ubuntu-26.04.
     if [[ -n $only && $only != amd64 ]] || ((${#wanted[@]})); then
       die "--containers takes no --arch or runners"
     fi

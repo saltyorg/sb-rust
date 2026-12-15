@@ -51,7 +51,7 @@ jobs:
   # leading zeros, as semver reads it.
   plan:
     name: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # Listing ci.yml's and conformance.yml's runs needs actions: read in a private repository:
     # https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow
@@ -221,10 +221,10 @@ jobs:
   # cross, in the oldest release's image (Cross.toml), as the build job and
   # check.sh's production build make it, so it needs 22.04's glibc at most
   # and runs in every release's container. A build on the runner would
-  # need the runner's glibc (24.04's 2.39), which 22.04's lacks.
+  # need the runner's glibc (26.04's 2.43), which 22.04's lacks.
   containers:
     name: container suites
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     env:
       SB_SHIPPED: target/cross-gnu/x86_64-unknown-linux-gnu/production/sb
@@ -287,7 +287,7 @@ jobs:
   build:
     name: "build / ${{ matrix.asset.arch }} ${{ matrix.asset.channel }}"
     needs: [plan, gate, gate-arm64, containers]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     strategy:
       fail-fast: true
@@ -321,22 +321,22 @@ jobs:
           cp "target/cross-gnu/$target/production/sb" "dist/$name"
           echo "ASSET=dist/$name" >>"$GITHUB_ENV"
       # The binary reports the tag's version, its own channel and a valid
-      # uv_version: amd64 run directly, arm64 under QEMU user-mode.
+      # uv_version, in build/qemu.Dockerfile's ubuntu:22.04 image, on the
+      # oldest release's glibc (2.35, ADR-020) whatever the runner's
+      # release: amd64 run directly, arm64 under QEMU user-mode.
       - name: Check
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           CHANNEL: ${{ matrix.asset.channel }}
           ARCH: ${{ matrix.asset.arch }}
         run: |
-          if [[ $ARCH == arm64 ]]; then
-            sum=$(sha256sum build/qemu.Dockerfile)
-            image="sb-rust-gate/qemu-check:${sum:0:12}"
-            docker build --quiet --tag "$image" --file build/qemu.Dockerfile build
-            json=$(docker run --rm --network none -e SB_LOG_DIR=/tmp/sb-log -v "$PWD/$ASSET:/sb:ro" \
-              "$image" qemu-aarch64-static -L /usr/aarch64-linux-gnu /sb version --json)
-          else
-            json=$(SB_LOG_DIR=$RUNNER_TEMP/sb-log "$ASSET" version --json)
-          fi
+          sum=$(sha256sum build/qemu.Dockerfile)
+          image="sb-rust-gate/qemu-check:${sum:0:12}"
+          docker build --quiet --tag "$image" --file build/qemu.Dockerfile build
+          run=(/sb)
+          [[ $ARCH == arm64 ]] && run=(qemu-aarch64-static -L /usr/aarch64-linux-gnu /sb)
+          json=$(docker run --rm --network none -e SB_LOG_DIR=/tmp/sb-log -v "$PWD/$ASSET:/sb:ro" \
+            "$image" "${run[@]}" version --json)
           printf '%s\n' "$json"
           jq -e --arg v "$VERSION" --arg c "$CHANNEL" \
             '.version == $v and .channel == $c and (.uv_version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<<"$json"
@@ -353,7 +353,7 @@ jobs:
   publish:
     name: publish
     needs: [plan, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: write # to create the release and upload its assets
@@ -471,7 +471,7 @@ jobs:
     name: announce on Discord
     needs: [plan, publish]
     if: needs.plan.outputs.prerelease == 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
