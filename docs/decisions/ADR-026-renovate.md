@@ -131,3 +131,20 @@ Both are the maintainer's to do when the repository is created.
   are one group, and lock file maintenance refreshes the rest. The
   workflows' uv, which installs it, is tracked with the uv sb installs
   (`build_info.rs`), so both move in one PR.
+- 2026-12-15 (the maintainer: diff-cover on Python 3.12): diff-cover 11
+  and later need Python 3.11, above Ubuntu 22.04's python3 (3.10).
+  `scripts/install-diff-cover.sh` builds its environment on Python 3.12,
+  as check-jsonschema's (ADR-030): actions/setup-python's in CI, and on a
+  host without 3.12 a uv-managed CPython that uv checks against its
+  SHA-256. The lock is compiled for 3.12. CONSTRAINTS.md's python3 row
+  keeps its 3.10 minimum for the scripts that still run on the system
+  Python.
+- 2026-12-15 (the maintainer: action inputs and the QEMU image): the
+  github-actions manager's `uses-with` dep type, the versions passed as
+  action inputs, is off. Item 4's custom regex managers track
+  install-action's tool lists with their Tools rows; setup-node's node
+  stays untracked (item 4) and setup-python's Python moves by hand with
+  diff-cover's and check-jsonschema's environments. `build/qemu.Dockerfile`
+  is a build image under item 2: its tag never moves, as its check runs
+  the aarch64 binary on the oldest supported release's arm64 glibc
+  (ADR-020), and its digest is still followed.
