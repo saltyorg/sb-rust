@@ -3946,6 +3946,11 @@ const rehearsalDir = () => {
     writeFileSync(join(repo, 'scripts', f), readFileSync(join(SCRIPTS, f), 'utf8'), { mode: 0o755 });
   }
   writeFileSync(join(bin, 'docker'), DOCKER_STUB, { mode: 0o755 });
+  // An x86_64 host, which ci-rehearsal.sh requires, whatever runs the
+  // case (an arm64 runner too), or STUB_ARCH's; uname's other questions
+  // are the system's.
+  writeFileSync(join(bin, 'uname'), '#!/bin/sh\nif [ "$*" = -m ]; then echo "${STUB_ARCH:-x86_64}"; exit 0; fi\n'
+    + 'exec "' + execFileSync('bash', ['-c', 'command -v uname'], { encoding: 'utf8' }).trim() + '" "$@"\n', { mode: 0o755 });
   const scratch = { ...env, HOME: dir, XDG_CONFIG_HOME: dir };
   const git = (...args) => execFileSync('git', args, { cwd: repo, env: scratch, stdio: 'pipe' });
   git('init', '-q');
@@ -4030,6 +4035,19 @@ test('ci-rehearsal.sh: the task runners and the sidecar split the caller\'s limi
 
 // The limits are the lowest on the cgroup's path up to the root (a
 // directory with cgroup.controllers above it), each read where it is.
+test('ci-rehearsal.sh: a host that isn\'t x86_64 is refused before any container', () => {
+  const t = rehearsalDir();
+  try {
+    t.limits(36, 64);
+    const r = t.run(['--arch', 'amd64'], { STUB_ARCH: 'aarch64' });
+    assert.equal(r.status, 2, r.output);
+    assert.match(r.output, /runs on an x86_64 host \(arm64 is emulated from there\)/);
+    assert.deepEqual(t.calls(), [], r.output);
+  } finally {
+    t.cleanup();
+  }
+});
+
 test('ci-rehearsal.sh: the limits are the lowest on the cgroup\'s path', () => {
   const t = rehearsalDir();
   try {
