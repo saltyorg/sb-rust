@@ -8,11 +8,12 @@
 //! the host's.
 
 use std::fs::File;
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Seek as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::time::Duration;
 
+use sb_cli_core::fork_lock::CopyError;
 use sb_release::{Arch, GithubRepo, Query, Stage};
 use sb_term_ui::Step;
 use tokio_util::sync::CancellationToken;
@@ -118,6 +119,15 @@ pub enum ExtractError {
     NotRegular { name: &'static str },
     #[error("{name} archive entry has invalid size {size}")]
     Size { name: &'static str, size: u64 },
+    #[error(
+        "error creating a scratch file for the {name} binary in {}: {cause}",
+        dir.display()
+    )]
+    Scratch {
+        name: &'static str,
+        dir: std::path::PathBuf,
+        cause: io::Error,
+    },
     #[error("error opening staged {name} binary: {cause}")]
     Create {
         name: &'static str,
@@ -429,20 +439,55 @@ fn write_entry<R: io::Read>(
     // (<https://docs.rs/tar/0.4.46/tar/struct.Entry.html#method.unpack>):
     // it takes the archive's mode, replaces an existing file, sets the
     // mtime and has no text with the two sizes sb-go's mismatch names.
-    // Opened, written and closed under cli-core's fork lock, so no
-    // child sb starts meanwhile holds it open when its probe runs it
-    // (ETXTBSY, `fork_lock`). tar's entry reader stops at its size, so
-    // only a short read can differ (sb-go reads `size + 1` to catch a
-    // longer one).
-    let written = sb_cli_core::fork_lock::writing(|| {
-        let mut out = std::fs::OpenOptions::new()
+    // tar's entry reader stops at its size, so only a short read can
+    // differ (sb-go reads `size + 1` to catch a longer one).
+    //
+    // Decompressed first into a scratch file beside `staged`, outside
+    // cli-core's fork lock: sb never runs that file, so a child that
+    // inherits its handle does no harm (tempfile's `NamedTempFile`,
+    // removed when dropped,
+    // <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html>).
+    // Then `staged` is opened, filled by a local copy and closed under
+    // the lock (cli-core's `copy_to_program`, as sb-release copies a
+    // download), so no child sb starts meanwhile holds it open when its
+    // probe runs it (ETXTBSY, `fork_lock`): the lock is held for a local
+    // copy, not for the decompression's work. Why not the bytes in
+    // memory: a write from memory still holds the lock for the whole
+    // write, and holds the binary in memory, up to the 128 MiB cap.
+    let parent = staged.parent().unwrap_or_else(|| Path::new("."));
+    let mut scratch = tempfile::Builder::new()
+        .prefix(&format!(".{name}-"))
+        .tempfile_in(parent)
+        .map_err(|cause| ExtractError::Scratch {
+            name,
+            dir: parent.to_path_buf(),
+            cause,
+        })?;
+    let unpacked = io::copy(entry, scratch.as_file_mut()).map_err(ExtractError::Write)?;
+    if unpacked != size {
+        return Err(ExtractError::Mismatch {
+            name,
+            expected: size,
+            written: unpacked,
+        });
+    }
+    scratch
+        .as_file_mut()
+        .rewind()
+        .map_err(ExtractError::Write)?;
+    let ((), written) = sb_cli_core::fork_lock::copy_to_program(scratch.as_file_mut(), || {
+        let out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o755)
-            .open(staged)
-            .map_err(|cause| ExtractError::Create { name, cause })?;
-        io::copy(entry, &mut out).map_err(ExtractError::Write)
+            .open(staged)?;
+        Ok((out, ()))
+    })
+    .map_err(|err| match err {
+        CopyError::Open(cause) => ExtractError::Create { name, cause },
+        CopyError::Copy(cause) => ExtractError::Write(cause),
     })?;
+    drop(scratch);
     // Synced through a handle of its own, so the sync holds no child
     // back: a read-only handle can be synced on Linux (fsync(2),
     // HISTORY: a writable one is System V Release 4's rule, "forbidden
@@ -754,6 +799,55 @@ mod tests {
         assert_eq!(std::fs::read(&staged).expect("staged"), b"uv");
     }
 
+    /// The entry is decompressed before the fork lock is taken: while a
+    /// child start is held, its bytes are already in a scratch file
+    /// beside the staged name, which isn't made until the lock is had.
+    #[test]
+    fn the_binary_is_decompressed_outside_the_fork_lock() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("uv.tar.gz");
+        std::fs::write(&path, archive(&[Entry::File("d/uv", b"the uv binary")])).expect("archive");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir(&staging).expect("staging");
+        let held = sb_cli_core::testing::fork_held();
+        let (from, into) = (path, staging.clone());
+        let work = std::thread::spawn(move || extract(&from, &["uv"], &into, 64));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let unpacked = loop {
+            let found = std::fs::read_dir(&staging)
+                .expect("list")
+                .filter_map(Result::ok)
+                .any(|entry| {
+                    std::fs::read(entry.path()).is_ok_and(|bytes| bytes == b"the uv binary")
+                });
+            if found || std::time::Instant::now() > deadline {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            unpacked,
+            "nothing decompressed while a child start was held"
+        );
+        assert!(
+            !staging.join("uv").exists(),
+            "the staged name made under a child start"
+        );
+        assert!(!work.is_finished(), "finished while a child was starting");
+        drop(held);
+        work.join().expect("work").expect("extract");
+        assert_eq!(
+            std::fs::read(staging.join("uv")).expect("uv"),
+            b"the uv binary"
+        );
+        let left: Vec<_> = std::fs::read_dir(&staging)
+            .expect("list")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(left, ["uv"], "the scratch file is removed");
+    }
+
     /// uv and uvx come from one pass over the archive: it is opened once
     /// (inotify's `IN_OPEN` on it,
     /// <https://docs.rs/rustix/1.1.6/rustix/fs/inotify/index.html>), and
@@ -825,6 +919,25 @@ mod tests {
 
     /// Each binary's own checks name it in a pass over both: an oversized
     /// uvx after a good uv, and a stream cut inside uvx's data.
+    /// A scratch file that can't be made is its own error, not the staged
+    /// binary's open.
+    #[test]
+    fn a_scratch_file_that_cant_be_made_is_named() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("uv.tar.gz");
+        std::fs::write(&path, archive(&[Entry::File("d/uv", b"uv")])).expect("archive");
+        let staging = dir.path().join("missing");
+        let err = extract(&path, &["uv"], &staging, 16).expect_err("no staging");
+        let text = err.to_string();
+        assert!(
+            text.starts_with(&format!(
+                "error extracting uv binary: error creating a scratch file for the uv binary in {}: ",
+                staging.display()
+            )),
+            "{text}"
+        );
+    }
+
     #[test]
     fn each_binarys_failure_names_it() {
         let dir = tempfile::tempdir().expect("dir");

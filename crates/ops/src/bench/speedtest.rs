@@ -7,12 +7,13 @@
 //! the CLI's JSON and `HOME` as one run showed them.
 
 use std::fs::OpenOptions;
-use std::io;
+use std::io::{self, Seek as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sb_cli_core::cancel::CancellationToken;
+use sb_cli_core::fork_lock::CopyError;
 use sb_cli_core::theme::Role;
 use sb_exec::{Cmd, Ending};
 use sb_release::Arch;
@@ -208,22 +209,48 @@ pub fn extract(archive: &Path, destination: &Path) -> Result<(), ExtractError> {
 
 /// `entry` (tar already limits it to its `size`) into a new 0700 file at
 /// `destination`, synced; the file is removed again when anything after
-/// its creation fails, and one already there is left alone. Opened,
-/// written and closed under cli-core's fork lock, so no child sb starts
-/// meanwhile holds it open when the nodes run it (ETXTBSY, `fork_lock`);
-/// synced after through a handle of its own, so the sync holds no child
-/// back.
+/// its creation fails, and one already there is left alone.
+///
+/// The entry is decompressed first into a scratch file beside
+/// `destination`, outside cli-core's fork lock: sb never runs that file,
+/// so a child that inherits its handle does no harm (tempfile's
+/// `NamedTempFile`, removed when dropped,
+/// <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html>).
+/// Then `destination` is opened, filled by a local copy and closed under
+/// the lock (cli-core's `copy_to_program`, as sb-release copies a download),
+/// so no child sb starts meanwhile holds it open when the nodes run it
+/// (ETXTBSY, `fork_lock`): the lock is held for a local copy, not for the
+/// decompression's work. Why not the bytes in memory: a write from memory
+/// still holds the lock for the whole write, and holds the program in
+/// memory. Synced after through a handle of its own, so the sync holds no
+/// child back.
 fn write_entry(entry: &mut impl io::Read, size: u64, destination: &Path) -> io::Result<()> {
-    // The outer error, a failed create, leaves a file already there
-    // alone; the inner one, a failed copy, removes the file made here.
-    let copied = sb_cli_core::fork_lock::writing(|| {
-        let mut output = OpenOptions::new()
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    let mut scratch = tempfile::Builder::new()
+        .prefix(".speedtest-")
+        .tempfile_in(parent)?;
+    let unpacked = io::copy(entry, scratch.as_file_mut())?;
+    if unpacked != size {
+        return Err(io::Error::other(format!(
+            "entry size mismatch: expected {size} bytes, got {unpacked}"
+        )));
+    }
+    scratch.as_file_mut().rewind()?;
+    // A failed create leaves a file already there alone; a failed copy
+    // removes the file made here.
+    let copied = match sb_cli_core::fork_lock::copy_to_program(scratch.as_file_mut(), || {
+        let output = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o700)
             .open(destination)?;
-        Ok::<_, io::Error>(io::copy(entry, &mut output))
-    })?;
+        Ok((output, ()))
+    }) {
+        Ok(((), copied)) => Ok(copied),
+        Err(CopyError::Open(err)) => return Err(err),
+        Err(CopyError::Copy(err)) => Err(err),
+    };
+    drop(scratch);
     let written = copied.and_then(|written| {
         if written == size {
             // A read-only handle can be synced on Linux (fsync(2),
@@ -736,6 +763,52 @@ mod tests {
         let into = out.clone();
         sb_cli_core::testing::waits_for_a_fork(move || extract(&path, &into)).expect("extract");
         assert_eq!(std::fs::read(&out).expect("read"), b"\x7fELF program");
+    }
+
+    /// The entry is decompressed before the fork lock is taken: while a
+    /// child start is held, its bytes are already in a scratch file
+    /// beside the program, which isn't made until the lock is had.
+    #[test]
+    fn the_program_is_decompressed_outside_the_fork_lock() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = archive(
+            dir.path(),
+            &[("speedtest", b"\x7fELF program", tar::EntryType::Regular)],
+        );
+        let into = dir.path().join("into");
+        std::fs::create_dir(&into).expect("into");
+        let out = into.join("speedtest");
+        let held = sb_cli_core::testing::fork_held();
+        let target = out.clone();
+        let work = std::thread::spawn(move || extract(&path, &target));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let unpacked = loop {
+            let found = std::fs::read_dir(&into)
+                .expect("list")
+                .filter_map(Result::ok)
+                .any(|entry| {
+                    std::fs::read(entry.path()).is_ok_and(|bytes| bytes == b"\x7fELF program")
+                });
+            if found || std::time::Instant::now() > deadline {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            unpacked,
+            "nothing decompressed while a child start was held"
+        );
+        assert!(!out.exists(), "the program made under a child start");
+        assert!(!work.is_finished(), "finished while a child was starting");
+        drop(held);
+        work.join().expect("work").expect("extract");
+        assert_eq!(std::fs::read(&out).expect("read"), b"\x7fELF program");
+        let left: Vec<_> = std::fs::read_dir(&into)
+            .expect("list")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(left, ["speedtest"], "the scratch file is removed");
     }
 
     #[test]

@@ -287,9 +287,9 @@ impl From<Error> for Failed {
 }
 
 /// `staged` copied into a new file in `dir` named from `prefix`, opened,
-/// written and closed (`into_temp_path` closes it,
-/// <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.into_temp_path>)
-/// under cli-core's fork lock. Then, through a read-only handle of its
+/// written and closed under cli-core's fork lock (its `copy_to_program`; the
+/// file is closed there and its path kept, `into_parts`,
+/// <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.into_parts>). Then, through a read-only handle of its
 /// own, its SHA-256 checked against `asset`'s, so the bytes sb runs are
 /// the verified ones (the copy reads the download by its path), and the
 /// file synced: neither holds a child back. A read-only handle can be
@@ -301,12 +301,13 @@ fn copy_program(staged: &Staged, dir: &Path, prefix: &str, asset: &Asset) -> Res
     let name = asset.name();
     let what = format!("copy staged release asset {name:?} to run it");
     let mut from = std::fs::File::open(staged.path()).map_err(io_failed(what.clone()))?;
-    let copy = sb_cli_core::fork_lock::writing(|| {
-        let mut file = tempfile::Builder::new().prefix(prefix).tempfile_in(dir)?;
-        std::io::copy(&mut from, file.as_file_mut())?;
-        Ok::<_, std::io::Error>(file.into_temp_path())
+    let (copy, _) = sb_cli_core::fork_lock::copy_to_program(&mut from, || {
+        Ok(tempfile::Builder::new()
+            .prefix(prefix)
+            .tempfile_in(dir)?
+            .into_parts())
     })
-    .map_err(io_failed(what.clone()))?;
+    .map_err(|err| io_failed(what.clone())(err.into()))?;
     let file = std::fs::File::open(&copy).map_err(io_failed(what.clone()))?;
     if crate::sha256_reader(&file).map_err(io_failed(what))? != asset.sha256() {
         return Err(Error::Download(format!(

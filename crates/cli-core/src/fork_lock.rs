@@ -11,7 +11,8 @@
 //!
 //! So sb-exec starts every child under [`forking`] (shared: children
 //! start side by side), and code that writes a file sb then runs opens,
-//! writes and closes it under [`writing`] (exclusive). No fork then
+//! writes and closes it under [`writing`] (exclusive; a copy of a local
+//! file through [`copy_to_program`]). No fork then
 //! copies a descriptor table holding such a handle: one taken before the
 //! handle was opened can't hold it, and none is taken until it is closed.
 //! That holds for every child sb starts, since clippy sends every spawn in
@@ -48,6 +49,8 @@
 //! itself), and keeps to the open, the writes and the close: a sync of
 //! the file reopens it after.
 
+use std::fs::File;
+use std::io;
 use std::sync::{PoisonError, RwLock};
 
 /// Shared while a child starts, exclusive while a program is written.
@@ -67,6 +70,52 @@ pub fn forking<T>(spawn: impl FnOnce() -> T) -> T {
 pub fn writing<T>(write: impl FnOnce() -> T) -> T {
     let _exclusive = LOCK.write().unwrap_or_else(PoisonError::into_inner);
     write()
+}
+
+/// Why [`copy_to_program`] failed: the program's file couldn't be opened,
+/// or the copy into it failed part way (the file then exists, part
+/// written, unless what `open` returned beside it removes it when
+/// dropped).
+#[derive(Debug, thiserror::Error)]
+pub enum CopyError {
+    /// `open`'s error.
+    #[error(transparent)]
+    Open(io::Error),
+    /// The read of `from` or the write to the file.
+    #[error(transparent)]
+    Copy(io::Error),
+}
+
+impl From<CopyError> for io::Error {
+    fn from(err: CopyError) -> Self {
+        match err {
+            CopyError::Open(err) | CopyError::Copy(err) => err,
+        }
+    }
+}
+
+/// `from` copied into a program's file that `open` makes, the file
+/// opened, written and closed under [`writing`]: what `open` returned
+/// beside it (a temporary file's path, say), and the bytes copied. `from`
+/// is read under the lock too, so it is a local file already whole (a
+/// download, a decompression's scratch file): a network read or a
+/// decompression there would hold every child start back as long. On a
+/// failed copy what `open` returned is dropped, under the lock.
+///
+/// # Errors
+///
+/// [`CopyError::Open`] when `open` fails, [`CopyError::Copy`] when the
+/// copy does.
+pub fn copy_to_program<T>(
+    from: &mut impl io::Read,
+    open: impl FnOnce() -> io::Result<(File, T)>,
+) -> Result<(T, u64), CopyError> {
+    writing(|| {
+        let (mut file, kept) = open().map_err(CopyError::Open)?;
+        let copied = io::copy(from, &mut file).map_err(CopyError::Copy)?;
+        drop(file);
+        Ok((kept, copied))
+    })
 }
 
 /// The unit tests that take [`LOCK`]'s exclusive side or look at its
@@ -128,6 +177,59 @@ mod tests {
             "one child's start held another's back"
         );
         assert_eq!(forking(|| 3), 3);
+    }
+
+    /// A reader that checks, on each read, that no child can start, and
+    /// then fails or gives its bytes.
+    struct Checked<'a>(&'a [u8], bool);
+
+    impl io::Read for Checked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            assert!(refused(&LOCK.try_read()), "read outside the lock");
+            if self.1 {
+                return Err(io::Error::other("cut"));
+            }
+            self.0.read(buf)
+        }
+    }
+
+    /// The open, the copy and the close all happen under the lock, and
+    /// the lock is free again after.
+    #[test]
+    fn a_program_is_opened_copied_and_closed_under_the_lock() {
+        let _one = one_at_a_time();
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("program");
+        let (kept, copied) = copy_to_program(&mut Checked(b"the program", false), || {
+            assert!(refused(&LOCK.try_read()), "opened outside the lock");
+            Ok((File::create(&path)?, "kept"))
+        })
+        .expect("copied");
+        assert_eq!((kept, copied), ("kept", 11));
+        assert_eq!(std::fs::read(&path).expect("read"), b"the program");
+        assert_eq!(forking(|| 6), 6);
+    }
+
+    /// A failed open and a failed copy are told apart, and on a failed
+    /// copy what `open` returned is dropped.
+    #[test]
+    fn a_failed_open_and_a_failed_copy_are_told_apart() {
+        let _one = one_at_a_time();
+        let dir = tempfile::tempdir().expect("dir");
+        let opened = copy_to_program(&mut Checked(b"", false), || {
+            Ok((File::open(dir.path().join("missing"))?, ()))
+        });
+        std::assert_matches!(opened, Err(CopyError::Open(_)));
+        let dropped = std::rc::Rc::new(());
+        let kept = std::rc::Rc::clone(&dropped);
+        let copied = copy_to_program(&mut Checked(b"", true), || {
+            Ok((File::create(dir.path().join("program"))?, kept))
+        });
+        let Err(CopyError::Copy(err)) = copied else {
+            panic!("not a failed copy");
+        };
+        assert_eq!(io::Error::from(CopyError::Copy(err)).to_string(), "cut");
+        assert_eq!(std::rc::Rc::strong_count(&dropped), 1, "kept, not dropped");
     }
 
     #[test]
