@@ -657,6 +657,16 @@ class CheckFastTest(GuardTestCase):
             any(c.tool == "zizmor" for c in r_schema.calls), r_schema.output
         )
 
+    def test_untracked_dash_prefixed_file_reaches_gitleaks(self) -> None:
+        res = check_run(
+            "fast", work={"-v": "an invented SECRET in an untracked file\n"}
+        )
+        self.assert_passes(res, "fast")
+        self.assertIn(
+            "an invented SECRET in an untracked file",
+            res.gitleaks_input or "",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

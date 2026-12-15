@@ -625,7 +625,11 @@ main() {
   # The push's earlier commit, as ci.yml reads it (`github.event.before`).
   before=$(git rev-parse --verify --quiet "$base^{commit}") || die "--base $base is not a commit"
   git diff --binary --no-ext-diff --no-textconv HEAD -- >"$tree/worktree.patch" || die "could not save the tree's changes"
-  git ls-files -z --others --exclude-standard | tar --null --no-recursion -T - -cf "$tree/untracked.tar" ||
+  # --verbatim-files-from: every name, one that starts with `-` too, is a
+  # file, never an option; GNU tar 1.34 reads --null's names so already,
+  # and the flag says it (GNU tar's manual, "--verbatim-files-from").
+  git ls-files -z --others --exclude-standard |
+    tar --null --verbatim-files-from --no-recursion -T - -cf "$tree/untracked.tar" ||
     die "could not save the untracked files"
   echo "ci-rehearsal: $rev with the working tree's changes ($(stat -c %s "$tree/worktree.patch") bytes of patch," \
     "$(tar -tf "$tree/untracked.tar" | wc -l) untracked files), pushed over $before"

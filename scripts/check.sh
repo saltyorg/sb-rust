@@ -570,7 +570,9 @@ fast() {
   python3 scripts/floor-guard.py --base "$base"
   step "secrets (gitleaks, redacted)"
   need gitleaks
-  { git diff "${diff_flags[@]}" "$base" --; git ls-files -z --others --exclude-standard | xargs -0 -r cat; } |
+  # `cat --`: an untracked file named `-v` is a file to read, not an
+  # option.
+  { git diff "${diff_flags[@]}" "$base" --; git ls-files -z --others --exclude-standard | xargs -0 -r cat --; } |
     gitleaks stdin --redact --no-banner --log-level error
 }
 
