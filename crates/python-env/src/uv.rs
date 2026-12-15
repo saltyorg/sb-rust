@@ -283,14 +283,8 @@ async fn install(step: &mut Step, env: &Env<'_>, token: &CancellationToken) -> R
     let (from, into) = (archive.path().to_path_buf(), staging.path().to_path_buf());
     // The run's span goes along (cli-core's `spawn`).
     let staged = sb_cli_core::spawn::blocking(move || {
-        let mut staged = Vec::with_capacity(NAMES.len());
-        for name in NAMES {
-            let path = into.join(name);
-            extract(&from, name, &path, MAX_BINARY)
-                .map_err(|cause| UvError::Extract { name, cause })?;
-            staged.push(path);
-        }
-        Ok::<_, UvError>(staged)
+        extract(&from, &NAMES, &into, MAX_BINARY)?;
+        Ok::<_, UvError>(NAMES.map(|name| into.join(name)))
     })
     .await
     // A panic in the extraction is resumed here, as `JoinError::into_panic`'s
@@ -351,11 +345,15 @@ fn io_failed(what: impl Into<String>) -> impl FnOnce(io::Error) -> UvError {
     move |cause| UvError::Io { what, cause }
 }
 
-/// The first entry of the gzip'd tar at `archive` named `name` or ending
-/// in `/<name>`, written to `staged` (created here, 0755), never to the
-/// entry's own path: a regular file of 1 to `max` bytes, its written size
-/// its entry's (sb-go's `extractUVBinary`). Read with flate2's
-/// `MultiGzDecoder` (Go's `gzip.Reader` reads concatenated members too,
+/// For each of `names`, the first entry of the gzip'd tar at `archive`
+/// named `name` or ending in `/<name>`, written to `staging/<name>`
+/// (created here, 0755), never to the entry's own path: a regular file
+/// of 1 to `max` bytes, its written size its entry's (sb-go's
+/// `extractUVBinary`). One pass over the archive takes them all, in the
+/// archive's order; an error names the binary it is about, and one that
+/// comes before an entry (opening, reading) the first still missing, as
+/// a pass of its own would. Read with flate2's `MultiGzDecoder` (Go's
+/// `gzip.Reader` reads concatenated members too,
 /// <https://docs.rs/flate2/1.1.10/flate2/read/struct.MultiGzDecoder.html>)
 /// and tar's `Archive::entries`
 /// (<https://docs.rs/tar/0.4.46/tar/struct.Archive.html#method.entries>),
@@ -363,11 +361,16 @@ fn io_failed(what: impl Into<String>) -> impl FnOnce(io::Error) -> UvError {
 /// (<https://docs.rs/tar/0.4.46/tar/struct.Entry.html#method.path_bytes>).
 fn extract(
     archive: &Path,
-    name: &'static str,
-    staged: &Path,
+    names: &[&'static str],
+    staging: &Path,
     max: u64,
-) -> Result<(), ExtractError> {
-    let file = File::open(archive).map_err(ExtractError::Open)?;
+) -> Result<(), UvError> {
+    let mut missing = names.to_vec();
+    let Some(&first) = missing.first() else {
+        return Ok(());
+    };
+    let failed = |name, cause| UvError::Extract { name, cause };
+    let file = File::open(archive).map_err(|cause| failed(first, ExtractError::Open(cause)))?;
     let mut gzip = flate2::read::MultiGzDecoder::new(file);
     // The header is parsed when the decoder is made; a bad one shows as
     // no header, its error on the first read
@@ -377,58 +380,84 @@ fn extract(
             .read(&mut [0])
             .err()
             .unwrap_or_else(|| io::Error::other("invalid gzip header"));
-        return Err(ExtractError::Gzip(cause));
+        return Err(failed(first, ExtractError::Gzip(cause)));
     }
-    let suffix = format!("/{name}");
     let mut tar = tar::Archive::new(gzip);
-    for entry in tar.entries().map_err(ExtractError::Read)? {
-        let mut entry = entry.map_err(ExtractError::Read)?;
-        let path = entry.path_bytes();
-        if *path != *name.as_bytes() && !path.ends_with(suffix.as_bytes()) {
+    let entries = tar
+        .entries()
+        .map_err(|cause| failed(first, ExtractError::Read(cause)))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|cause| failed(missing[0], ExtractError::Read(cause)))?;
+        let found = {
+            let path = entry.path_bytes();
+            missing.iter().position(|name| {
+                *path == *name.as_bytes()
+                    || path
+                        .strip_suffix(name.as_bytes())
+                        .is_some_and(|dir| dir.ends_with(b"/"))
+            })
+        };
+        let Some(at) = found else {
             continue;
+        };
+        let name = missing.remove(at);
+        write_entry(&mut entry, name, &staging.join(name), max)
+            .map_err(|cause| failed(name, cause))?;
+        if missing.is_empty() {
+            return Ok(());
         }
-        if !entry.header().entry_type().is_file() {
-            return Err(ExtractError::NotRegular { name });
-        }
-        let size = entry.size();
-        if size == 0 || size > max {
-            return Err(ExtractError::Size { name, size });
-        }
-        // Why not tar's `Entry::unpack`
-        // (<https://docs.rs/tar/0.4.46/tar/struct.Entry.html#method.unpack>):
-        // it takes the archive's mode, replaces an existing file, sets the
-        // mtime and has no text with the two sizes sb-go's mismatch names.
-        // Opened, written and closed under cli-core's fork lock, so no
-        // child sb starts meanwhile holds it open when its probe runs it
-        // (ETXTBSY, `fork_lock`). tar's entry reader stops at its size, so
-        // only a short read can differ (sb-go reads `size + 1` to catch a
-        // longer one).
-        let written = sb_cli_core::fork_lock::writing(|| {
-            let mut out = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o755)
-                .open(staged)
-                .map_err(|cause| ExtractError::Create { name, cause })?;
-            io::copy(&mut entry, &mut out).map_err(ExtractError::Write)
-        })?;
-        // Synced through a handle of its own, so the sync holds no child
-        // back: a read-only handle can be synced on Linux (fsync(2),
-        // HISTORY: a writable one is System V Release 4's rule, "forbidden
-        // by POSIX", <https://man7.org/linux/man-pages/man2/fsync.2.html>).
-        File::open(staged)
-            .and_then(|out| out.sync_all())
-            .map_err(ExtractError::Sync)?;
-        if written != size {
-            return Err(ExtractError::Mismatch {
-                name,
-                expected: size,
-                written,
-            });
-        }
-        return Ok(());
     }
-    Err(ExtractError::NotFound { name })
+    let name = missing[0];
+    Err(failed(name, ExtractError::NotFound { name }))
+}
+
+/// `entry`, named `name`, written to `staged`, with its checks.
+fn write_entry<R: io::Read>(
+    entry: &mut tar::Entry<'_, R>,
+    name: &'static str,
+    staged: &Path,
+    max: u64,
+) -> Result<(), ExtractError> {
+    if !entry.header().entry_type().is_file() {
+        return Err(ExtractError::NotRegular { name });
+    }
+    let size = entry.size();
+    if size == 0 || size > max {
+        return Err(ExtractError::Size { name, size });
+    }
+    // Why not tar's `Entry::unpack`
+    // (<https://docs.rs/tar/0.4.46/tar/struct.Entry.html#method.unpack>):
+    // it takes the archive's mode, replaces an existing file, sets the
+    // mtime and has no text with the two sizes sb-go's mismatch names.
+    // Opened, written and closed under cli-core's fork lock, so no
+    // child sb starts meanwhile holds it open when its probe runs it
+    // (ETXTBSY, `fork_lock`). tar's entry reader stops at its size, so
+    // only a short read can differ (sb-go reads `size + 1` to catch a
+    // longer one).
+    let written = sb_cli_core::fork_lock::writing(|| {
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(staged)
+            .map_err(|cause| ExtractError::Create { name, cause })?;
+        io::copy(entry, &mut out).map_err(ExtractError::Write)
+    })?;
+    // Synced through a handle of its own, so the sync holds no child
+    // back: a read-only handle can be synced on Linux (fsync(2),
+    // HISTORY: a writable one is System V Release 4's rule, "forbidden
+    // by POSIX", <https://man7.org/linux/man-pages/man2/fsync.2.html>).
+    File::open(staged)
+        .and_then(|out| out.sync_all())
+        .map_err(ExtractError::Sync)?;
+    if written != size {
+        return Err(ExtractError::Mismatch {
+            name,
+            expected: size,
+            written,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -503,6 +532,16 @@ mod tests {
         tar.into_inner().expect("tar").finish().expect("gzip")
     }
 
+    /// The extraction's cause, for `name` only: the binary it names is
+    /// checked by the caller.
+    fn cause(result: Result<(), UvError>, name: &str) -> Result<(), ExtractError> {
+        match result {
+            Ok(()) => Ok(()),
+            Err(UvError::Extract { name: named, cause }) if named == name => Err(cause),
+            Err(other) => panic!("not an extraction of {name}: {other}"),
+        }
+    }
+
     /// `bytes` as an archive in a temporary directory, and `name`
     /// extracted from it to `staged` there (cap 16 bytes): the result and
     /// what was written.
@@ -510,10 +549,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("uv.tar.gz");
         std::fs::write(&path, bytes).expect("archive");
-        let staged = dir.path().join("staging").join(name);
-        std::fs::create_dir(staged.parent().expect("parent")).expect("staging");
-        let result = extract(&path, name, &staged, 16);
-        let written = std::fs::read(&staged).ok();
+        let staging = dir.path().join("staging");
+        std::fs::create_dir(&staging).expect("staging");
+        let result = cause(extract(&path, &[name], &staging, 16), name);
+        let written = std::fs::read(staging.join(name)).ok();
         (result, written)
     }
 
@@ -570,7 +609,7 @@ mod tests {
         std::fs::write(&path, bytes).expect("archive");
         let staging = dir.path().join("staging");
         std::fs::create_dir(&staging).expect("staging");
-        extract(&path, "uv", &staging.join("uv"), 16).expect("extracted");
+        extract(&path, &["uv"], &staging, 16).expect("extracted");
         assert_eq!(std::fs::read(staging.join("uv")).expect("staged"), b"evil");
         assert!(!dir.path().join("uv").exists());
     }
@@ -671,8 +710,11 @@ mod tests {
         let err = result.expect_err("not gzip").to_string();
         assert!(err.starts_with("error creating gzip reader: "), "{err}");
         let dir = tempfile::tempdir().expect("dir");
-        let err = extract(&dir.path().join("gone"), "uv", &dir.path().join("uv"), 16)
-            .expect_err("missing");
+        let err = cause(
+            extract(&dir.path().join("gone"), &["uv"], dir.path(), 16),
+            "uv",
+        )
+        .expect_err("missing");
         assert!(
             err.to_string().starts_with("error opening tarball: "),
             "{err}"
@@ -688,7 +730,7 @@ mod tests {
         std::fs::write(&path, archive(&[Entry::File("d/uv", b"uv")])).expect("archive");
         let staged = dir.path().join("uv");
         std::fs::write(&staged, "already").expect("existing");
-        let err = extract(&path, "uv", &staged, 16).expect_err("exists");
+        let err = cause(extract(&path, &["uv"], dir.path(), 16), "uv").expect_err("exists");
         assert!(
             err.to_string()
                 .starts_with("error opening staged uv binary: "),
@@ -706,9 +748,122 @@ mod tests {
         let path = dir.path().join("uv.tar.gz");
         std::fs::write(&path, archive(&[Entry::File("d/uv", b"uv")])).expect("archive");
         let staged = dir.path().join("uv");
-        let (from, into) = (path, staged.clone());
-        sb_cli_core::testing::waits_for_a_fork(move || extract(&from, "uv", &into, 16))
+        let (from, into) = (path, dir.path().to_path_buf());
+        sb_cli_core::testing::waits_for_a_fork(move || extract(&from, &["uv"], &into, 16))
             .expect("extract");
         assert_eq!(std::fs::read(&staged).expect("staged"), b"uv");
+    }
+
+    /// uv and uvx come from one pass over the archive: it is opened once
+    /// (inotify's `IN_OPEN` on it,
+    /// <https://docs.rs/rustix/1.1.6/rustix/fs/inotify/index.html>), and
+    /// both are written, whichever comes first in it.
+    #[test]
+    fn both_binaries_come_from_one_pass() {
+        use rustix::fs::inotify;
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("uv.tar.gz");
+        let bytes = archive(&[
+            Entry::Dir("uv-x86_64-unknown-linux-gnu/"),
+            Entry::File("uv-x86_64-unknown-linux-gnu/uvx", b"the uvx"),
+            Entry::File("uv-x86_64-unknown-linux-gnu/uv", b"the uv"),
+        ]);
+        std::fs::write(&path, bytes).expect("archive");
+        let watcher = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)
+            .expect("inotify");
+        // Closes too: inotify merges an event identical to the last one
+        // unread, so two opens in a row would read as one.
+        inotify::add_watch(
+            &watcher,
+            &path,
+            inotify::WatchFlags::OPEN | inotify::WatchFlags::CLOSE_NOWRITE,
+        )
+        .expect("watch");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir(&staging).expect("staging");
+        extract(&path, &NAMES, &staging, 16).expect("extracted");
+        assert_eq!(std::fs::read(staging.join("uv")).expect("uv"), b"the uv");
+        assert_eq!(std::fs::read(staging.join("uvx")).expect("uvx"), b"the uvx");
+        let mut buf = [std::mem::MaybeUninit::uninit(); 1024];
+        let mut events = inotify::Reader::new(&watcher, &mut buf);
+        let mut opens = 0;
+        loop {
+            match events.next() {
+                Ok(event) if event.events().contains(inotify::ReadFlags::OPEN) => opens += 1,
+                Ok(_) => {}
+                Err(rustix::io::Errno::AGAIN) => break,
+                Err(err) => panic!("inotify read: {err}"),
+            }
+        }
+        assert_eq!(opens, 1, "the archive is read once");
+    }
+
+    /// An archive with uv and no uvx: uv is written, and the error names
+    /// uvx.
+    #[test]
+    fn a_missing_uvx_beside_uv_is_named() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("uv.tar.gz");
+        std::fs::write(&path, archive(&[Entry::File("d/uv", b"uv")])).expect("archive");
+        let err = extract(&path, &NAMES, dir.path(), 16).expect_err("no uvx");
+        assert_eq!(
+            err.to_string(),
+            "error extracting uvx binary: uvx binary not found in tarball"
+        );
+        assert_eq!(std::fs::read(dir.path().join("uv")).expect("uv"), b"uv");
+        // Neither: the first missing one, uv, is named.
+        let empty = dir.path().join("empty.tar.gz");
+        std::fs::write(&empty, archive(&[Entry::File("d/other", b"x")])).expect("archive");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir(&staging).expect("staging");
+        let err = extract(&empty, &NAMES, &staging, 16).expect_err("neither");
+        assert_eq!(
+            err.to_string(),
+            "error extracting uv binary: uv binary not found in tarball"
+        );
+    }
+
+    /// Each binary's own checks name it in a pass over both: an oversized
+    /// uvx after a good uv, and a stream cut inside uvx's data.
+    #[test]
+    fn each_binarys_failure_names_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("uv.tar.gz");
+        let over = [7u8; 17];
+        std::fs::write(
+            &path,
+            archive(&[Entry::File("d/uv", b"uv"), Entry::File("d/uvx", &over)]),
+        )
+        .expect("archive");
+        let err = extract(&path, &NAMES, dir.path(), 16).expect_err("oversized");
+        assert_eq!(
+            err.to_string(),
+            "error extracting uvx binary: uvx archive entry has invalid size 17"
+        );
+        assert!(!dir.path().join("uvx").exists());
+        // Stored deflate blocks keep the tar's bytes in place: gzip's
+        // 10-byte header, the block's 5, uv's header and padded data
+        // (1024), uvx's header (512), then 8 of uvx's 16 bytes.
+        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+        let mut tar = tar::Builder::new(gzip);
+        for name in ["d/uv", "d/uvx"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(16);
+            header.set_mode(0o755);
+            tar.append_data(&mut header, name, [b'x'; 16].as_slice())
+                .expect("entry");
+        }
+        let whole = tar.into_inner().expect("tar").finish().expect("gzip");
+        let cut = dir.path().join("cut.tar.gz");
+        std::fs::write(&cut, &whole[..10 + 5 + 1024 + 512 + 8]).expect("archive");
+        let staging = dir.path().join("staging");
+        std::fs::create_dir(&staging).expect("staging");
+        let err = extract(&cut, &NAMES, &staging, 16)
+            .expect_err("cut")
+            .to_string();
+        assert!(
+            err.starts_with("error extracting uvx binary: error writing uv binary: "),
+            "{err}"
+        );
     }
 }
