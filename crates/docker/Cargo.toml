@@ -26,6 +26,9 @@ http.workspace = true
 hyper-util.workspace = true
 hyperlocal.workspace = true
 http-body-util.workspace = true
+# The body's own error, hyper's, turned into bollard's as its list call
+# turns it (`slim`).
+hyper.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

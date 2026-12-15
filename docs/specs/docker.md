@@ -987,6 +987,11 @@ overrides.
     declined `_ping`). Outputs are byte-identical on Docker 29 and 28.
     A field no row reads is no longer parsed, so an entry bollard's
     model would refuse for one of those fields is listed.
+    *Amended 2026-12-15:* the request timeout covers the answer's head
+    and its whole body, so a daemon that stalls after its head ends the
+    read as a late head does; the body is read up to 64 MiB (some 13,000
+    entries) and a longer one is refused, not cut, since a cut list can't
+    be read. A body cut short is bollard's own error for it.
 
 ## Decisions (maintainer, 2026-11-30: scripted output)
 

@@ -15,14 +15,15 @@
 //! `Docker::connect_with_unix`: hyper-util's legacy `Client` on
 //! hyperlocal's `UnixConnector`,
 //! <https://docs.rs/hyperlocal/0.9.1/hyperlocal/struct.UnixConnector.html>),
-//! at the daemon's request version, with bollard's request timeout and
-//! bollard's own error for each failure (its `Docker::process_request`
-//! and `decode_response`). The entry is mapped into bollard's
+//! at the daemon's request version, with bollard's request timeout (over
+//! the body too, which is capped) and bollard's own error for each
+//! failure (its `Docker::process_request` and `decode_response`). The entry is mapped into bollard's
 //! `ContainerSummary`, so the rows are built as before. A daemon on
 //! `tcp://` or `http://` is listed through bollard's model: Saltbox's
 //! daemon is on its socket.
 
 use std::collections::HashMap;
+use std::io;
 use std::time::Duration;
 
 use bollard::ClientVersion;
@@ -31,6 +32,7 @@ use bollard::models::{
     ContainerSummary, ContainerSummaryHealth, ContainerSummaryStateEnum, PortSummary,
 };
 use http_body_util::BodyExt as _;
+use http_body_util::{LengthLimitError, Limited};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use serde::Deserialize;
@@ -132,6 +134,25 @@ fn service_labels<'de, D: serde::Deserializer<'de>>(
     de.deserialize_any(Labels)
 }
 
+/// The list's cap: an entry is about 5 KB (above), so some 13,000
+/// containers, the 64 MiB motd's qBittorrent reads a whole list up to. A
+/// cut list can't be read, so a longer one is refused, as sb-config's
+/// `body_within` refuses one, not cut as its `body` and the control
+/// client's `body` cut a text they show in part. Why not read it without
+/// a cap, as bollard's list does: the answer is held in memory whole.
+const MAX_LIST: usize = 64 << 20;
+
+/// `cap` in words: whole MiB as MiB, anything else in bytes. Why not
+/// indicatif's `BinaryBytes`: it prints "1.00 MiB" and "1000 B", which
+/// would change the text sb shows today.
+fn limit(cap: usize) -> String {
+    if cap >= 1 << 20 && cap.is_multiple_of(1 << 20) {
+        format!("{} MiB", cap >> 20)
+    } else {
+        format!("{cap} bytes")
+    }
+}
+
 /// A daemon's error body (bollard's `DockerServerErrorMessage`).
 #[derive(Deserialize)]
 struct Message {
@@ -140,7 +161,8 @@ struct Message {
 
 /// Every container (`all=true`, `size=false`: bollard's query), from the
 /// daemon on the Unix socket at `socket`, asked at API `version`, its
-/// answer's head awaited for at most `timeout`: as bollard's
+/// whole answer awaited for at most `timeout` and read up to 64 MiB: as
+/// bollard's
 /// `list_containers` gives them, but for the
 /// fields no row reads.
 ///
@@ -148,11 +170,22 @@ struct Message {
 ///
 /// bollard's error for each failure, as its own list call returns it: the
 /// connection's or the request's, a timeout, the daemon's answer other
-/// than a success (its status and message), or a body that isn't the list.
+/// than a success (its status and message), or a body that isn't the list;
+/// an I/O error for a body past the cap.
 pub(crate) async fn entries(
     socket: &str,
     version: &ClientVersion,
     timeout: Duration,
+) -> Result<Vec<ContainerSummary>, Error> {
+    entries_within(socket, version, timeout, MAX_LIST).await
+}
+
+/// [`entries`], the body read up to `cap` bytes.
+async fn entries_within(
+    socket: &str,
+    version: &ClientVersion,
+    timeout: Duration,
+    cap: usize,
 ) -> Result<Vec<ContainerSummary>, Error> {
     let mut builder = Client::builder(TokioExecutor::new());
     builder.pool_max_idle_per_host(0);
@@ -163,12 +196,44 @@ pub(crate) async fn entries(
     );
     let request =
         http::Request::get(http::Uri::from(uri)).body(bollard::body_full(Vec::new().into()))?;
-    let response = match tokio::time::timeout(timeout, client.request(request)).await {
+    // The head and the whole body under one timeout, the body cut off
+    // past `cap` by http-body-util's `Limited`
+    // (<https://docs.rs/http-body-util/0.1.5/http_body_util/struct.Limited.html>):
+    // a daemon that stalls after its head, or sends without end, ends the
+    // read as a late head does.
+    // A body error other than the cap's is hyper's, which bollard turns
+    // into its own `HyperResponseError`, as its list call would.
+    let answer = async {
+        let response = client.request(request).await?;
+        let status = response.status();
+        let body = Limited::new(response.into_body(), cap)
+            .collect()
+            .await
+            .map_err(|err| {
+                if err.is::<LengthLimitError>() {
+                    let what = if status.is_success() {
+                        "the container list"
+                    } else {
+                        "the daemon's error answer"
+                    };
+                    Error::from(io::Error::other(format!(
+                        "{what} is larger than {}",
+                        limit(cap)
+                    )))
+                } else {
+                    match err.downcast::<hyper::Error>() {
+                        Ok(err) => Error::from(*err),
+                        Err(err) => Error::from(io::Error::other(err)),
+                    }
+                }
+            })?
+            .to_bytes();
+        Ok::<_, Error>((status, body))
+    };
+    let (status, body) = match tokio::time::timeout(timeout, answer).await {
         Ok(answer) => answer?,
         Err(_) => return Err(Error::RequestTimeoutError),
     };
-    let status = response.status();
-    let body = response.into_body().collect().await?.to_bytes();
     if !(status.is_success()
         || status == http::StatusCode::NOT_MODIFIED
         || status == http::StatusCode::SWITCHING_PROTOCOLS)
@@ -373,5 +438,112 @@ mod tests {
             none.starts_with("Error in the hyper legacy client: "),
             "{none}"
         );
+    }
+
+    /// A daemon that sends its answer's head and then nothing: the body's
+    /// read ends at the timeout, as bollard's timeout.
+    #[tokio::test]
+    async fn a_body_that_stalls_after_the_head_is_a_timeout() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let dir = tempfile::tempdir().expect("dir");
+        let socket = dir.path().join("stall.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut buf).await.expect("request");
+                assert_ne!(read, 0, "the request ended early");
+                request.extend_from_slice(&buf[..read]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n[")
+                .await
+                .expect("head");
+            // The connection stays open, the rest of the body never sent.
+            std::future::pending::<()>().await;
+            drop(stream);
+        });
+        let socket = socket.display().to_string();
+        let read = entries(
+            &socket,
+            bollard::API_DEFAULT_VERSION,
+            Duration::from_millis(200),
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("the read ended at its own timeout");
+        assert!(
+            matches!(ended, Err(Error::RequestTimeoutError)),
+            "{ended:?}"
+        );
+    }
+
+    /// A body the daemon cuts short is bollard's own error for it, as its
+    /// list call returns it, not an I/O error.
+    #[tokio::test]
+    async fn a_body_cut_short_is_bollards_error() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let dir = tempfile::tempdir().expect("dir");
+        let socket = dir.path().join("cut.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut buf).await.expect("request");
+                assert_ne!(read, 0, "the request ended early");
+                request.extend_from_slice(&buf[..read]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n[")
+                .await
+                .expect("head");
+            // Closed with the body 99 bytes short.
+        });
+        let socket = socket.display().to_string();
+        let ended = entries(&socket, bollard::API_DEFAULT_VERSION, TIMEOUT).await;
+        assert!(
+            matches!(ended, Err(Error::HyperResponseError { .. })),
+            "{ended:?}"
+        );
+    }
+
+    /// A list past the cap is refused, saying so; one at the cap is read.
+    #[tokio::test]
+    async fn a_list_past_the_cap_is_refused() {
+        const LIST: &str = r#"[{"Id": "x"}]"#;
+        let version = ClientVersion {
+            major_version: 1,
+            minor_version: 52,
+        };
+        let server = answering(StatusCode::OK, LIST);
+        let at = entries_within(&server.socket, &version, TIMEOUT, LIST.len())
+            .await
+            .expect("at the cap");
+        assert_eq!(at[0].id.as_deref(), Some("x"));
+        let past = entries_within(&server.socket, &version, TIMEOUT, LIST.len() - 1)
+            .await
+            .expect_err("past the cap")
+            .to_string();
+        assert_eq!(
+            past,
+            format!("the container list is larger than {} bytes", LIST.len() - 1)
+        );
+        let server = answering(StatusCode::INTERNAL_SERVER_ERROR, r#"{"message": "boom"}"#);
+        let past = entries_within(&server.socket, &version, TIMEOUT, 4)
+            .await
+            .expect_err("past the cap")
+            .to_string();
+        assert_eq!(past, "the daemon's error answer is larger than 4 bytes");
+        assert_eq!(
+            limit(MAX_LIST),
+            "64 MiB",
+            "a whole number of MiB reads as MiB"
+        );
+        assert_eq!(limit(0), "0 bytes");
+        assert_eq!(limit((3 << 20) + 1), "3145729 bytes");
     }
 }

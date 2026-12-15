@@ -38,6 +38,10 @@ are tagged `X.Y.Z-rc.N`.
 - **`sb motd --share`** masks a host name in an error's URL
   (`https://[HOST]/v1`) and an e-mail domain (`admin@[HOST]`), which
   stayed shown.
+- **Docker's container list** (`sb docker ps`, motd's Docker and Traefik
+  lines, the log picker) ends at the request timeout when the daemon
+  stalls part way through its answer, and refuses a list larger than
+  64 MiB instead of reading it without a limit.
 
 ## [1.0.0] - 2026-12-15
 

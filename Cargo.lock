@@ -3368,6 +3368,7 @@ dependencies = [
  "futures-util",
  "http",
  "http-body-util",
+ "hyper",
  "hyper-util",
  "hyperlocal",
  "indicatif",
