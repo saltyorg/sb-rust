@@ -574,3 +574,14 @@ async fn a_token_that_cant_be_a_header_is_the_error_line() {
     );
     assert_eq!(fake.seen().len(), 0);
 }
+
+/// A credential with characters beyond ASCII (UTF-8 in motd.yml) is a
+/// header of its bytes, as sb-go's net/http sends it, whatever http's
+/// string constructors accept; it stays sensitive.
+#[test]
+fn a_credential_beyond_ascii_is_a_header_of_its_bytes() {
+    let header = secret_header("jf token é").expect("a header");
+    assert_eq!(header.as_bytes(), "jf token é".as_bytes());
+    assert!(header.is_sensitive());
+    assert_eq!(format!("{header:?}"), "Sensitive");
+}

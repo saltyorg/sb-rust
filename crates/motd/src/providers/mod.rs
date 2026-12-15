@@ -265,15 +265,20 @@ impl Shared {
 
 /// `value`, a credential, as a header value that never shows in debug
 /// output (`HeaderValue::set_sensitive`,
-/// <https://docs.rs/http/1.5.0/http/header/struct.HeaderValue.html#method.set_sensitive>,
-/// as reqwest's `basic_auth` marks its own).
+/// <https://docs.rs/http/1.6.0/http/header/struct.HeaderValue.html#method.set_sensitive>,
+/// as reqwest's `basic_auth` marks its own). Built with
+/// `HeaderValue::from_bytes`, which keeps bytes beyond ASCII as opaque
+/// field bytes, so a credential with UTF-8 in motd.yml is sent as sb-go's
+/// net/http sends it. http 1.6's string constructors refuse those bytes
+/// (<https://docs.rs/http/1.6.0/http/header/struct.HeaderValue.html#method.from_bytes>).
 ///
 /// # Errors
 ///
-/// sb-go's request error when the value can't be a header.
+/// sb-go's request error when the value can't be a header (a control
+/// character).
 pub fn secret_header(value: &str) -> Result<HeaderValue, String> {
-    let mut header =
-        HeaderValue::from_str(value).map_err(|err| format!("failed to create request: {err}"))?;
+    let mut header = HeaderValue::from_bytes(value.as_bytes())
+        .map_err(|err| format!("failed to create request: {err}"))?;
     header.set_sensitive(true);
     Ok(header)
 }
