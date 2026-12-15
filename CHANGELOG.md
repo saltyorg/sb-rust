@@ -60,6 +60,10 @@ are tagged `X.Y.Z-rc.N`.
   the tags go as one `--tags=<tags>` argument, which the `Executing
   Ansible playbook with command:` line shows. `sb setup`'s clone puts
   `--` before the repository's URL.
+- **`sb update`, `sb update-venv` and the reinstall commands** fail the
+  build when `/srv/ansible/releases` or `/srv/python/releases` is a link,
+  instead of making the new release wherever it points; a release
+  replaced while uv works in it fails the build too.
 - **The Ansible command wrappers** in `/usr/local/bin` are written only
   for the virtual environment's own commands (`ansible*`, `certbot`,
   `apprise`) with plain names; another `ansible*` program is skipped

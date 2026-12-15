@@ -266,7 +266,15 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
    could swap it), and each file is read beneath it. A failure to write
    it goes to the run log only.
 8. **Step "Creating Ansible virtual environment":** `uv venv --python <py>
-   --no-project --no-python-downloads <gen>/venv`.
+   --no-project --no-python-downloads <gen>/venv`. The generation's
+   directory, the Python release's (step 7) and a legacy venv's (step
+   13) are made through a handle on their `releases/`, opened without
+   following a link: a `releases/` that is a link is refused before
+   anything is made in it (`<path> is not a directory`; difference 20).
+   uv then works on their paths; before the manifest is written (step
+   11), each path made for this build must still name the directory made
+   (`lstat`'s device and inode against the held handle's `fstat`), or the
+   build fails: `<path> was replaced during the build`.
 9. **Step "Syncing hashed Saltbox requirements":** `uv pip sync
    --no-progress --python <gen>/venv/bin/python3 --require-hashes
    [--no-cache] <lock>`, streamed into the step. `--no-cache` whenever
@@ -332,7 +340,9 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
     touched (Saltbox's `python` role installs there too). The manifests
     directory keeps only the kept release's (decision 25). A `releases/`
     that is a link or a file is refused, `releases <path> is not a
-    directory`, never listed or emptied (difference 20). After a
+    directory`, never listed or emptied (difference 20); each is opened
+    once and listed and emptied through that handle, as a failed build's
+    leftovers are removed (step 17). After a
     rebuild it is the step **"Cleaning up old environments"** (done
     "Old environments cleaned up"; decision 23): its error, `clean old
     Ansible generations: <cause>`, shows in that step.
@@ -665,7 +675,14 @@ moved), so `ops` callers and the tests can read them.
     file check, and no Python release manifest.
 20. **A linked `releases/` is refused** by the cleanup (step 15; from
     decision 25's security review): sb-go's `removeUnretainedDirectories`
-    listed through the link and removed what it found there.
+    listed through the link and removed what it found there. *Amended
+    2026-12-15:* the build and the activation refuse it too, before
+    anything is made in it (step 8), where sb-go made the Python
+    release, the generation and a legacy venv's directory through the
+    link; and the cleanup and a failed build's removal hold `releases/`
+    open from the check to the last removal, so a link put there
+    meanwhile isn't followed either. A host with a linked `releases/`
+    already failed at the cleanup.
 21. **libpq-dev is neither checked for nor installed** (step 3,
     decision 26, 2026-11-21): sb-go asks dpkg for it on every venv
     reconcile and, when it is missing, refreshes apt's lists and installs

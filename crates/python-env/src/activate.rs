@@ -4,10 +4,15 @@
 //! after a run, which keeps only the active generation and its Python
 //! release.
 
+use std::ffi::OsStr;
 use std::io;
+use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Component, Path, PathBuf};
 
+use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::io::Errno;
 use tempfile::TempPath;
 
 use crate::Layout;
@@ -60,35 +65,190 @@ fn activate_with(
     venv: &Path,
     rename: impl FnOnce(TempPath, &Path) -> io::Result<()>,
 ) -> Result<(), ActivateError> {
-    let dirs = || {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true).mode(0o755);
-        builder
-    };
-    dirs()
-        .create(&layout.ansible_releases)
-        .map_err(ActivateError::Releases)?;
+    let releases = open_releases(&layout.ansible_releases).map_err(ActivateError::Releases)?;
     let active = &layout.active_venv;
     let legacy = match found(std::fs::symlink_metadata(active))? {
         Found::Replaceable => None,
         Found::Legacy => {
             let id = format!("legacy-{}", crate::venv::stamp(jiff::Timestamp::now()));
-            let dir = layout.ansible_releases.join(id);
-            dirs().create(&dir).map_err(ActivateError::LegacyDir)?;
-            let moved = dir.join("venv");
-            std::fs::rename(active, &moved).map_err(ActivateError::Adopt)?;
-            Some(moved)
+            let dir = make_release(&releases, &id).map_err(ActivateError::LegacyDir)?;
+            let moved = layout.ansible_releases.join(id).join("venv");
+            // Into the directory just made, through its handle (renameat(2),
+            // <https://docs.rs/rustix/1.1.6/rustix/fs/fn.renameat.html>).
+            rustix::fs::renameat(rustix::fs::CWD, active, &dir, "venv")
+                .map_err(|errno| ActivateError::Adopt(errno.into()))?;
+            Some((dir, moved))
         }
     };
     let switched = switch(active, venv, rename);
     if switched.is_err()
-        && let Some(moved) = legacy
-        && let Err(err) = std::fs::rename(&moved, active)
+        && let Some((dir, moved)) = legacy
+        && let Err(err) = rustix::fs::renameat(&dir, "venv", rustix::fs::CWD, active)
     {
         // sb-go ignores this error; the run log keeps it.
         tracing::warn!(%err, from = %moved.display(), "could not put the legacy venv back");
     }
     switched.map_err(ActivateError::Switch)
+}
+
+/// How a releases directory, and each directory sb makes in one, is
+/// opened: a directory only, never through a link at its last component
+/// (open(2)'s `O_NOFOLLOW`, `O_DIRECTORY`:
+/// <https://man7.org/linux/man-pages/man2/open.2.html>; rustix's `open`,
+/// <https://docs.rs/rustix/1.1.6/rustix/fs/fn.open.html>).
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// `dir` opened as [`DIRECTORY`]: a link or anything but a directory is
+/// `<dir> is not a directory`; a loop of links among its parents
+/// (`ELOOP` with no link at `dir` itself) is `<dir>: a loop of links in
+/// its path`. The releases directories' parents are the Saltbox user's
+/// (step 16), who could put a link in their place. sb's own entries
+/// there are made, listed and removed through this handle; uv and the
+/// manifest then work on their paths, which [`still_made`] ties back to
+/// the directory made.
+fn open_directory(dir: &Path) -> io::Result<OwnedFd> {
+    match rustix::fs::open(dir, DIRECTORY, Mode::empty()) {
+        Err(Errno::LOOP) if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_symlink()) => {
+            Err(io::Error::new(
+                io::Error::from(Errno::LOOP).kind(),
+                format!("{}: a loop of links in its path", dir.display()),
+            ))
+        }
+        Err(Errno::LOOP | Errno::NOTDIR) => Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("{} is not a directory", dir.display()),
+        )),
+        opened => Ok(opened?),
+    }
+}
+
+/// `releases` made when missing (mode 0755, as its missing parents) and
+/// opened ([`open_directory`]): a link there is refused before anything
+/// is made through it.
+///
+/// # Errors
+///
+/// The directory can't be made or opened, or isn't a directory.
+pub(crate) fn open_releases(releases: &Path) -> io::Result<OwnedFd> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(releases)?;
+    open_directory(releases)
+}
+
+/// A new directory `name` in the `releases` handle, mode 0755 (the umask
+/// applies, as to `DirBuilder`'s), made and opened beneath it (rustix's
+/// `mkdirat`, <https://docs.rs/rustix/1.1.6/rustix/fs/fn.mkdirat.html>,
+/// and `openat`).
+///
+/// # Errors
+///
+/// It exists already, or can't be made or opened.
+pub(crate) fn make_release(releases: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+    rustix::fs::mkdirat(releases, name, Mode::from_raw_mode(0o755))?;
+    Ok(rustix::fs::openat(
+        releases,
+        name,
+        DIRECTORY,
+        Mode::empty(),
+    )?)
+}
+
+/// Whether `path` still names the directory `held` holds: `lstat`'s
+/// device and inode against the handle's `fstat` (rustix's `fstat` and
+/// `lstat`, <https://docs.rs/rustix/1.1.6/rustix/fs/fn.fstat.html>,
+/// <https://docs.rs/rustix/1.1.6/rustix/fs/fn.lstat.html>). uv works on
+/// the path; this ties what it made to the directory sb made.
+///
+/// # Errors
+///
+/// `path` is gone, is another file or directory, or either can't be
+/// read: `<path> was replaced during the build`, or the stat's error.
+pub(crate) fn still_made(held: &OwnedFd, path: &Path) -> io::Result<()> {
+    let made = rustix::fs::fstat(held)?;
+    let now = match rustix::fs::lstat(path) {
+        Err(Errno::NOENT) => None,
+        found => Some(found?),
+    };
+    match now {
+        Some(now) if now.st_dev == made.st_dev && now.st_ino == made.st_ino => Ok(()),
+        _ => Err(io::Error::other(format!(
+            "{} was replaced during the build",
+            path.display()
+        ))),
+    }
+}
+
+/// The entry `name` of the directory `dir` holds, removed: a file or a
+/// link unlinked itself (unlink(2) answers `EISDIR` for a directory,
+/// <https://man7.org/linux/man-pages/man2/unlink.2.html>), a directory
+/// with everything under it by std's `remove_dir_all`, which opens each
+/// level beneath the one above without following a link
+/// (<https://doc.rust-lang.org/1.100.1/std/fs/fn.remove_dir_all.html>),
+/// given the path through `dir`'s `/proc/self/fd` link, so the walk
+/// starts in the directory `dir` holds whatever its path names now
+/// (`proc_pid_fd(5)`,
+/// <https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html>; as
+/// sb-host's apt sources write through their handle). `/proc` is always
+/// mounted on a Saltbox host; checked once before the walk, a missing one
+/// is an error rather than a `NotFound` read as nothing to remove. A
+/// missing `name` is nothing to remove: unlink(2)'s `ENOENT`. Why not a
+/// walk of sb's own over `openat` and `unlinkat`: std's is that walk
+/// already. Why not cap-std's `Dir::remove_dir_all`, which needs no
+/// `/proc`: it would be a new dependency for this one walk.
+fn remove_entry(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
+    remove_entry_through(dir, name, Path::new(PROC_FDS))
+}
+
+/// Where a process's open descriptors are links (`proc_pid_fd(5)`).
+const PROC_FDS: &str = "/proc/self/fd";
+
+/// [`remove_entry`] with the descriptors' folder as `fds` (a test's seam
+/// for a missing `/proc`).
+fn remove_entry_through(dir: &OwnedFd, name: &OsStr, fds: &Path) -> io::Result<()> {
+    match rustix::fs::unlinkat(dir, name, AtFlags::empty()) {
+        Err(Errno::NOENT) => Ok(()),
+        Err(Errno::ISDIR) => {
+            if !fds.is_dir() {
+                return Err(io::Error::other(format!(
+                    "{} is missing: /proc must be mounted to remove a directory",
+                    fds.display()
+                )));
+            }
+            std::fs::remove_dir_all(fds.join(dir.as_raw_fd().to_string()).join(name))
+        }
+        removed => Ok(removed?),
+    }
+}
+
+/// `child`, an entry directly inside `releases`, removed through a handle
+/// on `releases` ([`open_directory`], [`remove_entry`]): never through a
+/// link there. A missing `child` is nothing to remove; `releases` is
+/// sb's, there whenever a release of this run is removed.
+///
+/// # Errors
+///
+/// `child` isn't directly inside `releases`; `releases` is missing, isn't
+/// a directory or can't be opened; the removal's error.
+pub(crate) fn remove_release(releases: &Path, child: &Path) -> io::Result<()> {
+    let name = match child.file_name() {
+        Some(name) if direct_child(child, releases) => name,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is not directly under {}",
+                    child.display(),
+                    releases.display()
+                ),
+            ));
+        }
+    };
+    remove_entry(&open_directory(releases)?, name)
 }
 
 /// What the active path holds before a switch.
@@ -246,39 +406,45 @@ fn remove_previous_link(path: &Path) -> Result<(), CleanupError> {
 /// `root` that is a link is refused (sb-go followed it). A symlink entry
 /// is removed itself, never followed.
 fn remove_others(root: &Path, keep: &Path) -> Result<(), CleanupError> {
-    // `root`'s parent is the Saltbox user's (step 16): a link there would
-    // have root empty whatever it points at. `lstat` first; a missing
-    // root is `read_dir`'s below.
-    if let Ok(meta) = std::fs::symlink_metadata(root)
-        && !meta.is_dir()
-    {
-        return Err(CleanupError::NotDirectory(root.to_path_buf()));
-    }
-    let entries = match std::fs::read_dir(root) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(cause) => {
-            return Err(CleanupError::List {
-                dir: root.to_path_buf(),
-                cause,
-            });
-        }
-        Ok(entries) => entries,
+    remove_others_with(root, keep, || {})
+}
+
+/// [`remove_others`] with `between` run once `root` is opened, before
+/// it is listed (a test's seam for a swap there).
+fn remove_others_with(
+    root: &Path,
+    keep: &Path,
+    between: impl FnOnce(),
+) -> Result<(), CleanupError> {
+    let listed = |cause: io::Error| CleanupError::List {
+        dir: root.to_path_buf(),
+        cause,
     };
-    for entry in entries {
-        let entry = entry.map_err(|cause| CleanupError::List {
-            dir: root.to_path_buf(),
-            cause,
-        })?;
-        let path = entry.path();
+    // `root`'s parent is the Saltbox user's (step 16): a link there would
+    // have root empty whatever it points at. Opened once without
+    // following one, then listed and emptied through that handle
+    // (rustix's `Dir::read_from`,
+    // <https://docs.rs/rustix/1.1.6/rustix/fs/struct.Dir.html#method.read_from>),
+    // so a link swapped in after the check is never followed either.
+    let dir = match open_directory(root) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotADirectory => {
+            return Err(CleanupError::NotDirectory(root.to_path_buf()));
+        }
+        opened => opened.map_err(listed)?,
+    };
+    between();
+    for entry in rustix::fs::Dir::read_from(&dir).map_err(|errno| listed(errno.into()))? {
+        let entry = entry.map_err(|errno| listed(errno.into()))?;
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name == "." || name == ".." {
+            continue;
+        }
+        let path = root.join(name);
         if path == keep {
             continue;
         }
-        let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
-            Ok(_) => std::fs::remove_file(&path),
-            Err(cause) => Err(cause),
-        };
-        removed.map_err(|cause| CleanupError::Remove { path, cause })?;
+        remove_entry(&dir, name).map_err(|cause| CleanupError::Remove { path, cause })?;
     }
     Ok(())
 }
@@ -464,6 +630,204 @@ mod tests {
         ] {
             assert!(!direct_child(Path::new(not), root), "{not}");
         }
+    }
+
+    /// `releases/` swapped for a link to another folder after it was
+    /// checked: the cleanup lists and empties the folder it checked, and
+    /// the link's target keeps every entry, a name like the removed
+    /// one's too.
+    #[test]
+    fn a_releases_swapped_after_its_check_is_not_followed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("releases");
+        let checked = dir.path().join("checked");
+        let elsewhere = dir.path().join("elsewhere");
+        for (folder, name) in [(&root, "keep"), (&root, "old"), (&elsewhere, "old")] {
+            std::fs::create_dir_all(folder.join(name)).expect("entry");
+            std::fs::write(folder.join(name).join("file"), "x").expect("file");
+        }
+        std::fs::write(elsewhere.join("precious"), "x").expect("precious");
+        remove_others_with(&root, &root.join("keep"), || {
+            std::fs::rename(&root, &checked).expect("move away");
+            std::os::unix::fs::symlink(&elsewhere, &root).expect("swap in a link");
+        })
+        .expect("cleaned");
+        assert!(elsewhere.join("old/file").exists());
+        assert!(elsewhere.join("precious").exists());
+        assert!(checked.join("keep/file").exists());
+        assert!(!checked.join("old").exists());
+    }
+
+    /// A `releases/` that is a link or a file is refused as not a
+    /// directory, its target untouched; one that can't be opened for
+    /// another reason (a name too long) is a listing error.
+    #[test]
+    fn a_releases_that_isnt_a_directory_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(target.join("old")).expect("old");
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(&target, &linked).expect("link");
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").expect("file");
+        for root in [&linked, &file] {
+            let err = remove_others(root, &root.join("keep")).expect_err("refused");
+            assert!(
+                matches!(&err, CleanupError::NotDirectory(path) if path == root),
+                "{err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!("releases {} is not a directory", root.display())
+            );
+        }
+        assert!(target.join("old").is_dir());
+        let long = dir.path().join("x".repeat(300));
+        let err = remove_others(&long, &long.join("keep")).expect_err("too long");
+        assert!(
+            matches!(&err, CleanupError::List { cause, .. } if cause.raw_os_error() == Some(Errno::NAMETOOLONG.raw_os_error())),
+            "{err:?}"
+        );
+    }
+
+    /// A link among the entries is removed itself; its target stays.
+    #[test]
+    fn a_link_entry_is_removed_not_followed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("releases");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(root.join("keep")).expect("keep");
+        std::fs::create_dir_all(&target).expect("target");
+        std::fs::write(target.join("file"), "x").expect("file");
+        std::os::unix::fs::symlink(&target, root.join("link")).expect("link");
+        remove_others(&root, &root.join("keep")).expect("cleaned");
+        assert!(std::fs::symlink_metadata(root.join("link")).is_err());
+        assert!(target.join("file").exists());
+        assert!(root.join("keep").is_dir());
+    }
+
+    /// `remove_release` removes only a direct child of `releases/`, never
+    /// through a link there; a missing child is nothing to remove, a
+    /// missing `releases/` an error.
+    #[test]
+    fn a_release_is_removed_only_directly_under_a_real_releases() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let releases = dir.path().join("releases");
+        let err = remove_release(&releases, &releases.join("gone")).expect_err("no releases/");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
+        std::fs::create_dir_all(releases.join("gen/venv")).expect("gen");
+        let err = remove_release(&releases, &releases.join("gen/venv")).expect_err("deeper");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
+        let err = remove_release(&releases, &dir.path().join("gen")).expect_err("elsewhere");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{err}");
+        assert!(releases.join("gen/venv").is_dir());
+        assert!(
+            remove_release(&releases, &releases.join("gone")).is_ok(),
+            "no child"
+        );
+        // Another failure of the removal is its error.
+        let long = releases.join("x".repeat(300));
+        let err = remove_release(&releases, &long).expect_err("too long");
+        assert_eq!(
+            err.raw_os_error(),
+            Some(Errno::NAMETOOLONG.raw_os_error()),
+            "{err}"
+        );
+        remove_release(&releases, &releases.join("gen")).expect("removed");
+        assert!(!releases.join("gen").exists());
+        let linked = dir.path().join("linked");
+        std::os::unix::fs::symlink(&releases, &linked).expect("link");
+        std::fs::create_dir_all(releases.join("kept")).expect("kept");
+        let err = remove_release(&linked, &linked.join("kept")).expect_err("a link");
+        assert_eq!(err.kind(), io::ErrorKind::NotADirectory, "{err}");
+        assert!(releases.join("kept").is_dir());
+    }
+
+    /// A missing `/proc` fails a directory's removal, and nothing of it
+    /// goes; a file still goes by unlink(2) alone.
+    #[test]
+    fn a_missing_proc_fails_a_directorys_removal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let releases = dir.path().join("releases");
+        std::fs::create_dir_all(releases.join("gen/venv")).expect("gen");
+        std::fs::write(releases.join("file"), "x").expect("file");
+        let fds = dir.path().join("no-proc");
+        let held = open_directory(&releases).expect("opened");
+        let err = remove_entry_through(&held, OsStr::new("gen"), &fds).expect_err("no /proc");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{} is missing: /proc must be mounted to remove a directory",
+                fds.display()
+            )
+        );
+        assert!(releases.join("gen/venv").is_dir());
+        remove_entry_through(&held, OsStr::new("file"), &fds).expect("a file");
+        assert!(!releases.join("file").exists());
+    }
+
+    /// A loop of links among a releases' parents is named as such, not
+    /// as a releases that isn't a directory.
+    #[test]
+    fn a_link_loop_above_the_releases_has_its_own_message() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let looped = dir.path().join("loop");
+        std::os::unix::fs::symlink(&looped, &looped).expect("loop");
+        let releases = looped.join("releases");
+        let err = open_directory(&releases).expect_err("a loop");
+        assert_eq!(
+            err.to_string(),
+            format!("{}: a loop of links in its path", releases.display())
+        );
+        assert_eq!(err.kind(), io::Error::from(Errno::LOOP).kind());
+    }
+
+    /// `still_made` holds while the path names the directory made, and
+    /// fails once it is gone or another directory; a path that can't be
+    /// read is its error.
+    #[test]
+    fn a_made_directory_is_checked_by_its_device_and_inode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let releases = open_releases(&dir.path().join("releases")).expect("releases");
+        let path = dir.path().join("releases/gen");
+        let made = make_release(&releases, "gen").expect("made");
+        still_made(&made, &path).expect("the same");
+        std::fs::rename(&path, dir.path().join("moved")).expect("moved");
+        let replaced = format!("{} was replaced during the build", path.display());
+        let err = still_made(&made, &path).expect_err("gone");
+        assert_eq!(err.to_string(), replaced);
+        std::fs::create_dir(&path).expect("another");
+        let err = still_made(&made, &path).expect_err("another");
+        assert_eq!(err.to_string(), replaced);
+        let long = dir.path().join("x".repeat(300));
+        let err = still_made(&made, &long).expect_err("too long");
+        assert_eq!(err.raw_os_error(), Some(Errno::NAMETOOLONG.raw_os_error()));
+    }
+
+    /// A `releases/` that is a link is refused at activation: nothing is
+    /// made through it, and a legacy directory isn't moved.
+    #[test]
+    fn a_linked_releases_is_refused_at_activation() {
+        let (dir, layout, venv) = staged();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::rename(&layout.ansible_releases, &elsewhere).expect("move");
+        std::os::unix::fs::symlink(&elsewhere, &layout.ansible_releases).expect("link");
+        std::fs::create_dir_all(&layout.active_venv).expect("legacy");
+        let err = activate_generation(&layout, &venv).expect_err("a link");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "create Ansible releases directory: {} is not a directory",
+                layout.ansible_releases.display()
+            )
+        );
+        let mut names: Vec<_> = std::fs::read_dir(&elsewhere)
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["new"]);
+        assert!(layout.active_venv.is_dir(), "the legacy directory stays");
     }
 
     /// sb-go's `TestRemoveObsoletePreviousLinkRejectsDirectory`.

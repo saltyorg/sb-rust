@@ -671,6 +671,41 @@ async fn a_command_a_wrapper_cant_hold_is_skipped_with_a_notice() {
     assert!(tree.layout.wrappers.join("ansible").exists());
 }
 
+/// A Python release or generation directory swapped for a copy while uv
+/// worked in it fails the build before its manifest is written: what
+/// was checked and made through the held handle is no longer what the
+/// path names.
+#[tokio::test]
+async fn a_release_swapped_during_the_build_fails_it() {
+    let _spawns = SPAWNS.lock().await;
+    for op in ["python-install", "venv---python"] {
+        let tree = Tree::new();
+        tree.swap(op);
+        let env = tree.env();
+        let ran = in_step(async |step| {
+            reconcile_venv(step, &env, None, Force::None).await?;
+            Ok(())
+        })
+        .await;
+        assert!(
+            ran.error.is_some() && ran.screen.contains("was replaced during the build"),
+            "{op}: {:?}\n{}",
+            ran.error,
+            ran.screen
+        );
+        let releases = &tree.layout.ansible_releases;
+        let manifests = entries(releases)
+            .iter()
+            .filter(|name| releases.join(name).join("manifest.json").exists())
+            .count();
+        assert_eq!(manifests, 0, "{op}: {:?}", entries(releases));
+        assert!(
+            std::fs::symlink_metadata(&tree.layout.active_venv).is_err(),
+            "{op}: activated"
+        );
+    }
+}
+
 /// An active manifest naming a command that isn't a venv command's (a
 /// program of the wrapper folder's, `sb`) makes the venv unhealthy, with
 /// no previous manifest: it is rebuilt, and the program of that name is
@@ -700,6 +735,40 @@ async fn a_manifest_naming_another_program_is_rebuilt() {
         std::fs::read_to_string(&sb).expect("sb"),
         "sb's own program\n"
     );
+}
+
+/// A `releases/` that is a link, of Python's or of the generations, is
+/// refused before the build makes anything in it: the link's target
+/// stays empty, and the reconcile fails naming it.
+#[tokio::test]
+async fn a_linked_releases_is_refused_before_the_build() {
+    let _spawns = SPAWNS.lock().await;
+    for python in [true, false] {
+        let tree = Tree::new();
+        let releases = if python {
+            &tree.layout.python_releases
+        } else {
+            &tree.layout.ansible_releases
+        };
+        let elsewhere = tree.root.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+        std::fs::create_dir_all(releases.parent().expect("parent")).expect("parent");
+        std::os::unix::fs::symlink(&elsewhere, releases).expect("link");
+        let env = tree.env();
+        let ran = in_step(async |step| {
+            reconcile_venv(step, &env, None, Force::None).await?;
+            Ok(())
+        })
+        .await;
+        let shown = format!("{} is not a directory", releases.display());
+        assert!(
+            ran.error.is_some() && ran.screen.contains(&shown),
+            "{python}: {:?}\n{}",
+            ran.error,
+            ran.screen
+        );
+        assert_eq!(entries(&elsewhere), Vec::<String>::new(), "{python}");
+    }
 }
 
 /// The state a failed or cancelled rebuild must leave as it found:

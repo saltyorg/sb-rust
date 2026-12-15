@@ -356,7 +356,8 @@ exit 0"#;
         let root = self.root.path().display();
         // `$1` is `--no-config`; `$2 $3` name the operation. A file named
         // after it under `fail/` makes it fail, under `hang/` hang (after
-        // touching `hang/started`).
+        // touching `hang/started`), under `swap/` put a copy in place of
+        // the directory it made (`python install`'s, the venv's parent).
         format!(
             "{calls}\n\
              op=\"$2-$3\"\n\
@@ -382,7 +383,13 @@ exit 0"#;
              python-list) [ \"$*\" = '--no-config python list --only-downloads --all-versions --output-format json' ] \
              || exit 2; cat '{root}/python-downloads.json' ;;\n\
              *) exit 2 ;;\n\
-             esac"
+             esac\n\
+             status=$?\n\
+             if [ -e '{root}/swap/'\"$op\" ]; then\n\
+               if [ \"$op\" = python-install ]; then made=$dir; else made=$(dirname \"$last\"); fi\n\
+               mv \"$made\" \"$made.swapped\" && mkdir \"$made\" && cp -a \"$made.swapped/.\" \"$made/\"\n\
+             fi\n\
+             exit $status"
         )
     }
 
@@ -660,6 +667,16 @@ exit 0"#;
     /// When the marker can't be written.
     pub fn hang(&self, op: &str) {
         self.mark("hang", op);
+    }
+
+    /// Make uv's `op` (`python-install`, `venv---python`) put a copy in
+    /// place of the directory it made, as a hand at the releases could.
+    ///
+    /// # Panics
+    ///
+    /// When the marker can't be written.
+    pub fn swap(&self, op: &str) {
+        self.mark("swap", op);
     }
 
     /// Make `uv python list` print `json` ([`DOWNLOADS`] by default).

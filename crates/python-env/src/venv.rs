@@ -5,7 +5,8 @@
 //! activation (steps 12-16).
 
 use std::io;
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -907,6 +908,10 @@ pub enum BuildError {
     Python(CheckError),
     #[error("create Ansible generation {id}: {cause}")]
     Generation { id: String, cause: io::Error },
+    /// A release made for this build isn't what its path names any more
+    /// ([`crate::activate::still_made`]).
+    #[error("{0}")]
+    Replaced(io::Error),
     #[error("read venv commands: {0}")]
     Commands(io::Error),
     #[error("inspect venv command {name}: {cause}")]
@@ -1025,24 +1030,24 @@ fn remove_leftovers(layout: &Layout, generation: Option<&Path>, python: Option<&
     if let Some(generation) = generation
         && active.as_deref() != Some(generation)
     {
-        remove_tree(generation);
+        remove_tree(&layout.ansible_releases, generation);
     }
     if let Some(python) = python {
         let named = active
             .and_then(|generation| manifest::read(&generation).ok().flatten())
             .is_some_and(|manifest| Path::new(&manifest.python_install) == python);
         if !named && crate::activate::direct_child(python, &layout.python_releases) {
-            remove_tree(python);
+            remove_tree(&layout.python_releases, python);
             let _gone = std::fs::remove_file(crate::verify::manifest_path(layout, python));
         }
     }
 }
 
-/// `path` and everything under it, best effort.
-fn remove_tree(path: &Path) {
-    if let Err(err) = std::fs::remove_dir_all(path)
-        && err.kind() != io::ErrorKind::NotFound
-    {
+/// `path`, an entry of `releases`, and everything under it, best effort,
+/// through a handle on `releases` (`activate::remove_release`): never
+/// through a link there.
+fn remove_tree(releases: &Path, path: &Path) {
+    if let Err(err) = crate::activate::remove_release(releases, path) {
         tracing::warn!(path = %path.display(), %err, "could not remove a failed build");
     }
 }
@@ -1081,6 +1086,10 @@ impl Staged<'_> {
 struct Python {
     path: String,
     install: String,
+    /// The handle on a release made for this build, checked against
+    /// `install` before the manifest is written ([`stage`]); `None` for
+    /// the active manifest's Python.
+    made: Option<OwnedFd>,
 }
 
 /// The Python the build uses: the active manifest's when the force allows,
@@ -1111,6 +1120,7 @@ async fn python<'a>(
                 return Ok(Python {
                     path: previous.python_path.clone(),
                     install: previous.python_install.clone(),
+                    made: None,
                 });
             }
             Err(err) => tracing::info!(cause = %err, "the active Python is not reused"),
@@ -1154,12 +1164,14 @@ async fn install_python<'a>(
         version.replace('.', "-"),
         stamp(jiff::Timestamp::now())
     );
-    let dir = env.layout.python_releases.join(id);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o755)
-        .create(&dir)
+    // Made through a handle on `releases/`, which a link in its place
+    // can't redirect (`activate::open_releases`). uv then works on the
+    // path; the handle on what was made stays held until `stage` checks,
+    // before the manifest, that the path still names it.
+    let made = crate::activate::open_releases(&env.layout.python_releases)
+        .and_then(|releases| crate::activate::make_release(&releases, &id))
         .map_err(BuildError::PythonDir)?;
+    let dir = env.layout.python_releases.join(id);
     leftovers.python = Some(dir.clone());
     let dir_arg = dir.to_string_lossy().into_owned();
     let installing = format!("Installing Python {version}");
@@ -1234,6 +1246,7 @@ async fn install_python<'a>(
     Ok(Python {
         path: found,
         install: dir_arg,
+        made: Some(made),
     })
 }
 
@@ -1292,21 +1305,22 @@ async fn stage<'a>(
     let Python {
         path: python_path,
         install: python_install,
+        made: python_made,
     } = python(step, env, toolchain, previous, force, leftovers).await?;
     let id = format!(
         "{}-{}",
         stamp(jiff::Timestamp::now()),
         &toolchain.lock_sha256[..12]
     );
-    let generation = env.layout.ansible_releases.join(&id);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o755)
-        .create(&generation)
+    // As the Python release's directory (`install_python`), its handle
+    // held until the check before the manifest.
+    let made = crate::activate::open_releases(&env.layout.ansible_releases)
+        .and_then(|releases| crate::activate::make_release(&releases, &id))
         .map_err(|cause| BuildError::Generation {
             id: id.clone(),
             cause,
         })?;
+    let generation = env.layout.ansible_releases.join(&id);
     leftovers.generation = Some(generation.clone());
     let venv = generation.join("venv");
     let creating = "Creating Ansible virtual environment";
@@ -1353,6 +1367,11 @@ async fn stage<'a>(
         exported_commands: commands,
         requirements_unhashed: !toolchain.hashed,
     };
+    if let Some(python_made) = &python_made {
+        crate::activate::still_made(python_made, Path::new(&manifest.python_install))
+            .map_err(BuildError::Replaced)?;
+    }
+    crate::activate::still_made(&made, &generation).map_err(BuildError::Replaced)?;
     manifest::write(&generation, &manifest)?;
     Ok((generation, venv, manifest))
 }
@@ -1644,6 +1663,47 @@ mod tests {
         );
         bad.sort_unstable();
         assert_eq!(found.skipped, bad);
+    }
+
+    /// A failed build's Python release that the active manifest names
+    /// (a reused one) is no leftover: it stays; another is removed.
+    #[test]
+    fn the_active_python_is_never_a_leftover() {
+        let tree = crate::testing::Tree::new();
+        let active = tree.generation(crate::testing::GENERATION, crate::testing::PYTHON_RELEASE);
+        tree.activate(&active.venv);
+        remove_leftovers(&tree.layout, None, Some(&active.python_install));
+        assert!(active.python_install.is_dir());
+        let other = tree.layout.python_releases.join("python-3-12-7-other");
+        std::fs::create_dir_all(other.join("bin")).expect("other");
+        remove_leftovers(&tree.layout, None, Some(&other));
+        assert!(!other.exists());
+    }
+
+    /// A failed build's leftovers under a `releases/` that is a link
+    /// stay where the link points: nothing is removed through it.
+    #[test]
+    fn leftovers_are_never_removed_through_a_linked_releases() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::under(dir.path());
+        for releases in [&layout.ansible_releases, &layout.python_releases] {
+            let elsewhere = releases.with_file_name("elsewhere");
+            std::fs::create_dir_all(elsewhere.join("built/venv")).expect("built");
+            std::os::unix::fs::symlink(&elsewhere, releases).expect("link");
+        }
+        remove_leftovers(
+            &layout,
+            Some(&layout.ansible_releases.join("built")),
+            Some(&layout.python_releases.join("built")),
+        );
+        for releases in [&layout.ansible_releases, &layout.python_releases] {
+            let elsewhere = releases.with_file_name("elsewhere");
+            assert!(
+                elsewhere.join("built/venv").is_dir(),
+                "{}",
+                elsewhere.display()
+            );
+        }
     }
 
     /// A tree with an active `old` generation and a staged `new` one
