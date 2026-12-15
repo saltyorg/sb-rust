@@ -255,8 +255,8 @@ class CheckTaskTest(GuardTestCase):
                 after, ran, f"{after} ran after failing {at}:\n{res.output}"
             )
 
-    def test_stop_gate_by_pid_ends_llvm_cov_and_release_children(self) -> None:
-        for at in ("llvm-cov", "release"):
+    def test_stop_gate_by_pid_ends_llvm_cov_release_and_mutants_children(self) -> None:
+        for at in ("llvm-cov", "release", "mutants"):
             with tempfile.TemporaryDirectory(prefix="stop-") as tmp:
                 d = Path(tmp)
                 ready = d / "pids"

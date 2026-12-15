@@ -657,6 +657,7 @@ def build_stubs(versions: dict[str, str | None], arch: str) -> dict[str, str]:
         '  [ -z "${BINARY_RUN_FAILS:-}" ] || exit 101 ;;\n'
         "esac; fi\n"
         'if [ -n "${STOP_RUN:-}" ] && [ "$run" = "$STOP_RUN_AT" ]; then\n'
+        '  case " $* " in *" --list "*) echo "crates/foo/src/lib.rs:1:1: replace f with ()"; exit 0 ;; esac\n'
         '  $STOP_SLEEP 60 "$STOP_MARK" </dev/null >/dev/null 2>&1 &\n'
         '  echo ready >"$STOP_RUN"\n'
         '  exec $STOP_SLEEP 60 "$STOP_MARK" </dev/null >/dev/null 2>&1\n'

@@ -1439,8 +1439,12 @@ mutation_pass() {
     "${git_env[@]}" "${mutants[@]}" -o "target/mutants-run-$n" --timeout 300 --jobs "$jobs" \
     "--jobserver-tasks=$threads" "--cargo-test-arg=--test-threads=$threads"
   # Each mutant's tests, and the baseline's, append their skips
-  # (testing::skip) to the pass's file, listed once the pass ends.
-  TMPDIR=$mutation_tmp SB_TEST_SKIPS="$mutation_tmp/skips" PATH="$root/target/no-sudo:$PATH" "${sandboxed[@]}" || rc=$?
+  # (testing::skip) to the pass's file, listed once the pass ends. In its
+  # own process group (in_group), as the test runs are: a gate stopped by
+  # its pid during the pass ends cargo-mutants with it, which the sweeps,
+  # matching only what runs from the pass's directory, don't find.
+  in_group env TMPDIR="$mutation_tmp" SB_TEST_SKIPS="$mutation_tmp/skips" PATH="$root/target/no-sudo:$PATH" \
+    "${sandboxed[@]}" || rc=$?
   mutation_sweeper_stop
   skips_report "$mutation_tmp/skips"
   if ! mutation_sweep "$mutation_tmp"; then
