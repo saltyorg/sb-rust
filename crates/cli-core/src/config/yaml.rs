@@ -391,14 +391,16 @@ impl Prepared {
     /// (go.yaml.in/yaml/v3 v3.0.5, `yaml_parser_scan_block_scalar` in
     /// `scannerc.go`: "Chomp the tail" adds only the line break it read,
     /// <https://github.com/yaml/go-yaml/blob/v3.0.5/scannerc.go>) keep no
-    /// line break there; saphyr-parser 0.3.3's `scan_block_scalar` adds
-    /// one, and its own case for a scalar with no content line adds one
-    /// to a `|+` scalar whose only line is blank. The pass decides from
-    /// the text whether it did ([`added_break`]); the scalar is then the
-    /// one whose span reaches the text's end, and that break goes. Why
-    /// not saphyr's own: neither it, 0.3.4, nor granit-parser 2.0.0 has
-    /// an option for it. Checked against libyaml through `PyYAML` 6.0.3
-    /// and against yaml.v3 3.0.5 (the platform note).
+    /// line break there; saphyr-parser 0.4.1's `scan_block_scalar` ends a
+    /// last content line with one, keeps one more for a `|+` scalar whose
+    /// last line is blank at the content's indentation, and its own case
+    /// for a scalar with no content line adds one to a `|+` scalar whose
+    /// only line is blank. The pass decides from the text whether it did
+    /// ([`added_break`]); the scalar is then the one whose span reaches
+    /// the text's end, and that break goes. Why not saphyr's own: neither
+    /// it, 0.3.4, 0.4.1, nor granit-parser 2.0.0 has an option for it.
+    /// Checked against libyaml through `PyYAML` 6.0.3 and against yaml.v3
+    /// 3.0.5 (the platform note).
     #[must_use]
     pub fn libyaml<'input>(&self, event: Event<'input>, span: &Span) -> Event<'input> {
         // The top-level scalar a comment ended, the document's only scalar
@@ -1745,13 +1747,17 @@ fn block_scalar(scan: &mut Scan, chars: &[char], at: usize, header: usize) {
     scan.key_allowed = true;
 }
 
-/// Whether saphyr-parser 0.3.3 gives the block scalar that `scan` is in at
+/// Whether saphyr-parser 0.4.1 gives the block scalar that `scan` is in at
 /// the end of a text whose last line, `last` (line `number`), has no line
-/// break, one more line break than libyaml. Its `scan_block_scalar` adds
-/// one there when the last line reaches the content's indentation, unless
-/// the scalar strips its breaks ("Chomp the tail"), and gives a `|+`
-/// scalar with no content line `"\n"` when its one line after the header
-/// is blank (its early return for a scalar that ends before content).
+/// break, one more line break than libyaml. Unless the scalar strips its
+/// breaks ("Chomp the tail"), its `scan_block_scalar` ends a content line
+/// cut by the end of the text as a line break would (a last line past the
+/// content's indentation), takes a last line blank at the indentation for
+/// an empty line, which only `|+` keeps, and gives a `|+` scalar with no
+/// content line `"\n"` when its one line after the header is blank (its
+/// early return for a scalar that ends before content). saphyr-parser
+/// 0.3.3 added a break for the blank last line whatever the chomping;
+/// 0.4.1 changed that (its `CHANGELOG.md`, saphyr-rs/saphyr#161).
 fn added_break(scan: &Scan, last: &[char], number: usize) -> bool {
     let Within::BlockScalar {
         indent,
@@ -1765,7 +1771,8 @@ fn added_break(scan: &Scan, last: &[char], number: usize) -> bool {
     };
     match indent {
         _ if chomp == Chomp::Strip => false,
-        Some(indent) if seen => last.len() >= indent.max(1),
+        Some(indent) if seen && last.len() > indent => true,
+        Some(indent) if seen => chomp == Chomp::Keep && indent > 0 && last.len() == indent,
         _ => chomp == Chomp::Keep && number == header + 1 && !last.is_empty(),
     }
 }

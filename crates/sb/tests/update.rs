@@ -521,7 +521,11 @@ fn on_a_terminal_both_questions_come_before_the_first_step() {
     assert_eq!(text.matches(enter).count(), 2, "{text}");
     // On the screen once it is drawn (vt100, taller than the PTY so
     // nothing scrolls away): one tree, its title and each step once.
-    let mut screen = vt100::Parser::new(200, 100, 0);
+    let mut screen = vt100::Parser::new(
+        std::num::NonZeroU16::new(200).expect("200 rows"),
+        std::num::NonZeroU16::new(100).expect("100 columns"),
+        0,
+    );
     screen.process(text.as_bytes());
     let shown = screen.screen().contents();
     for once in [

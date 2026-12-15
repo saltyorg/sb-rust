@@ -687,15 +687,15 @@ on `sb-config`).
 
 ## Tech Stack
 
-- saphyr 0.3.3 `MarkedYaml` for the config files (positions on every
-  node; already in sb for the inventory) and saphyr-parser's events for
-  the duplicate-key pass, both on cli-core's pre-passed text (ADR-022;
-  no dependency); the schema files read into serde's derived rules
-  (typed, `deny_unknown_fields`) by sb's own deserializer over
-  saphyr-parser's events, cli-core's pre-pass used only for a text
-  saphyr refuses as written (decision 12,
-  [ADR-028](../decisions/ADR-028-own-schema-reader.md); serde-saphyr
-  2.0 read them before); `regex` for `pattern`.
+- saphyr 0.4.1 (0.3.3 when specified; amended 2026-12-15) `MarkedYaml`
+  for the config files (positions on every node; already in sb for the
+  inventory) and saphyr-parser's events for the duplicate-key pass, both
+  on cli-core's pre-passed text (ADR-022; no dependency); the schema
+  files read into serde's derived rules (typed, `deny_unknown_fields`)
+  by sb's own deserializer over saphyr-parser's events, cli-core's
+  pre-pass used only for a text saphyr refuses as written (decision 12,
+  [ADR-028](../decisions/ADR-028-own-schema-reader.md); serde-saphyr 2.0
+  read them before); `regex` for `pattern`.
 - reqwest (rustls, aws-lc-rs; the stack table) for the two checks; `psl`
   for the public suffix list (both sections, compiled in) and `jiff`
   (`TimeZone::tzif` on the zoneinfo file sb finds as Go does; decision

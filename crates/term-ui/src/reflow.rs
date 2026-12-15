@@ -18,6 +18,8 @@
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::block::nonzero;
+
 /// The screen's height: tall enough that no test's lines scroll.
 const ROWS: u16 = 80;
 
@@ -34,7 +36,11 @@ impl std::fmt::Debug for Screen {
 
 impl Screen {
     pub(crate) fn new(width: u16) -> Self {
-        Screen(Arc::new(Mutex::new(vt100::Parser::new(ROWS, width, 0))))
+        Screen(Arc::new(Mutex::new(vt100::Parser::new(
+            nonzero(ROWS),
+            nonzero(width),
+            0,
+        ))))
     }
 
     fn parser(&self) -> MutexGuard<'_, vt100::Parser> {
@@ -48,14 +54,14 @@ impl Screen {
     }
 
     pub(crate) fn width(&self) -> u16 {
-        self.parser().screen().size().1
+        self.parser().screen().size().1.get()
     }
 
     /// The rows down to the last one written, their trailing blanks cut.
     pub(crate) fn rows(&self) -> Vec<String> {
         let parser = self.parser();
         let screen = parser.screen();
-        let width = screen.size().1;
+        let width = screen.size().1.get();
         let mut rows: Vec<String> = screen
             .rows(0, width)
             .map(|row| row.trim_end().to_string())
@@ -71,7 +77,7 @@ impl Screen {
     pub(crate) fn resize(&self, width: u16) {
         let mut parser = self.parser();
         let screen = parser.screen();
-        let cols = screen.size().1;
+        let cols = screen.size().1.get();
         if width == cols {
             return;
         }
@@ -113,7 +119,7 @@ impl Screen {
             }
         }
         lines.truncate(cursor.0 + 1);
-        let mut fresh = vt100::Parser::new(ROWS, width, 0);
+        let mut fresh = vt100::Parser::new(nonzero(ROWS), nonzero(width), 0);
         let mut cursor_at = (0, 0);
         for (i, cells) in lines.iter().enumerate() {
             if i > 0 {

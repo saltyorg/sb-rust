@@ -56,7 +56,7 @@ a colon (twice), a tab before a comment, a tab in a flow sequence, and
 a tab inside a plain value. PyPI's PyYAML wheels bundle libyaml, so
 libyaml is the reference.
 
-## libyaml against saphyr-parser 0.3.3 (sb today)
+## libyaml against saphyr-parser 0.3.3 (2026-11-12, before the pre-pass)
 
 - **libyaml accepts and sb refuses** (config-H1):
   - a flow sequence closed at its key's column after a quoted item
@@ -92,6 +92,10 @@ libyaml is the reference.
   Task 59 sb refuses it too.
 - saphyr-parser 0.3.4 (2026-11-11) gives the same results on the
   corpus.
+- saphyr-parser 0.4.1, sb's since 2026-12-15, with the pre-pass and
+  `added_break` following its end-of-file change for block scalars,
+  gives the results `mismatches.txt` lists on the corpus (the corpus
+  test, `tests/yaml_corpus.rs`).
 
 ## sb's pre-pass (Task 43)
 

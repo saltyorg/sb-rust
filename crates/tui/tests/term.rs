@@ -109,7 +109,7 @@ impl Pty {
             tty,
             writer,
             output,
-            parser: vt100::Parser::new(24, 80, 0),
+            parser: vt100::Parser::default(),
             raw: Vec::new(),
             log,
         }

@@ -1254,6 +1254,22 @@ mod tests {
         clean(schema, "o: x\n");
     }
 
+    /// An issue on a block scalar's value points at its `|` or `>`, as
+    /// libyaml's start mark does (saphyr-parser 0.4 starts the scalar's
+    /// span there; 0.3 started it at the content's first line).
+    #[test]
+    fn a_block_scalars_issue_points_at_its_indicator() {
+        let schema =
+            "h: {type: hostname}\nc: {type: string, custom_validator: validate_cron_time}\n";
+        assert_eq!(
+            issues(schema, "h: |-\n  bad\nc:   >-\n    bad\n"),
+            [
+                "c.yml:1:4: h: ValidateHostname refused it",
+                "c.yml:3:6: c: ValidateCronTime refused it",
+            ]
+        );
+    }
+
     #[test]
     fn type_validators_and_custom_validators_are_called() {
         let schema = "h: {type: hostname}\nc: {type: string, custom_validator: validate_cron_time}\nw: {type: url}\n";

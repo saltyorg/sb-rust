@@ -1741,7 +1741,7 @@ fn a_comment_at_column_0_ends_a_top_level_block_scalar() {
 /// A block scalar at the end of a file without a final line break
 /// ends without one, as in libyaml and yaml.v3 (go.yaml.in/yaml/v3
 /// v3.0.5, `yaml_parser_scan_block_scalar`: only a line break it read
-/// is kept); saphyr-parser 0.3.3 adds one. Each expected value is
+/// is kept); saphyr-parser 0.4.1 adds one. Each expected value is
 /// libyaml 0.2.5's through `PyYAML` 6.0.3, and yaml.v3's where the
 /// platform note shows it.
 #[test]

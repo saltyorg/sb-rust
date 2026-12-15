@@ -10,7 +10,7 @@
 //! regex's engine and runs the rest on its backtracking one (boxes spec,
 //! Tech Stack); a `\b` or `\B`, spelled out as lookaround below, makes a
 //! pattern one for the backtracking engine.
-//! <https://docs.rs/fancy-regex/0.20.2/fancy_regex/struct.RegexBuilder.html>
+//! <https://docs.rs/fancy-regex/0.21.0/fancy_regex/struct.RegexBuilder.html>
 
 use std::cell::{Cell, OnceCell};
 

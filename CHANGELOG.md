@@ -7,6 +7,12 @@ are tagged `X.Y.Z-rc.N`.
 
 ## [Unreleased]
 
+### Changed
+
+- **validate-config points at a block scalar's `|` or `>`** when it
+  reports an issue with that value, as Ansible's YAML parser does. It
+  pointed at the value's first line.
+
 ### Fixed
 
 - `sb setup` clones Saltbox from `https://github.com/saltyorg/Saltbox.git`,

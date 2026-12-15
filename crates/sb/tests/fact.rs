@@ -191,7 +191,11 @@ impl Pty {
             _slave: pair.slave,
             writer,
             output,
-            parser: vt100::Parser::new(30, 100, 0),
+            parser: vt100::Parser::new(
+                std::num::NonZeroU16::new(30).expect("30 rows"),
+                std::num::NonZeroU16::new(100).expect("100 columns"),
+                0,
+            ),
             drew: false,
             raw: Vec::new(),
         }

@@ -1376,7 +1376,7 @@ fn list_shows_the_mod_listing_only_while_it_runs() {
     assert!(output.status.success(), "{output:?}");
     let drawn = console::strip_ansi_codes(&stdout(&output)).into_owned();
     assert!(drawn.contains("Listing Saltbox_mod tags"), "{drawn:?}");
-    let mut screen = vt100::Parser::new(24, 80, 0);
+    let mut screen = vt100::Parser::default();
     screen.process(&output.stdout);
     let shown = screen.screen().contents();
     assert!(shown.starts_with("\nSaltbox  3 tags\n"), "{shown}");
@@ -1432,7 +1432,7 @@ fn list_shows_the_rebuild_only_while_it_runs() {
     let drawn = console::strip_ansi_codes(&stdout(&output)).into_owned();
     assert!(drawn.contains("Updating Saltbox tags cache"), "{drawn:?}");
     assert!(drawn.contains("Updating Sandbox tags cache"), "{drawn:?}");
-    let mut screen = vt100::Parser::new(24, 80, 0);
+    let mut screen = vt100::Parser::default();
     screen.process(&output.stdout);
     let shown = screen.screen().contents();
     // On a terminal the output is styled: the rule is a `─`.

@@ -365,10 +365,15 @@ struct ScreenState {
 impl Screen {
     /// A screen `rows` high and `cols` wide, colour off, with 1000 rows
     /// of scrollback.
+    ///
+    /// # Panics
+    ///
+    /// When `rows` or `cols` is 0: vt100 takes neither
+    /// (<https://docs.rs/vt100/0.18.1/vt100/struct.Parser.html#method.new>).
     #[must_use]
     pub fn new(rows: u16, cols: u16) -> Self {
         Self(std::sync::Arc::new(std::sync::Mutex::new(ScreenState {
-            parser: vt100::Parser::new(rows, cols, 1000),
+            parser: vt100::Parser::new(nonzero(rows), nonzero(cols), 1000),
             block: Vec::new(),
             colour: false,
         })))
@@ -395,13 +400,24 @@ impl Screen {
     /// The screen's rows and columns.
     #[must_use]
     pub fn size(&self) -> (u16, u16) {
-        self.state().parser.screen().size()
+        let (rows, cols) = self.state().parser.screen().size();
+        (rows.get(), cols.get())
     }
 
     /// Resize it, as a terminal resized: vt100 keeps each row's cells,
-    /// cutting them at a narrower width.
+    /// cutting them at a narrower width. Since 0.18 a lower screen drops
+    /// rows below the cursor first, then moves its top rows into the
+    /// scrollback, and a taller one takes them back, as xterm does
+    /// (vt100's `CHANGELOG.md`, `Screen::set_size`).
+    ///
+    /// # Panics
+    ///
+    /// When `rows` or `cols` is 0, as [`Screen::new`].
     pub fn resize(&self, rows: u16, cols: u16) {
-        self.state().parser.screen_mut().set_size(rows, cols);
+        self.state()
+            .parser
+            .screen_mut()
+            .set_size(nonzero(rows), nonzero(cols));
     }
 
     fn feed(&self, bytes: &[u8], block: bool) {
@@ -428,7 +444,7 @@ impl Screen {
     #[must_use]
     pub fn rows(&self) -> Vec<String> {
         let state = self.state();
-        let (_, cols) = state.parser.screen().size();
+        let cols = state.parser.screen().size().1.get();
         state
             .parser
             .screen()
@@ -442,7 +458,7 @@ impl Screen {
     #[must_use]
     pub fn history(&self) -> Vec<String> {
         let mut state = self.state();
-        let (_, cols) = state.parser.screen().size();
+        let cols = state.parser.screen().size().1.get();
         state.parser.screen_mut().set_scrollback(usize::MAX);
         let mut lines = Vec::new();
         for back in (1..=state.parser.screen().scrollback()).rev() {
@@ -467,6 +483,14 @@ impl Screen {
     pub fn cursor(&self) -> (u16, u16) {
         self.state().parser.screen().cursor_position()
     }
+}
+
+/// A screen side as vt100 takes it: 0 rows or columns never made a
+/// screen (vt100 0.18 refuses them by type, its `CHANGELOG.md`; before,
+/// they panicked inside it).
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn nonzero(side: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(side).expect("a screen side of at least 1")
 }
 
 #[cfg(any(test, feature = "testing"))]

@@ -1,4 +1,4 @@
-# How sb's parser (cli-core's YAML pre-pass, then saphyr-parser 0.3.3 and
+# How sb's parser (cli-core's YAML pre-pass, then saphyr-parser 0.4.1 and
 # sb's own scalar resolution) differs from libyaml (expected.json) on the
 # corpus. Asserted exactly by tests/yaml_corpus.rs; a line here is a known
 # difference, not a target. Each is in the config spec's Differences list.
