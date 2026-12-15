@@ -90,7 +90,12 @@ group, within the grace period plus one second.
 - **Environment:** inherited; `env(name, value)`,
   `secret_env(name, value)` (taken out of output too), `env_remove(name)`,
   or `env_clear()` (sb-go's `WithEnv`). The log names changed variables,
-  never values.
+  never values. `without_git_overrides()` removes the git variables that
+  point at another repository, object store or index (`git rev-parse
+  --local-env-vars` but the configuration ones) and the `GIT_TRACE*`
+  ones, for sb-repo's and sb-python-env's git; the configuration
+  variables and `GIT_CEILING_DIRECTORIES` stay, as settings that name no
+  other repository. *Amended 2026-12-16.*
 - **Working directory:** `cwd(path)`; sb's own when not given. It must be
   an existing directory before spawning, else a spawn error.
 - **Stdin:** null unless `stdin(bytes)` gives bytes, written from their

@@ -118,7 +118,11 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
     self-update`.
 - The lock's sha256 (sb-release's `sha256_file`: sha2, or aws-lc on an
   `x86_64` CPU without SHA instructions) and `git rev-parse HEAD` in the checkout
-  (capture, 10 s; sb-go has none) go into the manifest.
+  (capture, 10 s; sb-go has none) go into the manifest. git runs without
+  an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+  `GIT_COMMON_DIR`, object store, other repository-local or `GIT_TRACE*`
+  variable (sb-exec's `without_git_overrides`), as sb-repo's git does,
+  so another repository's commit never goes in (difference 25).
 
 ### The venv reconcile, step by step (venv.go:76-236)
 
@@ -736,6 +740,14 @@ moved), so `ops` callers and the tests can read them.
     the Saltbox user owns as they own the manifest (step 16); the gain
     is robustness: a moved or hand-edited layout rebuilds instead of
     failing at the cleanup on every run.
+25. **The checkout's commit is the checkout's** (2026-12-15): sb-go's
+    `git rev-parse HEAD` kept an inherited `GIT_DIR`, `GIT_WORK_TREE`,
+    `GIT_INDEX_FILE` or `GIT_COMMON_DIR` (sb run from a git hook, or
+    through `sudo -E`), which take precedence over the working
+    directory, so the manifest got another repository's commit or the
+    read failed. sb removes them, the object store's and the other
+    repository-local ones and the tracing ones, as sb-repo does for every
+    git it runs (sb-exec's `without_git_overrides`).
 
 ### Scope
 

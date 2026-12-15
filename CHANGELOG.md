@@ -86,6 +86,11 @@ are tagged `X.Y.Z-rc.N`.
   is another user's file or has a second name (a hard link) is not
   written to: each is refused with a warning, and the run goes on
   without a log. A folder root made a link to another disk still works.
+- **git commands sb runs** (the Saltbox and Sandbox updates, the
+  checkout's commit in the Ansible environment's manifest) no longer
+  take an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object
+  directory or `GIT_TRACE*` setting, which could point them at another
+  repository or add lines to their output.
 
 ## [1.0.0] - 2026-12-15
 

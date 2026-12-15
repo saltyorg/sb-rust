@@ -399,16 +399,21 @@ fn stderr_text(failed: &sb_exec::Failed) -> String {
     }
 }
 
-/// `git rev-parse HEAD` in the checkout, with `LC_ALL=C` as sb-repo runs
-/// git, so its errors read the same in every locale. Why not sb-repo's
-/// `Repo::head`: python-env doesn't depend on repo (capability map,
-/// python-env row).
+/// `git rev-parse HEAD` in the checkout, as sb-repo runs git: with
+/// `LC_ALL=C`, so its errors read the same in every locale, and without
+/// the variables that point git at another repository, working tree,
+/// object store or index than the one it discovers from the checkout,
+/// or make it trace (sb-exec's `Cmd::without_git_overrides`), so an
+/// inherited one can't put another repository's commit in the manifest. Why not
+/// sb-repo's `Repo::head`: python-env doesn't depend on repo (capability
+/// map, python-env row).
 async fn commit(env: &Env<'_>, token: &CancellationToken) -> Result<String, ToolchainError> {
     let cmd = Cmd::new(env.git.as_os_str())
         .arg("rev-parse")
         .arg("HEAD")
         .cwd(&env.layout.checkout)
         .env("LC_ALL", "C")
+        .without_git_overrides()
         .timeout(COMMIT_TIMEOUT);
     let output = crate::captured(&cmd, token)
         .await
@@ -612,6 +617,68 @@ mod tests {
             err.to_string().starts_with("invalid actual version: "),
             "{err}"
         );
+    }
+
+    /// An inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+    /// `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY` or `GIT_TRACE` (sb run
+    /// from a git hook, or through `sudo -E`) never reaches the checkout's `git rev-parse HEAD`: this test runs
+    /// its own binary again (filtered to [`inherited_repository_inner`])
+    /// with them set, as `isolate`'s inherited-variables test does,
+    /// since `std::env::set_var` is `unsafe` and `unsafe` is forbidden.
+    #[test]
+    fn an_inherited_repository_never_reaches_rev_parse() {
+        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "toolchain::tests::inherited_repository_inner",
+                "--nocapture",
+            ])
+            .env(INNER, "1")
+            .env("GIT_DIR", "/elsewhere/.git")
+            .env("GIT_WORK_TREE", "/elsewhere")
+            .env("GIT_INDEX_FILE", "/elsewhere/.git/index")
+            .env("GIT_COMMON_DIR", "/elsewhere/.git")
+            .env("GIT_OBJECT_DIRECTORY", "/elsewhere/.git/objects")
+            .env("GIT_TRACE", "1")
+            .output()
+            .expect("run the inner test");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The variable telling [`inherited_repository_inner`] it runs for
+    /// [`an_inherited_repository_never_reaches_rev_parse`].
+    const INNER: &str = "SB_PYTHON_ENV_INHERITED_GIT_TEST";
+
+    /// The inner half of
+    /// [`an_inherited_repository_never_reaches_rev_parse`]; passes at once
+    /// in any other run. Its git answers another commit when any of the
+    /// variables the outer test sets reaches it.
+    #[tokio::test]
+    async fn inherited_repository_inner() {
+        // Set only by the outer test, which runs this binary again.
+        if std::env::var_os(INNER).is_none() {
+            return;
+        }
+        let _spawns = crate::tests::SPAWNS.lock().await;
+        let tree = crate::testing::Tree::new();
+        let script = format!(
+            "[ \"$*\" = 'rev-parse HEAD' ] || exit 2\n\
+             if [ -n \"${{GIT_DIR+x}}${{GIT_WORK_TREE+x}}${{GIT_INDEX_FILE+x}}${{GIT_COMMON_DIR+x}}\
+             ${{GIT_OBJECT_DIRECTORY+x}}${{GIT_TRACE+x}}\" ]; then\n\
+             echo ffffffffffffffffffffffffffffffffffffffff; exit 0; fi\n\
+             echo {}",
+            crate::testing::COMMIT
+        );
+        let _ = crate::testing::stand_in(&tree.stand_ins(), "git", &script);
+        let pins = read_pins(&tree.env(), &CancellationToken::new())
+            .await
+            .expect("pins");
+        assert_eq!(pins.commit, crate::testing::COMMIT);
     }
 
     #[test]

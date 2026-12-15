@@ -68,6 +68,48 @@ impl Arg {
     }
 }
 
+/// The variables [`Cmd::without_git_overrides`] removes: those of `git
+/// rev-parse --local-env-vars` (<https://git-scm.com/docs/git-rev-parse>),
+/// the ones git itself drops when it moves to another repository, but
+/// the configuration ones (`GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`,
+/// `GIT_CONFIG_COUNT` with its keys and values), and the tracing ones
+/// (<https://git-scm.com/docs/git#_environment_variables>). Why the configuration
+/// and `GIT_CEILING_DIRECTORIES` stay: they are settings, not another
+/// repository, and sb's tests pass them through sb to its git
+/// (`url.<base>.insteadOf` for setup's clone, `safe.directory`, and the
+/// ceiling that keeps a test's checkout from finding the source tree's
+/// repository); `GIT_CEILING_DIRECTORIES` only narrows the search.
+pub const GIT_OVERRIDES: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_GRAFT_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_INTERNAL_SUPER_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_TRACE",
+    "GIT_TRACE2",
+    "GIT_TRACE2_EVENT",
+    "GIT_TRACE2_PERF",
+    "GIT_TRACE_CURL",
+    "GIT_TRACE_CURL_NO_DATA",
+    "GIT_TRACE_FSMONITOR",
+    "GIT_TRACE_PACK_ACCESS",
+    "GIT_TRACE_PACKET",
+    "GIT_TRACE_PACKFILE",
+    "GIT_TRACE_PERFORMANCE",
+    "GIT_TRACE_REDACT",
+    "GIT_TRACE_REFS",
+    "GIT_TRACE_SETUP",
+    "GIT_TRACE_SHALLOW",
+];
+
 enum Var {
     Set(String),
     Secret(String),
@@ -185,6 +227,18 @@ impl Cmd {
     pub fn env_remove(mut self, name: impl Into<String>) -> Self {
         self.env.insert(name.into(), Var::Removed);
         self
+    }
+
+    /// Remove the inherited git variables that point git at another
+    /// repository, object store or index, or make it trace
+    /// ([`GIT_OVERRIDES`]): an inherited one (sb run from a git hook,
+    /// through `sudo -E`) would send a git command sb runs in a checkout
+    /// elsewhere, or add lines to the output sb reads.
+    #[must_use]
+    pub fn without_git_overrides(self) -> Self {
+        GIT_OVERRIDES
+            .iter()
+            .fold(self, |cmd, name| cmd.env_remove(*name))
     }
 
     /// Start from an empty environment (sb-go's `WithEnv`): variables set
@@ -629,6 +683,40 @@ mod tests {
             ]
         );
         assert_eq!(cmd.mask().longest(), 0);
+    }
+
+    /// Every git variable that points at another repository, or traces,
+    /// is removed for the child; git's settings from the environment and
+    /// the ceiling directories stay as inherited.
+    #[test]
+    fn git_overrides_are_removed() {
+        let cmd = Cmd::new("git")
+            .env("GIT_DIR", "/elsewhere")
+            .without_git_overrides();
+        for name in GIT_OVERRIDES {
+            assert!(matches!(cmd.env.get(*name), Some(Var::Removed)), "{name}");
+        }
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_TRACE",
+            "GIT_TRACE2_EVENT",
+            "GIT_TRACE_PACKET",
+        ] {
+            assert!(GIT_OVERRIDES.contains(&name), "{name}");
+        }
+        for name in [
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CEILING_DIRECTORIES",
+        ] {
+            assert!(!cmd.env.contains_key(name), "{name}");
+        }
     }
 
     #[test]

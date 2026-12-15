@@ -38,20 +38,16 @@ fn checked(ran: Captured, wrap: impl FnOnce(String) -> RepoError) -> Result<Capt
 
 impl Repo {
     /// `git` in the checkout, with `LC_ALL=C`, and without the variables
-    /// that point git at a repository, a working tree or an index other
-    /// than the one it discovers from the checkout (`GIT_DIR`,
-    /// `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`:
-    /// <https://git-scm.com/docs/git#_the_git_repository>), so an inherited
-    /// one can't send a command, or [`Repo::require_root`]'s check, to
-    /// another repository.
+    /// that point git at a repository, a working tree, an object store or
+    /// an index other than the one it discovers from the checkout, or
+    /// make it trace (sb-exec's [`Cmd::without_git_overrides`]), so an
+    /// inherited one can't send a command, or [`Repo::require_root`]'s
+    /// check, to another repository.
     pub(crate) fn git(&self) -> Cmd {
         Cmd::new(self.git.as_os_str())
             .cwd(&self.path)
             .env("LC_ALL", "C")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_COMMON_DIR")
+            .without_git_overrides()
     }
 
     /// `cmd`, a local read, captured within 10 s.

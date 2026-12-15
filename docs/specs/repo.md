@@ -93,8 +93,10 @@ not a directory` (cmd/update.go:391-400).
   `<Repo>: <path> isn't the top directory of a git checkout: <why>`; a
   path in no repository is git's own error. A linked worktree (its `.git`
   a file) and a symlink to a checkout's top pass. Its git children never
-  get the caller's `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or
-  `GIT_COMMON_DIR`, so git discovers the repository from the path.
+  get the caller's `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+  `GIT_COMMON_DIR`, object store, other repository-local or `GIT_TRACE*`
+  variables (sb-exec's `without_git_overrides`), so git discovers the
+  repository from the path. *Amended 2026-12-16.*
   `ensure_fetch_all_branches` (so `fetch_and_reset`) checks it before
   anything is written, the refspec included, and
   `local_changes` (so `discards`) before it reads, so no question is
