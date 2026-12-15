@@ -7,7 +7,9 @@
 //! proto-facts does; the buttons go in the rows the popup reports
 //! (`PopupState::area`). The drift dialog's text scrolls in a
 //! tui-scrollview `ScrollView`
-//! (<https://docs.rs/tui-scrollview/0.6.8/tui_scrollview/struct.ScrollView.html>).
+//! (<https://docs.rs/tui-scrollview/0.6.8/tui_scrollview/struct.ScrollView.html>),
+//! through `split::render_scrolled`, so a long text is cut at
+//! `split::MAX_ROWS` rows (tui spec, "Scrolling").
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::Sender;
@@ -26,7 +28,7 @@ use sb_config::facts::Role as App;
 use sb_config::facts::apply::RoleOutcome;
 use sb_config::facts::session::{Drift, DriftChoice, LOCK_TIMEOUT};
 use tui_popup::{KnownSizeWrapper, Popup as TuiPopup, PopupState};
-use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
+use tui_scrollview::ScrollViewState;
 
 use super::changes::{Pending, Target};
 use super::{Page, REGENERATED, one_line};
@@ -269,11 +271,11 @@ fn drift(
         return Vec::new();
     }
     let body = Paragraph::new(text).wrap(Wrap { trim: false });
-    let lines = u16::try_from(body.line_count(view.width.saturating_sub(1))).unwrap_or(u16::MAX);
-    let mut scroll_view = ScrollView::new(Size::new(view.width.saturating_sub(1), lines))
-        .horizontal_scrollbar_visibility(ScrollbarVisibility::Never);
-    scroll_view.render_widget(body, Rect::new(0, 0, view.width.saturating_sub(1), lines));
-    frame.render_stateful_widget(scroll_view, view, scroll);
+    let text_width = view.width.saturating_sub(1);
+    let lines = u16::try_from(body.line_count(text_width)).unwrap_or(u16::MAX);
+    // Into at most `split::MAX_ROWS` rows, as the other scrolled panes:
+    // tui-scrollview draws the whole content every frame.
+    crate::split::render_scrolled(frame, view, scroll, body, Size::new(text_width, lines));
     let reload = Span::styled(
         " Reload (r) ",
         page.style(Role::Text).patch(page.bg(Role::ButtonBg)),

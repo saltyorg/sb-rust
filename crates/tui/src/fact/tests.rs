@@ -2306,6 +2306,40 @@ fn the_save_waiting_and_outcome_buttons_click() {
     drop(lock);
 }
 
+/// A drift too long for any screen is drawn into at most
+/// `split::MAX_ROWS` rows, as the other scrolled panes are: its scroll
+/// stops there.
+#[test]
+fn a_long_drift_is_drawn_into_a_bounded_view() {
+    let mut f = Fixture::new(&roles());
+    let mut before = f.page.roles[1].clone();
+    before.instances[0].facts.extend((0..5_000).map(|i| Fact {
+        key: format!("key{i}"),
+        value: "a value".into(),
+    }));
+    let (reply, _answer) = std::sync::mpsc::channel();
+    let mut scroll = tui_scrollview::ScrollViewState::default();
+    scroll.scroll_to_bottom();
+    f.page.popup = Popup::Drift {
+        role: "komodo".into(),
+        drift: Box::new(sb_config::facts::session::Drift {
+            before,
+            after: None,
+        }),
+        reply,
+        scroll,
+    };
+    drawn(&mut f.page, 40, 20);
+    let Popup::Drift { scroll, .. } = &f.page.popup else {
+        panic!("the drift dialog");
+    };
+    assert!(
+        scroll.offset().y < crate::split::MAX_ROWS,
+        "{}",
+        scroll.offset().y
+    );
+}
+
 /// The wheel scrolls the drift dialog's text, as its arrow keys do.
 #[test]
 fn the_wheel_scrolls_the_drift_dialog() {
