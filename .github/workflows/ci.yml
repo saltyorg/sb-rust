@@ -161,10 +161,17 @@ jobs:
           printf '%s\n' "$out"
           grep -Fq "Self-update is disabled in this build" <<<"$out"
       # The root run leaves root-owned files where rust-cache's post step,
-      # as the runner user, saves from.
+      # as the runner user, saves from. Always, so after a failure too, and
+      # only what is there: a job that failed before its first build has
+      # no target/, which isn't a second failure.
       - name: Hand the build back to the runner user
         if: always()
-        run: sudo chown -R "$(id -u):$(id -g)" target "${CARGO_HOME:-$HOME/.cargo}"
+        run: |
+          dirs=()
+          for d in target "${CARGO_HOME:-$HOME/.cargo}"; do
+            if [[ -e $d ]]; then dirs+=("$d"); fi
+          done
+          if ((${#dirs[@]})); then sudo chown -R "$(id -u):$(id -g)" "${dirs[@]}"; fi
 
   # zizmor online (the maintainer, 2026-11-24). With a token it also runs
   # the audits that ask GitHub: among them ref-version-mismatch, that each

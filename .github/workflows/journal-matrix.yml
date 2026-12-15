@@ -55,8 +55,12 @@ defaults:
 
 concurrency:
   # Only a newer push to the same pull request cancels a run; scheduled,
-  # pushed and dispatched runs on main never cancel each other.
-  group: journal-matrix-${{ github.event_name }}-${{ github.ref }}
+  # pushed and dispatched runs on main never cancel each other. Each of
+  # those has a group of its own (its run's id), as ci.yml's pushes do:
+  # GitHub keeps one pending run per group and cancels the one before it,
+  # so a shared group could drop a run without cancel-in-progress.
+  # https://docs.github.com/actions/reference/workflows-and-actions/workflow-syntax#concurrency
+  group: journal-matrix-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

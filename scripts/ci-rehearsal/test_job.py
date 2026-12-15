@@ -676,6 +676,86 @@ class RootFilesystem(unittest.TestCase):
                     self.assertIn(flag, line)
 
 
+class Workflows(unittest.TestCase):
+    """What ci.yml and journal-matrix.yml ask of GitHub, run or evaluated
+    here."""
+
+    def test_only_a_pull_requests_runs_share_a_concurrency_group(self) -> None:
+        # GitHub keeps one pending run per group and cancels the one
+        # before it: a push, a schedule or a dispatch has a group of its
+        # own, and a pull request's runs share theirs.
+        for workflow in (CI, CI.parent / "journal-matrix.yml"):
+            group = job.load(workflow)["concurrency"]["group"]
+
+            def of(event: str, ref: str, run_id: str, group: str = group) -> str:
+                github = {"event_name": event, "ref": ref, "run_id": run_id}
+                return job.interpolate(group, {"github": github})
+
+            with self.subTest(workflow=workflow.name):
+                main = "refs/heads/main"
+                for event in ("push", "schedule", "workflow_dispatch"):
+                    self.assertNotEqual(of(event, main, "1"), of(event, main, "2"))
+                pr = "refs/pull/7/merge"
+                self.assertEqual(
+                    of("pull_request", pr, "1"), of("pull_request", pr, "2")
+                )
+
+    def hand_back(self, present: tuple[str, ...]) -> tuple[int, str]:
+        """ci.yml's hand-back step in a directory holding `present`, with a
+        stand-in sudo that runs its command (chown to the caller's own
+        ids needs no root); its status and the stand-in's arguments."""
+        steps = job.job_of(job.load(CI), "task")["steps"]
+        step = next(
+            s
+            for s in steps
+            if s.get("name") == "Hand the build back to the runner user"
+        )
+        self.assertEqual(step.get("if"), "always()")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            work.mkdir()
+            for name in present:
+                (work / name).mkdir()
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            sudo = bin_dir / "sudo"
+            sudo.write_text(
+                '#!/bin/sh\nprintf \'%s\\n\' "$*" >>"$SUDO_LOG"\nexec "$@"\n'
+            )
+            sudo.chmod(0o755)
+            script = root / "step.sh"
+            script.write_text(step["run"])
+            env = {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "HOME": str(root),
+                "CARGO_HOME": str(work / "cargo"),
+                "SUDO_LOG": str(root / "sudo.log"),
+            }
+            r = subprocess.run(  # nosec B603
+                job.shell_argv(None, script),
+                cwd=work,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            log = root / "sudo.log"
+            called = log.read_text() if log.exists() else ""
+        return r.returncode, called.replace(str(work) + "/", "")
+
+    def test_the_hand_back_takes_what_is_there(self) -> None:
+        status, called = self.hand_back(("target", "cargo"))
+        self.assertEqual(status, 0, called)
+        self.assertRegex(called, r"^chown -R \d+:\d+ target cargo\n$")
+        # A job that failed before its first build has no target/.
+        status, called = self.hand_back(("cargo",))
+        self.assertEqual(status, 0, called)
+        self.assertRegex(called, r"^chown -R \d+:\d+ cargo\n$")
+        status, called = self.hand_back(())
+        self.assertEqual((status, called), (0, ""))
+
+
 class Pins(unittest.TestCase):
     """What a rehearsal downloads and runs as root is pinned: rustup-init
     and Node by release and SHA-256 (provision.sh), the privileged Docker
