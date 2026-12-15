@@ -146,6 +146,7 @@ fn spawn_query(
             sent: Sent::new(settings.remembered),
             follow: None,
             tick_wanted: false,
+            more_wanted: false,
             search: None,
         }
         .run(requests)
@@ -227,6 +228,8 @@ enum Step {
     Woken(std::io::Result<Wake>),
     /// The tick, while following.
     Retry,
+    /// The follow's last batch was cut short: the next one.
+    More,
 }
 
 #[derive(Debug)]
@@ -243,6 +246,9 @@ struct Adapter {
     /// The follow's last drain left a read to be made again
     /// (`Batch::waiting`): the tick drains again.
     tick_wanted: bool,
+    /// The follow's last batch was cut short (`Batch::more`): the next
+    /// is read once no request is waiting.
+    more_wanted: bool,
     /// The search in progress: its token, cancelled when the guard drops
     /// (a new search, its stop, or the source's drop; tokio-util's
     /// `DropGuard`,
@@ -254,8 +260,10 @@ struct Adapter {
 impl Adapter {
     /// Requests and the follow's wakes until the viewer goes. A request
     /// is taken before a wake that is ready at the same time, so a busy
-    /// follow can't hold one off between wakes; within one, a request
-    /// waits for the drains to catch up (each is awaited to its end, as
+    /// follow can't hold one off between wakes, and before the next batch
+    /// of a wake whose last batch was cut short (`more_wanted`, a ready
+    /// future below the requests in the biased `select!`), so it waits
+    /// for one batch at most (each drain is awaited to its end, as
     /// sb-host's `drain` asks).
     ///
     /// While following, a tick drains too (follow-L1) when the last drain
@@ -281,6 +289,7 @@ impl Adapter {
                 Some(following) => tokio::select! {
                     biased;
                     request = requests.recv() => Step::Request(request),
+                    () = std::future::ready(()), if self.more_wanted => Step::More,
                     wake = following.waiter.wait() => Step::Woken(wake),
                     _ = retry.tick(), if self.tick_wanted => Step::Retry,
                 },
@@ -290,7 +299,7 @@ impl Adapter {
             let open = match step {
                 Step::Request(None) => false,
                 Step::Request(Some(request)) => self.handle(request).await,
-                Step::Woken(Ok(Wake::Woken)) | Step::Retry => self.drain().await,
+                Step::Woken(Ok(Wake::Woken)) | Step::Retry | Step::More => self.drain().await,
                 Step::Woken(Ok(Wake::Stopped)) => {
                     self.stop_following();
                     true
@@ -556,13 +565,17 @@ impl Adapter {
     }
 
     fn stop_following(&mut self) {
+        self.more_wanted = false;
         if self.follow.take().is_some() {
             tracing::info!("journal follow stopped");
         }
     }
 
-    /// One wake of the follow: drain while `Batch::more`, and once more
-    /// after a batch with errors (sb-host's wake protocol).
+    /// One batch of the follow, and once more after a batch with errors
+    /// (sb-host's wake protocol). A batch cut short (`Batch::more`) leaves
+    /// the next to [`Adapter::run`], which takes a waiting request first:
+    /// a flood the drains can't catch up with doesn't hold off a stop, a
+    /// page or a search.
     async fn drain(&mut self) -> bool {
         let Some(Following {
             mut follower,
@@ -579,8 +592,9 @@ impl Adapter {
             if !self.followed(&batch) {
                 return false;
             }
+            self.more_wanted = more;
             if more {
-                continue;
+                break;
             }
             if errors && !retried {
                 retried = true;
