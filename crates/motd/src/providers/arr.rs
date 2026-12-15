@@ -320,12 +320,18 @@ fn invalid_status(code: u16, body: &[u8]) -> String {
 const MAX_STATUSES: usize = 20;
 
 /// The `--json` value (motd spec, `--json`): `{app, items, statuses}`,
-/// each status the app's text made safe as the line's, with its count.
+/// each status the app's text made safe as the line's, with its count;
+/// statuses that read the same once made safe add up.
 fn value(queue: &Queue, arr: Arr, shared: &Shared) -> serde_json::Value {
-    let mut statuses: serde_json::Map<String, serde_json::Value> = queue
-        .statuses
-        .iter()
-        .map(|(status, n)| (shared.remote(&first_line(status.as_bytes())), (*n).into()))
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for (status, n) in &queue.statuses {
+        *counts
+            .entry(shared.remote(&first_line(status.as_bytes())))
+            .or_default() += n;
+    }
+    let mut statuses: serde_json::Map<String, serde_json::Value> = counts
+        .into_iter()
+        .map(|(status, n)| (status, n.into()))
         .collect();
     // The app's own texts as keys, sorted as shown (motd spec, `--json`):
     // made safe, they may sort otherwise than the queue's map did
@@ -418,6 +424,25 @@ mod tests {
         let value = value(&queue, ARRS[0], &shared(&["Asecret-status"]));
         let keys: Vec<&String> = value["statuses"].as_object().unwrap().keys().collect();
         assert_eq!(keys, ["B", "[REDACTED]"]);
+    }
+
+    /// Statuses that read the same once made safe (here their first line)
+    /// add up under that key, so the counts still total the items.
+    #[test]
+    fn statuses_that_read_the_same_add_up() {
+        let queue = Queue {
+            records: 6,
+            statuses: BTreeMap::from([
+                ("queued\na".to_owned(), 2),
+                ("queued\nb".to_owned(), 3),
+                ("paused".to_owned(), 1),
+            ]),
+        };
+        let value = value(&queue, ARRS[0], &shared(&[]));
+        assert_eq!(
+            value["statuses"],
+            serde_json::json!({"paused": 1, "queued": 5})
+        );
     }
 
     /// Every escape in `text` a whole SGR sequence (`ESC [`, digits and

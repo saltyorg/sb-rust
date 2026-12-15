@@ -272,7 +272,7 @@ own text (a queue's `statuses`) are sorted:
 | `plex`, `emby`, `jellyfin` | per instance: `active`, then each kind the line counts, in snake case and in the line's order (`direct_play`, `transcode`, `direct_stream`, and Plex's `other`, Jellyfin's `remux`, each server's own order) |
 | `sabnzbd`, `nzbget` | per instance: `items`, `left`, `size`, `speed` (as shown; `null` when paused), `paused` |
 | `qbittorrent`, `rtorrent` | per instance: `down`, `up` (as shown), `downloading`, `seeding`, `stopped`, `errored` |
-| `queues` | per instance: `app` (`sonarr`, `radarr`, `lidarr`, `readarr`), `items`, `statuses` (each status's count, the app's text) |
+| `queues` | per instance: `app` (`sonarr`, `radarr`, `lidarr`, `readarr`), `items`, `statuses` (each status's count, the app's text; statuses that read the same once made safe add up, *amended 2026-12-15*) |
 
 An example, `sb motd --kernel --memory --plex --json` (one line,
 wrapped here):
