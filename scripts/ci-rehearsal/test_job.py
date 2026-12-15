@@ -7,6 +7,7 @@ that image's Python before the job (scripts/ci-rehearsal.sh), or by hand:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess  # nosec B404 # the tests run git and bash on their own scratch repositories
@@ -21,7 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import job
 
-CI = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+HERE = Path(__file__).resolve().parent
+CI = HERE.parents[1] / ".github" / "workflows" / "ci.yml"
+PROVISION = HERE / "provision.sh"
 RELEASE = CI.parent / "release.yml"
 
 
@@ -538,6 +541,83 @@ class PushBase(unittest.TestCase):
 
     def test_a_pull_request_keeps_its_merge_base(self) -> None:
         self.assertEqual(self.base("second", base_ref="main")[0], "first")
+
+
+class Pins(unittest.TestCase):
+    """What a rehearsal downloads and runs as root is pinned: rustup-init
+    and Node by release and SHA-256 (provision.sh), the privileged Docker
+    sidecar by digest (ci-rehearsal.sh); the toolset's entries reach apt
+    as package names only."""
+
+    def provision(self, *argv: str) -> subprocess.CompletedProcess[str]:
+        """provision.sh sourced with no arguments (its definitions only),
+        then argv run as a command in that shell."""
+        script = 'p=$1; shift; args=("$@"); set --; source "$p"; "${args[@]}"'
+        return subprocess.run(  # nosec B603 B607
+            ["bash", "-c", script, "bash", str(PROVISION), *argv],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_the_sidecar_is_pinned_to_a_digest(self) -> None:
+        text = (HERE.parent / "ci-rehearsal.sh").read_text()
+        found = re.findall(r"(?m)^DIND=(.*)$", text)
+        self.assertEqual(len(found), 1, found)
+        self.assertRegex(found[0], r"^docker:[0-9]+-dind@sha256:[0-9a-f]{64}$")
+
+    def test_rustup_and_node_are_pinned(self) -> None:
+        text = PROVISION.read_text()
+        for name in ("RUSTUP", "NODE"):
+            self.assertRegex(text, rf"(?m)^{name}_VERSION=[0-9]+\.[0-9]+\.[0-9]+$")
+            for arch in ("AMD64", "ARM64"):
+                self.assertRegex(text, rf"(?m)^{name}_SHA256_{arch}=[0-9a-f]{{64}}$")
+        # Nothing downloaded is piped into a shell, and no release is
+        # read from a moving name.
+        self.assertNotRegex(text, r"\|\s*(ba)?sh\b")
+        self.assertNotIn("latest-v", text)
+
+    def test_every_download_is_https_only_with_a_time_limit(self) -> None:
+        calls = [
+            line
+            for line in PROVISION.read_text().splitlines()
+            if re.match(r"\s*curl\b", line)
+        ]
+        self.assertTrue(calls)
+        for line in calls:
+            with self.subTest(line=line):
+                for flag in ("--proto =https", "--proto-redir =https", "--max-time"):
+                    self.assertIn(flag, line)
+
+    def test_a_download_must_match_its_pinned_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "f"
+            f.write_text("an invented download\n")
+            good = hashlib.sha256(f.read_bytes()).hexdigest()
+            self.assertEqual(self.provision("checked", str(f), good).returncode, 0)
+            for digest in ("0" * 64, "", good[:-1], good.upper(), f"{good} x"):
+                with self.subTest(digest=digest):
+                    r = self.provision("checked", str(f), digest)
+                    self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_toolset_entries_are_package_names(self) -> None:
+        for name in ("jq", "libc6-dev", "g++", "python3.12", "7zip", "lib32z1"):
+            with self.subTest(name=name):
+                self.assertEqual(self.provision("package_name", name).returncode, 0)
+        for name in (
+            "",
+            "a",
+            "-v",
+            "--allow-unauthenticated",
+            "Foo",
+            "a b",
+            "../x",
+            "x;y",
+            "x\ny",
+            "+x",
+        ):
+            with self.subTest(name=name):
+                self.assertNotEqual(self.provision("package_name", name).returncode, 0)
 
 
 if __name__ == "__main__":

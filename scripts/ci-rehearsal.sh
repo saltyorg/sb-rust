@@ -180,9 +180,11 @@ networks=()
 daemon_args=()
 
 # The containers job's Docker (--containers): DIND, the docker:29-dind
-# image the sidecar runs; its CLI and plugins are copied out of it once a
+# image the sidecar runs, privileged, pinned to its multi-architecture
+# index's digest (29.10.2, read 2026-12-15), which Renovate follows
+# (.github/renovate.json); its CLI and plugins are copied out of it once a
 # run, for the runner.
-DIND=docker:29-dind
+DIND=docker:29-dind@sha256:ff6bd2b68a433ad63bb88db1db2087d0e6d1a5a913b3ca42dfe3cb3bd6475881
 # containers_daemon LABEL: starts LABEL's sidecar daemon and its network
 # and shared /home/runner volume, and sets `daemon_args` to the runner
 # container's options for them. Waits until the daemon answers.

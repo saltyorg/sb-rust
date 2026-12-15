@@ -34,7 +34,7 @@
     },
     "packageRules": [
         {
-            "description": "Docker images aren't pinned to digests (sb-go's choice), but for the release build image below",
+            "description": "Docker images aren't pinned to digests (sb-go's choice), but for the release build image below and the containers rehearsal's privileged sidecar (its custom manager)",
             "matchCategories": [
                 "docker"
             ],
@@ -300,6 +300,18 @@
         ]
     },
     "customManagers": [
+        {
+            "customType": "regex",
+            "description": "The containers job rehearsal's Docker sidecar (scripts/ci-rehearsal.sh's DIND), run privileged: its tag and the index digest it is pinned to, each update a PR for review",
+            "managerFilePatterns": [
+                "/(^|/)scripts/ci-rehearsal\\.sh$/"
+            ],
+            "matchStrings": [
+                "\\nDIND=(?<depName>docker):(?<currentValue>[0-9]+-dind)@(?<currentDigest>sha256:[0-9a-f]{64})\\n"
+            ],
+            "datasourceTemplate": "docker",
+            "versioningTemplate": "docker"
+        },
         {
             "customType": "regex",
             "description": "The uv sb installs (crates/cli-core/src/build_info.rs, as sb-go's buildinfo), the same uv in the workflows' install-action tool lists, which installs diff-cover and check-jsonschema, and the uv source links in scripts/install-diff-cover.sh and scripts/install-check-jsonschema.sh",
