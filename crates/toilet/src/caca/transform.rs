@@ -148,14 +148,15 @@ fn rotate(cv: &mut Canvas, step: isize) -> Result<(), TooLarge> {
     let w2 = (width + 1) / 2;
     let h2 = height;
     let new_w = height.checked_mul(2).ok_or(TooLarge)?;
-    let cells = usize::try_from(new_w)
-        .ok()
-        .zip(usize::try_from(w2).ok())
-        .and_then(|(a, b)| a.checked_mul(b))
-        .ok_or(TooLarge)?;
-    if cells > super::MAX_CELLS {
+    let (Ok(columns), Ok(rows)) = (usize::try_from(new_w), usize::try_from(w2)) else {
+        return Err(TooLarge);
+    };
+    // The turned canvas within the limit as `Canvas::resize` checks it,
+    // its row's width included when it has no rows.
+    if !super::within_limit(columns, rows) {
         return Err(TooLarge);
     }
+    let cells = columns * rows;
     let mut chars = vec![u32::from(b' '); cells];
     let mut attrs = vec![0; cells];
     for y in 0..h2 {
@@ -237,6 +238,24 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    /// A turn is refused when the turned canvas is past the limit
+    /// (`within_limit`), its row's width included: a canvas with no
+    /// columns and the limit's rows would turn into rows twice the
+    /// limit wide.
+    #[test]
+    fn a_turn_past_the_limit_is_refused_even_with_no_cells() {
+        let rows = i32::try_from(super::super::MAX_CELLS).expect("fits");
+        for turn in [rotate_left, rotate_right] {
+            let mut cv = Canvas::new(0, rows).expect("within the limit");
+            assert_eq!(turn(&mut cv), Err(TooLarge));
+            assert_eq!((cv.width(), cv.height()), (0, rows), "unchanged");
+        }
+        // Half the limit's rows turn into rows the limit wide: allowed.
+        let mut cv = Canvas::new(0, rows / 2).expect("within the limit");
+        assert_eq!(rotate_left(&mut cv), Ok(()));
+        assert_eq!((cv.width(), cv.height()), (rows, 0));
     }
 
     #[test]
