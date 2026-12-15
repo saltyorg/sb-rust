@@ -6,6 +6,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use sb_cli_core::cancel::Shutdown;
+use sb_ops::configs::RootLink;
 use sb_ops::testing::Host;
 use sb_ops::{configs, locale, prereq};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
@@ -348,7 +349,9 @@ async fn missing_configs_are_copied_private_and_present_ones_secured() {
     let settings = host.saltbox_file("settings.yml", "mine\n");
     std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644)).expect("chmod");
     let root = host.saltbox();
-    let ran = in_step(async |step| configs::copy_default_configs(step, &root).await).await;
+    let ran =
+        in_step(async |step| configs::copy_default_configs(step, &root, RootLink::Refuse).await)
+            .await;
     assert_eq!(ran.error, None, "{}", ran.screen);
     let accounts = root.join("accounts.yml");
     assert_eq!(
@@ -381,7 +384,9 @@ async fn a_link_or_a_special_file_in_a_configs_place_is_refused() {
         "configuration file {} must not be a symlink",
         config.display()
     );
-    let ran = in_step(async |step| configs::copy_default_configs(step, &root).await).await;
+    let ran =
+        in_step(async |step| configs::copy_default_configs(step, &root, RootLink::Refuse).await)
+            .await;
     assert_eq!(ran.error.as_deref(), Some(linked.as_str()));
     let secured = configs::secure_existing_configs(&root).expect_err("refused");
     assert_eq!(secured.to_string(), linked);
@@ -398,7 +403,9 @@ async fn a_link_or_a_special_file_in_a_configs_place_is_refused() {
         "configuration file {} is not a regular file",
         config.display()
     );
-    let ran = in_step(async |step| configs::copy_default_configs(step, &root).await).await;
+    let ran =
+        in_step(async |step| configs::copy_default_configs(step, &root, RootLink::Refuse).await)
+            .await;
     assert_eq!(ran.error.as_deref(), Some(special.as_str()));
     // A FIFO in its place is refused the same way, never opened.
     std::fs::remove_dir(&config).expect("rmdir");
@@ -410,6 +417,265 @@ async fn a_link_or_a_special_file_in_a_configs_place_is_refused() {
     assert!(made.success());
     let secured = configs::secure_existing_configs(&root).expect_err("refused");
     assert_eq!(secured.to_string(), special);
+}
+
+/// A default that is a link is refused, never followed: no config file
+/// is made from what it points at (in gha the copy is the runner's).
+#[tokio::test]
+async fn a_default_that_is_a_link_is_never_read() {
+    let host = Host::new();
+    let secret = host.path("secret");
+    std::fs::write(&secret, "root's own\n").expect("secret");
+    let _ = host.saltbox_file("defaults/settings.yml.default", "default\n");
+    let root = host.saltbox();
+    let default = root.join("defaults/accounts.yml.default");
+    std::os::unix::fs::symlink(&secret, &default).expect("link");
+    let ran =
+        in_step(async |step| configs::copy_default_configs(step, &root, RootLink::Refuse).await)
+            .await;
+    // The copy's step shows the error; the run ends with its quiet exit.
+    let refused = format!(
+        "default configuration file {} must not be a symlink",
+        default.display()
+    );
+    assert!(
+        ran.error.is_some() && ran.screen.contains(&refused),
+        "{:?}\n{}",
+        ran.error,
+        ran.screen
+    );
+    assert!(std::fs::symlink_metadata(root.join("accounts.yml")).is_err());
+}
+
+/// A default that is a FIFO is refused, never opened to block: the copy
+/// ends at once with its error, leaving no config file. On a thread of
+/// its own, so a copy that blocks fails the test instead of hanging it.
+#[test]
+fn a_default_that_is_a_fifo_is_refused_at_once() {
+    let host = Host::new();
+    let _ = host.saltbox_file("defaults/settings.yml.default", "default\n");
+    let root = host.saltbox();
+    let default = root.join("defaults/accounts.yml.default");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&default)
+        .output()
+        .expect("mkfifo");
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let (sent, received) = std::sync::mpsc::channel();
+    let copying = root.clone();
+    let _copy = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let ran = runtime.block_on(in_step(async |step| {
+            configs::copy_default_configs(step, &copying, RootLink::Refuse).await
+        }));
+        let _ = sent.send(ran);
+    });
+    let ran = received
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the copy ended without blocking on the FIFO");
+    let refused = format!(
+        "default configuration file {} is not a regular file",
+        default.display()
+    );
+    assert!(
+        ran.error.is_some() && ran.screen.contains(&refused),
+        "{:?}\n{}",
+        ran.error,
+        ran.screen
+    );
+    assert!(std::fs::symlink_metadata(root.join("accounts.yml")).is_err());
+}
+
+/// A `defaults` that is a link isn't listed (difference 85): nothing
+/// is copied from the folder it points at.
+#[test]
+fn a_linked_defaults_is_refused() {
+    let host = Host::new();
+    let elsewhere = host.path("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+    std::fs::write(elsewhere.join("accounts.yml.default"), "x\n").expect("default");
+    let root = host.saltbox();
+    std::fs::create_dir_all(&root).expect("root");
+    std::os::unix::fs::symlink(&elsewhere, root.join("defaults")).expect("link");
+    let err = configs::secure_existing_configs(&root).expect_err("a link");
+    assert!(
+        err.to_string()
+            .starts_with("error listing default config files: "),
+        "{err}"
+    );
+}
+
+/// A FIFO in place of the root or of `defaults` is an error at once,
+/// never opened to block. On a thread of its own, so an open that blocks
+/// fails the test instead of hanging it.
+#[test]
+fn a_fifo_for_the_root_or_defaults_is_refused_at_once() {
+    for which in ["root", "defaults"] {
+        let host = Host::new();
+        let root = host.saltbox();
+        std::fs::create_dir_all(root.parent().expect("parent")).expect("parent");
+        let fifo = if which == "root" {
+            // The host's own Saltbox folder makes way for the FIFO.
+            let _ = std::fs::remove_dir_all(&root);
+            root.clone()
+        } else {
+            std::fs::create_dir_all(&root).expect("root");
+            root.join("defaults")
+        };
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .output()
+            .expect("mkfifo");
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        let (sent, received) = std::sync::mpsc::channel();
+        let _secure = std::thread::spawn(move || {
+            let _ =
+                sent.send(configs::secure_existing_configs(&root).map_err(|err| err.to_string()));
+        });
+        let secured = received
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the listing ended without blocking on the FIFO");
+        let err = secured.expect_err(which);
+        assert!(
+            err.starts_with("error listing default config files: "),
+            "{which}: {err}"
+        );
+    }
+}
+
+/// `..default` and `...default` stand for `.` and `..`, the root and its
+/// parent, never a config file: skipped, as a bare `.default` is.
+#[tokio::test]
+async fn a_default_naming_the_root_or_its_parent_is_skipped() {
+    let host = Host::new();
+    let _ = host.saltbox_file("defaults/..default", "x\n");
+    let _ = host.saltbox_file("defaults/...default", "x\n");
+    let root = host.saltbox();
+    let ran =
+        in_step(async |step| configs::copy_default_configs(step, &root, RootLink::Refuse).await)
+            .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    configs::secure_existing_configs(&root).expect("nothing to secure");
+}
+
+/// A root that is a link (gha's checkout of the runner's workspace) is
+/// followed when gha asks: its configs are copied and secured in its
+/// target.
+#[tokio::test]
+async fn a_linked_root_gets_its_configs() {
+    let host = Host::new();
+    let _ = host.saltbox_file("defaults/accounts.yml.default", "user: seed\n");
+    let settings = host.saltbox_file("settings.yml", "mine\n");
+    let _ = host.saltbox_file("defaults/settings.yml.default", "default\n");
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let linked = host.path("workspace");
+    std::os::unix::fs::symlink(host.saltbox(), &linked).expect("link");
+    let ran =
+        in_step(async |step| configs::copy_default_configs(step, &linked, RootLink::Follow).await)
+            .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    let accounts = host.saltbox().join("accounts.yml");
+    assert_eq!(
+        std::fs::read_to_string(&accounts).expect("copied"),
+        "user: seed\n"
+    );
+    assert_eq!(mode(&accounts), 0o600);
+    assert_eq!(mode(&settings), 0o600);
+}
+
+/// A root that is a link is refused for setup's copy and update's
+/// securing (difference 86), as a `defaults` that is one is: an error,
+/// nothing copied or changed in its target.
+#[tokio::test]
+async fn a_linked_root_is_refused_for_setup_and_update() {
+    let host = Host::new();
+    let _ = host.saltbox_file("defaults/accounts.yml.default", "user: seed\n");
+    let settings = host.saltbox_file("settings.yml", "mine\n");
+    let _ = host.saltbox_file("defaults/settings.yml.default", "default\n");
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let linked = host.path("workspace");
+    std::os::unix::fs::symlink(host.saltbox(), &linked).expect("link");
+    let refused = format!(
+        "error listing default config files: {} must not be a symlink",
+        linked.display()
+    );
+    let ran =
+        in_step(async |step| configs::copy_default_configs(step, &linked, RootLink::Refuse).await)
+            .await;
+    assert_eq!(
+        ran.error.as_deref(),
+        Some(refused.as_str()),
+        "{}",
+        ran.screen
+    );
+    let err = configs::secure_existing_configs(&linked).expect_err("a link");
+    assert_eq!(err.to_string(), refused);
+    assert!(!host.saltbox().join("accounts.yml").exists());
+    assert_eq!(mode(&settings), 0o644);
+}
+
+/// A default with other hard links is refused and never read: the file
+/// it shares its inode with could be anyone's.
+#[tokio::test]
+async fn a_default_with_other_hard_links_is_refused() {
+    let host = Host::new();
+    let secret = host.path("secret");
+    std::fs::write(&secret, "root's own\n").expect("secret");
+    let root = host.saltbox();
+    std::fs::create_dir_all(root.join("defaults")).expect("defaults");
+    let default = root.join("defaults/accounts.yml.default");
+    std::fs::hard_link(&secret, &default).expect("hard link");
+    let ran =
+        in_step(async |step| configs::copy_default_configs(step, &root, RootLink::Refuse).await)
+            .await;
+    let refused = format!(
+        "default configuration file {} has other hard links",
+        default.display()
+    );
+    assert!(
+        ran.error.is_some() && ran.screen.contains(&refused),
+        "{:?}\n{}",
+        ran.error,
+        ran.screen
+    );
+    assert!(std::fs::symlink_metadata(root.join("accounts.yml")).is_err());
+}
+
+/// A config file with other hard links keeps its mode, with a warning
+/// naming it: a user's own hard-linked config is never a failure, and
+/// the other names never get a mode they didn't ask for.
+#[tokio::test]
+async fn a_config_with_other_hard_links_is_skipped_with_a_warning() {
+    let host = Host::new();
+    let _ = host.saltbox_file("defaults/settings.yml.default", "default\n");
+    let settings = host.saltbox_file("settings.yml", "mine\n");
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    std::fs::hard_link(&settings, host.path("backup.yml")).expect("hard link");
+    let root = host.saltbox();
+    let warning = format!(
+        "Skipped configuration file {}: it has other hard links, so its permissions are left as they are",
+        settings.display()
+    );
+    let skipped = configs::secure_existing_configs(&root).expect("secured");
+    assert_eq!(skipped, std::slice::from_ref(&warning));
+    assert_eq!(mode(&settings), 0o644);
+    let ran =
+        in_step(async |step| configs::copy_default_configs(step, &root, RootLink::Refuse).await)
+            .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert!(ran.screen.contains(&warning), "{}", ran.screen);
+    assert_eq!(mode(&settings), 0o644);
 }
 
 /// A `defaults` that isn't a directory can't be listed (difference 40).

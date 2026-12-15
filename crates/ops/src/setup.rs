@@ -419,7 +419,7 @@ async fn saltbox_repo(step: &mut Step, setup: &Setup<'_>, plan: &Plan) -> anyhow
     })
     .await
     .context("error downloading and installing saltbox.fact")?;
-    configs::copy_default_configs(step, setup.root)
+    configs::copy_default_configs(step, setup.root, configs::RootLink::Refuse)
         .await
         .context("error copying default configuration files")
 }

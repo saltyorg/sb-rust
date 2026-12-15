@@ -276,13 +276,30 @@ gha. For each `<root>/defaults/*.default`, in name order:
   untouched. *Amended 2026-11-16 (module build M80): the texts are
   sb-go's (setup.go `secureExistingConfigFile`), where this line had
   paraphrased them.*
+- the root is opened once, a link there followed for gha only (its root
+  can be one) and refused for setup (`error listing default config
+  files: <root> must not be a symlink`; difference 86), and `defaults/`
+  beneath it without following a link; the listing, each default's read
+  and each config file's check, create and `fchmod` go through these two
+  handles, so a link swapped in for either afterwards is never followed.
+  A default is opened `O_NOFOLLOW | O_NONBLOCK` and must be a regular
+  file with no other hard links: a link is refused (`default
+  configuration file <path> must not be a symlink`), anything else too
+  (`default configuration file <path> is not a regular file`, `...
+  has other hard links`), shown in its copy's step (differences 85 and
+  86). A present config file with other hard links keeps its mode, with
+  the warning `Skipped configuration file <path>: it has other hard
+  links, so its permissions are left as they are` (difference 86).
+  *Amended 2026-12-15.*
 
 `secure_existing_configs` is the same without copying (sb-go
 setup.go:380-433): for each `<root>/defaults/*.default`, the file without
 `.default` in the root, if present, is checked with `lstat` and refused
 the same way when it isn't a regular file, then gets 0600 through an
-`O_NOFOLLOW` handle checked to be the same file (`fchmod`). `update`
-calls it (below). It lives here, in ops, beside `copy_default_configs`,
+`O_NOFOLLOW` handle checked to be the same file (`fchmod`); one with
+other hard links is skipped with the same warning, shown in update's
+step. A root that is a link is refused as for setup (difference 86).
+`update` calls it (below). It lives here, in ops, beside `copy_default_configs`,
 not in config.
 
 sb-go's `InitializeGitHooks` (saltbox/setup.go:314-341), shared by setup
@@ -1562,7 +1579,9 @@ resolved paths are never logged.
     ignores the error and finds nothing, so it secured nothing silently.
 41. A default named only `.default` stands for no file and is skipped;
     sb-go's glob took it and failed on the Saltbox root itself (`... is
-    not a regular file`).
+    not a regular file`). *Amended 2026-12-15:* `..default` and
+    `...default`, which stand for the root and its parent, are skipped
+    too.
 
 `update`, the announcements (module build M85):
 42. The comparison of each checkout's announcements before and after its
@@ -1811,6 +1830,25 @@ Git hooks (the maintainer, 2026-12-12; decision 53):
     both to the same repository, so only a new checkout's
     `remote.origin.url` and the clone failure's message differ
     (the maintainer, 2026-12-15).
+
+`setup` and `gha`, the default configs (2026-12-15):
+85. A default that is a link, or not a regular file, is refused and
+    never read; sb-go's `copyFile` followed a link as root (in gha the
+    copy is then given to the runner's user) and blocked on a FIFO. A
+    `defaults/` that is a link can't be listed (difference 40's error),
+    where sb-go's glob followed it. Saltbox's defaults are regular files
+    in a directory.
+86. A Saltbox folder that is itself a link is refused by setup's copy
+    and update's securing (`error listing default config files: <root>
+    must not be a symlink`), as a `defaults/` that is one is (difference
+    85); gha follows its root's link, which can be the runner's checkout.
+    A link above the folder (`/srv` on another disk) still works. A
+    default with other hard links is refused (`default configuration
+    file <path> has other hard links`): the file it shares could be
+    anyone's. A config file with other hard links keeps its mode with a
+    warning, not an error: its other names share the mode, and a user's
+    own hard-linked config is no fault. sb-go followed the root's link,
+    read any default and gave every config file 0600.
 
 ## Scope
 

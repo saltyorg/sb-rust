@@ -68,6 +68,14 @@ are tagged `X.Y.Z-rc.N`.
   for the virtual environment's own commands (`ansible*`, `certbot`,
   `apprise`) with plain names; another `ansible*` program is skipped
   with a notice, and a manifest naming any other program is rebuilt.
+- **`sb setup` and `sb gha`** refuse a default config file
+  (`defaults/*.default`) that is a link or not a regular file instead of
+  copying what it points at; they and `sb update` work on the Saltbox
+  folder through one handle from listing to securing, so a link swapped
+  in meanwhile isn't followed. A Saltbox folder that is itself a link
+  is refused by `sb setup` and `sb update` (`sb gha` follows it); a
+  default with other hard links is refused, and a config file with
+  other hard links keeps its mode, with a warning.
 - **The run log** in `/var/log/sb` is opened without following a link
   at `sb.log` or another user's link at the folder, and an `sb.log` that
   is another user's file or has a second name (a hard link) is not

@@ -1815,9 +1815,13 @@ async fn secure_step(runner: &mut Runner, root: &Path) -> Result<(), Exit> {
     )
     .failure("Saltbox configuration permission migration");
     runner
-        .step(labels, async |_| {
-            configs::secure_existing_configs(root)
-                .context("error securing Saltbox configuration permissions")
+        .step(labels, async |step| {
+            let skipped = configs::secure_existing_configs(root)
+                .context("error securing Saltbox configuration permissions")?;
+            for warning in skipped {
+                step.warn(warning);
+            }
+            Ok(())
         })
         .await
 }

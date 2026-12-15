@@ -86,7 +86,8 @@ pub async fn run(runner: &mut Runner, gha: &Gha<'_>) -> Result<(), Exit> {
             })
             .await
             .context("error downloading and installing saltbox.fact")?;
-            configs::copy_default_configs(step, gha.root)
+            // gha's root can be a link to the runner's checkout.
+            configs::copy_default_configs(step, gha.root, configs::RootLink::Follow)
                 .await
                 .context("error copying default configuration files")?;
             let owner = gha.sudo_user.unwrap_or_default().trim().to_owned();
