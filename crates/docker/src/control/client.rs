@@ -159,14 +159,22 @@ impl Controller {
         let mut body = Vec::new();
         while body.len() < self.body_limit {
             match response.chunk().await {
-                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                Ok(Some(chunk)) => append_within(&mut body, &chunk, self.body_limit),
                 Ok(None) => break,
                 Err(err) => return Err(cause(&err)),
             }
         }
-        body.truncate(self.body_limit);
         Ok(body)
     }
+}
+
+/// The part of `chunk` that still fits under `cap` added to `body`, so
+/// the body's length never exceeds `cap` (a chunk can be far larger than
+/// what is left); its capacity can still grow by `Vec`'s amortized
+/// doubling.
+fn append_within(body: &mut Vec<u8>, chunk: &[u8], cap: usize) {
+    let room = cap.saturating_sub(body.len());
+    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
 }
 
 /// The job-creation answer's one field sb reads.
@@ -411,6 +419,21 @@ mod tests {
             .with_base(fake.url())
             .expect("base")
             .with_request_timeout(Duration::from_secs(5))
+    }
+
+    /// Only the part of a chunk that fits is added: the body's length
+    /// never exceeds the limit, and here, with room already reserved, its
+    /// capacity stays put.
+    #[test]
+    fn a_chunk_is_added_only_up_to_the_limit() {
+        let mut body = Vec::with_capacity(8);
+        body.extend_from_slice(b"123456");
+        append_within(&mut body, b"abcdef", 8);
+        assert_eq!(body, b"123456ab");
+        assert_eq!(body.capacity(), 8, "grown past the limit");
+        append_within(&mut body, b"more", 8);
+        assert_eq!(body, b"123456ab");
+        assert_eq!(body.capacity(), 8, "grown past the limit");
     }
 
     /// sb-go's values (`cmd/docker.go`, `layout/layout.go`).

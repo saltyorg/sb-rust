@@ -3333,6 +3333,7 @@ dependencies = [
  "anyhow",
  "axum",
  "fastrand",
+ "http-body-util",
  "indicatif",
  "jiff",
  "nix 0.32.0",

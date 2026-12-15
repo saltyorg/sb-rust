@@ -444,12 +444,20 @@ async fn read(response: &mut reqwest::Response, limit: usize) -> Result<Vec<u8>,
     let mut body = Vec::new();
     while body.len() < limit {
         match response.chunk().await? {
-            Some(chunk) => body.extend_from_slice(&chunk),
+            Some(chunk) => append_within(&mut body, &chunk, limit),
             None => break,
         }
     }
-    body.truncate(limit);
     Ok(body)
+}
+
+/// The part of `chunk` that still fits under `limit` added to `body`, so
+/// the body's length never exceeds `limit` (a chunk can be far larger
+/// than what is left); its capacity can still grow by `Vec`'s amortized
+/// doubling.
+fn append_within(body: &mut Vec<u8>, chunk: &[u8], limit: usize) {
+    let room = limit.saturating_sub(body.len());
+    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
 }
 
 /// `tag` as a semantic version, an optional `v` first (sb-go trims
@@ -462,6 +470,63 @@ fn tag_version(tag: &str) -> Option<Version> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the part of a chunk that still fits is added, to a body
+    /// already partly read too.
+    #[test]
+    fn a_chunk_is_added_only_up_to_the_limit() {
+        let mut body = b"123456".to_vec();
+        append_within(&mut body, b"abcdef", 8);
+        assert_eq!(body, b"123456ab");
+        append_within(&mut body, b"more", 8);
+        assert_eq!(body, b"123456ab");
+    }
+
+    /// Only the part of a chunk that fits is kept, and the read stops at
+    /// the limit: a body that goes on (here one that stalls part way) isn't
+    /// waited for, and the buffer holds about the limit, not the whole
+    /// chunk that arrived.
+    #[tokio::test]
+    async fn a_read_keeps_only_what_fits_under_the_limit() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/big", listener.local_addr().expect("addr"));
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            // Bounded, so a client that never closes can't hold the test.
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("timeout");
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request).expect("request");
+            // Promised 64 KiB, sent 8 KiB, then nothing until the client
+            // closes the connection.
+            let body = "x".repeat(8 << 10);
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", 64 << 10);
+            stream
+                .write_all(format!("{head}{body}").as_bytes())
+                .expect("answer");
+            let _ = stream.read(&mut request);
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+        let mut response = client.get(&url).send().await.expect("send");
+        let body = tokio::time::timeout(Duration::from_secs(5), read(&mut response, 10))
+            .await
+            .expect("the read stopped at the limit")
+            .expect("body");
+        drop(response);
+        drop(client);
+        // Awaited, so the runtime can close the connection meanwhile.
+        tokio::task::spawn_blocking(move || server.join())
+            .await
+            .expect("join")
+            .expect("server");
+        assert_eq!(body, b"xxxxxxxxxx");
+        assert!(body.capacity() <= 20, "capacity {}", body.capacity());
+    }
 
     #[test]
     fn tags_read_as_versions_with_an_optional_v() {

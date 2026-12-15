@@ -6,6 +6,8 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use http_body_util::{BodyExt as _, LengthLimitError, Limited};
+
 /// Response bodies are read up to this many bytes.
 pub const MAX_BODY: usize = 1 << 20;
 
@@ -181,38 +183,60 @@ pub async fn body(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     while body.len() < MAX_BODY {
         match response.chunk().await {
-            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(Some(chunk)) => append_within(&mut body, &chunk, MAX_BODY),
             Ok(None) => break,
             // Without its URL, as every motd provider error is built.
             Err(err) => return Err(transport_error(&err.without_url())),
         }
     }
-    body.truncate(MAX_BODY);
     Ok(body)
+}
+
+/// `cap` in words: whole MiB as MiB, anything else in bytes. Why not
+/// indicatif's `BinaryBytes`: it prints "1.00 MiB" and "1000 B", which
+/// would change the text sb shows today.
+fn size_words(cap: usize) -> String {
+    if cap >= 1 << 20 && cap.is_multiple_of(1 << 20) {
+        format!("{} MiB", cap >> 20)
+    } else {
+        format!("{cap} bytes")
+    }
+}
+
+/// The part of `chunk` that still fits under `cap` added to `body`, so
+/// the body's length never exceeds `cap` (a chunk can be far larger than
+/// what is left); its capacity can still grow by `Vec`'s amortized
+/// doubling.
+fn append_within(body: &mut Vec<u8>, chunk: &[u8], cap: usize) {
+    let room = cap.saturating_sub(body.len());
+    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
 }
 
 /// `response`'s whole body, for an answer that can be larger than
 /// [`MAX_BODY`] by design (motd's torrent clients list every torrent),
 /// or an error once it passes `cap`: such an answer would be cut, and a
-/// cut one can't be read.
+/// cut one can't be read. http-body-util's `Limited` fails once a byte
+/// past `cap` arrives
+/// (<https://docs.rs/http-body-util/0.1.5/http_body_util/struct.Limited.html>),
+/// as ops' restore reads its file.
 ///
 /// # Errors
 ///
 /// The text shown when reading the body fails part way, or when it is
 /// larger than `cap`.
-pub async fn body_within(mut response: reqwest::Response, cap: usize) -> Result<Vec<u8>, String> {
-    let mut body = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                if body.len() + chunk.len() > cap {
-                    return Err(format!("the answer is larger than {} MiB", cap >> 20));
-                }
-                body.extend_from_slice(&chunk);
-            }
-            Ok(None) => return Ok(body),
-            Err(err) => return Err(transport_error(&err.without_url())),
+pub async fn body_within(response: reqwest::Response, cap: usize) -> Result<Vec<u8>, String> {
+    match Limited::new(reqwest::Body::from(response), cap)
+        .collect()
+        .await
+    {
+        Ok(collected) => Ok(collected.to_bytes().to_vec()),
+        Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => {
+            Err(format!("the answer is larger than {}", size_words(cap)))
         }
+        Err(err) => Err(match err.downcast::<reqwest::Error>() {
+            Ok(err) => transport_error(&err.without_url()),
+            Err(err) => err.to_string(),
+        }),
     }
 }
 
@@ -411,6 +435,73 @@ mod tests {
             .await
             .expect_err("too large");
         assert_eq!(err, "the answer is larger than 1 MiB");
+    }
+
+    /// Only the part of a chunk that fits is added: the body's length
+    /// never exceeds the cap, and here, with room already reserved, its
+    /// capacity stays put.
+    #[test]
+    fn a_chunk_is_added_only_up_to_the_cap() {
+        let mut body = Vec::with_capacity(8);
+        body.extend_from_slice(b"123456");
+        append_within(&mut body, b"abcdef", 8);
+        assert_eq!(body, b"123456ab");
+        assert_eq!(body.capacity(), 8, "grown past the cap");
+        append_within(&mut body, b"more", 8);
+        assert_eq!(body, b"123456ab");
+        assert_eq!(body.capacity(), 8, "grown past the cap");
+    }
+
+    /// A body cut short by the server is the transport's error, naming its
+    /// cause as `body` does and without the URL, not the limit's refusal.
+    #[tokio::test]
+    async fn a_body_cut_short_is_the_transports_error() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/cut", listener.local_addr().expect("addr"));
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut request = [0_u8; 1024];
+                let _ = stream.read(&mut request).expect("request");
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n0123456789")
+                    .expect("answer");
+            }
+        });
+        let http = http();
+        let client = http.client().expect("client");
+        let whole = body(client.get(&url).send().await.expect("send"))
+            .await
+            .expect_err("cut short");
+        let within = body_within(client.get(&url).send().await.expect("send"), MAX_BODY)
+            .await
+            .expect_err("cut short");
+        server.join().expect("server");
+        let cause = "end of file before message length reached";
+        assert!(whole.ends_with(cause), "{whole}");
+        assert!(within.ends_with(cause), "{within}");
+        assert!(!within.contains("127.0.0.1"), "{within}");
+        assert!(!within.contains("larger than"), "{within}");
+    }
+
+    /// The cap in the refusal: whole MiB as MiB, a smaller one in bytes.
+    #[tokio::test]
+    async fn the_refusal_states_a_cap_below_a_mebibyte() {
+        let fake = Fake::start().expect("fake");
+        fake.script("/two", Answer::json(200, "x".repeat(2048)));
+        let response = http()
+            .client()
+            .expect("client")
+            .get(format!("{}/two", fake.url()))
+            .send()
+            .await
+            .expect("send");
+        let err = body_within(response, 1000).await.expect_err("too large");
+        assert_eq!(err, "the answer is larger than 1000 bytes");
+        assert_eq!(size_words(0), "0 bytes");
+        assert_eq!(size_words(3 << 20), "3 MiB");
+        assert_eq!(size_words((3 << 20) + 1), "3145729 bytes");
     }
 
     #[test]
