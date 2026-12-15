@@ -361,11 +361,11 @@ static TIMESTAMP: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// `timezone` take the parts: a date that exists from year 1, a time
 /// within the day, an offset under 24 hours. jiff checks the date and
 /// the time
-/// (<https://docs.rs/jiff/0.2.38/jiff/civil/struct.Date.html#method.new>,
-/// <https://docs.rs/jiff/0.2.38/jiff/civil/struct.Time.html#method.new>:
+/// (<https://docs.rs/jiff/1.1.1/jiff/civil/struct.Date.html#method.new>,
+/// <https://docs.rs/jiff/1.1.1/jiff/civil/struct.Time.html#method.new>:
 /// no leap second). Why not jiff alone: its dates start at year -9999,
 /// Python's at 1; and its `Offset` takes up to ±25:59:59
-/// (<https://docs.rs/jiff/0.2.38/jiff/tz/struct.Offset.html#method.from_seconds>),
+/// (<https://docs.rs/jiff/1.1.1/jiff/tz/struct.Offset.html#method.from_seconds>),
 /// Python's `timezone` less than 24 hours; and the pattern is `PyYAML`'s.
 fn constructs_timestamp(text: &str) -> bool {
     let text = text.strip_suffix('\n').unwrap_or(text);

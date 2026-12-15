@@ -64,7 +64,7 @@ impl Saltbox {
     /// opened; else the first place with a valid `TZif` file of exactly that
     /// name (a missing file, a directory, a file over 10 MB or one that
     /// isn't `TZif` moves on to the next), parsed with jiff's
-    /// `TimeZone::tzif` (<https://docs.rs/jiff/0.2.38/jiff/tz/struct.TimeZone.html#method.tzif>).
+    /// `TimeZone::tzif` (<https://docs.rs/jiff/1.1.1/jiff/tz/struct.TimeZone.html#method.tzif>).
     /// Why not jiff's `TimeZoneDatabase::from_dir`: it matches names in
     /// any case, skips `posix/` and `right/`, and reads one directory
     /// (decision 7).

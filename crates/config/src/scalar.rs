@@ -299,7 +299,7 @@ fn one_or_two_digits(s: &str) -> Option<(u32, &str)> {
 
 /// `1-2` of `2006-1-2` in `year`: a month and a day of one or two digits,
 /// a date that exists (jiff's `Date::new`, leap years included:
-/// <https://docs.rs/jiff/0.2.38/jiff/civil/struct.Date.html#method.new>;
+/// <https://docs.rs/jiff/1.1.1/jiff/civil/struct.Date.html#method.new>;
 /// Go's years 0 to 9999 are within its range).
 fn valid_date(year: i16, s: &str) -> bool {
     let Some((month, rest)) = one_or_two_digits(s) else {

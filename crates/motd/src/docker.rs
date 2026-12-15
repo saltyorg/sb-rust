@@ -662,7 +662,7 @@ fn certificates_line(
 
 /// When the first certificate expires, `left` from now: whole 24-hour
 /// days, rounded down (jiff's `SignedDuration`,
-/// <https://docs.rs/jiff/0.2.38/jiff/struct.SignedDuration.html#method.as_hours>);
+/// <https://docs.rs/jiff/1.1.1/jiff/struct.SignedDuration.html#method.as_hours>);
 /// the number, or `today`, in its state's colour (value, warning under
 /// Traefik's 30 days, error once passed).
 fn expiry(left: jiff::SignedDuration, paint: &Paint) -> String {

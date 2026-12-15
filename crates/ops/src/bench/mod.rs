@@ -387,7 +387,7 @@ fn footer_table(finished: &str, timestamp: &str) -> Table {
 /// The run's timestamp, as the footer shows it.
 fn timestamp() -> String {
     jiff::Timestamp::now()
-        .to_zoned(sb_tui::line::local_zone())
+        .to_zoned_datetime(sb_tui::line::local_zone())
         .strftime("%Y-%m-%d %H:%M:%S %Z")
         .to_string()
 }

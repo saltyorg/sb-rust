@@ -445,7 +445,7 @@ impl Whole {
 
 /// An age as the progress shows it: whole minutes under an hour, hours
 /// under two days, then days; at least `1 min`. Why not jiff's friendly
-/// printer (<https://docs.rs/jiff/0.2.38/jiff/fmt/friendly/struct.SpanPrinter.html>):
+/// printer (<https://docs.rs/jiff/1.1.1/jiff/fmt/friendly/struct.SpanPrinter.html>):
 /// each of its designators is one label set (`min`/`hr`, or `m`/`h`/`d`),
 /// none mixes `min`, `h` and `days`, and the spec's hours up to two days
 /// need a rule of their own; indicatif's `HumanDuration` shows one unit,

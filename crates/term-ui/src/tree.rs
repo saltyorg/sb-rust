@@ -156,7 +156,7 @@ pub(crate) fn failed_time(reason: Option<&str>, elapsed: Duration) -> String {
 /// tenths are term-ui's own. Why not indicatif's `HumanDuration`
 /// (<https://docs.rs/indicatif/0.18.6/indicatif/struct.HumanDuration.html>):
 /// one unit, rounded, no tenths; jiff's friendly `SpanPrinter`
-/// (<https://docs.rs/jiff/0.2.38/jiff/fmt/friendly/struct.SpanPrinter.html>):
+/// (<https://docs.rs/jiff/1.1.1/jiff/fmt/friendly/struct.SpanPrinter.html>):
 /// every unit up to hours (`1h 3m 5s`), and not a term-ui dependency;
 /// std's `{:.1?}`: it rounds (`60.0s`) and has no minutes.
 pub(crate) fn time(elapsed: Duration) -> String {

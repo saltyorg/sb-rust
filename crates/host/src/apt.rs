@@ -603,7 +603,7 @@ fn next(ending: Ending, stderr: &str) -> Next {
 /// A duration as Go's `time.Duration` prints a whole number of seconds or
 /// milliseconds (`2m0s`, `5s`, `200ms`), for sb-go's retry lines. Why not
 /// jiff's friendly format
-/// (<https://docs.rs/jiff/0.2.38/jiff/fmt/friendly/struct.SpanPrinter.html>):
+/// (<https://docs.rs/jiff/1.1.1/jiff/fmt/friendly/struct.SpanPrinter.html>):
 /// it leaves out a zero unit, so `2m`, not Go's `2m0s`.
 fn go_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();

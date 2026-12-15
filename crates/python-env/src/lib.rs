@@ -200,7 +200,7 @@ impl<'a> Env<'a> {
             apt: Apt::new(),
             ubuntu_release: None,
             // `%N` is `%9f`, nine digits (jiff's strtime docs:
-            // <https://docs.rs/jiff/0.2.38/jiff/fmt/strtime/index.html>).
+            // <https://docs.rs/jiff/1.1.1/jiff/fmt/strtime/index.html>).
             run_id: jiff::Timestamp::now()
                 .strftime("%Y%m%dT%H%M%S%N")
                 .to_string(),

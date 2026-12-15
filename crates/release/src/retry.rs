@@ -74,7 +74,7 @@ pub(crate) fn wait(
 
 /// An HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`), read by jiff's RFC 2822
 /// parser, of which RFC 9110's preferred form is a subset
-/// (<https://docs.rs/jiff/0.2.38/jiff/fmt/rfc2822/struct.DateTimeParser.html#method.parse_timestamp>).
+/// (<https://docs.rs/jiff/1.1.1/jiff/fmt/rfc2822/struct.DateTimeParser.html#method.parse_timestamp>).
 /// RFC 9110's two obsolete forms aren't read: they leave the backoff.
 fn http_date(text: &str) -> Option<Timestamp> {
     jiff::fmt::rfc2822::DateTimeParser::new()

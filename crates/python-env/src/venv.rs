@@ -873,7 +873,7 @@ async fn ensure_ownership(layout: &Layout, user: Option<&str>) -> Result<(), Ven
 const FIND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Go's `20060102T150405.000000000` in jiff's strftime
-/// (<https://docs.rs/jiff/0.2.38/jiff/fmt/strtime/index.html>: `%N` is
+/// (<https://docs.rs/jiff/1.1.1/jiff/fmt/strtime/index.html>: `%N` is
 /// `%9f`, always nine digits).
 const STAMP: &str = "%Y%m%dT%H%M%S.%N";
 
@@ -1466,7 +1466,7 @@ pub(crate) fn stamp(at: jiff::Timestamp) -> String {
 /// A UTC time in Go's `time.RFC3339Nano` (the manifest's `created_at`):
 /// jiff's RFC 3339 `Display`, `Z` and the fraction's trailing zeros cut,
 /// none when it is zero
-/// (<https://docs.rs/jiff/0.2.38/jiff/struct.Timestamp.html#impl-Display-for-Timestamp>).
+/// (<https://docs.rs/jiff/1.1.1/jiff/struct.Timestamp.html#impl-Display-for-Timestamp>).
 fn created_at(at: jiff::Timestamp) -> String {
     at.to_string()
 }

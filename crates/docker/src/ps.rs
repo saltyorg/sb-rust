@@ -361,7 +361,7 @@ impl Row {
 }
 
 /// One of the inspect's RFC 3339 times, parsed with jiff
-/// (<https://docs.rs/jiff/0.2.38/jiff/struct.Timestamp.html#impl-FromStr-for-Timestamp>).
+/// (<https://docs.rs/jiff/1.1.1/jiff/struct.Timestamp.html#impl-FromStr-for-Timestamp>).
 /// Docker's zero time, `0001-01-01T00:00:00Z` (Go's zero `time.Time`),
 /// means never: `None`, as is anything that doesn't parse.
 fn docker_time(text: &str) -> Option<Timestamp> {

@@ -107,7 +107,7 @@ impl Asked {
             let mut payload = Vec::new();
             if self.timestamps {
                 // jiff's `Display` with nine decimals, as Docker writes them
-                // (<https://docs.rs/jiff/0.2.38/jiff/struct.Timestamp.html#impl-Display-for-Timestamp>).
+                // (<https://docs.rs/jiff/1.1.1/jiff/struct.Timestamp.html#impl-Display-for-Timestamp>).
                 payload.extend_from_slice(format!("{:.9} ", entry.time).as_bytes());
             }
             payload.extend_from_slice(&entry.bytes);

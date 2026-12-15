@@ -13,7 +13,7 @@
 //!   do (ADR-002 decisions 3 and 5), through ratatui-core's `anstyle`
 //!   conversions; under `ascii` the text is built with colour off.
 //! - Local time is `/etc/localtime` through jiff's `TimeZone::tzif`
-//!   (<https://docs.rs/jiff/0.2.38/jiff/tz/struct.TimeZone.html#method.tzif>;
+//!   (<https://docs.rs/jiff/1.1.1/jiff/tz/struct.TimeZone.html#method.tzif>;
 //!   the tui spec's "Lines", as config decision 7 reads zones), else UTC.
 //!   Why not `TimeZone::try_system`: it needs jiff's `tz-system` feature
 //!   (and `tzdb-zoneinfo` for a named `TZ`), off workspace-wide; the spec
@@ -365,7 +365,7 @@ pub(crate) fn meta(line: &Line, format: &Format) -> String {
 
 /// `time` in `zone` to the second, with its offset: `short-iso`.
 pub(crate) fn local(time: Timestamp, zone: &TimeZone) -> String {
-    time.to_zoned(zone.clone())
+    time.to_zoned_datetime(zone.clone())
         .strftime("%Y-%m-%dT%H:%M:%S%z")
         .to_string()
 }

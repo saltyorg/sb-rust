@@ -184,7 +184,7 @@ pub async fn sessions_out(logind: &Logind, paint: &Paint) -> Out {
 
 /// The local zone: `localtime`'s (`/etc/localtime`) `TZif` data through
 /// jiff's `TimeZone::tzif`
-/// (<https://docs.rs/jiff/0.2.38/jiff/tz/struct.TimeZone.html#method.tzif>),
+/// (<https://docs.rs/jiff/1.1.1/jiff/tz/struct.TimeZone.html#method.tzif>),
 /// else UTC, as the log viewer reads it (tui's `line::local_zone`; `TZ`
 /// isn't read: jiff's `tz-system` feature is off workspace-wide).
 fn local_zone(localtime: &std::path::Path) -> TimeZone {
@@ -243,7 +243,11 @@ fn text(login: &Login, zone: &TimeZone, paint: &Paint, source: fn(&str) -> Strin
     let at = |time: i64, format: &str| {
         Timestamp::from_second(time).map_or_else(
             |_| String::new(),
-            |at| at.to_zoned(zone.clone()).strftime(format).to_string(),
+            |at| {
+                at.to_zoned_datetime(zone.clone())
+                    .strftime(format)
+                    .to_string()
+            },
         )
     };
     let head = format!(

@@ -935,7 +935,7 @@ fn shown_time(at: std::time::SystemTime) -> String {
     jiff::Timestamp::try_from(at).map_or_else(
         |_| format!("{at:?}"),
         |at| {
-            at.to_zoned(sb_tui::line::local_zone())
+            at.to_zoned_datetime(sb_tui::line::local_zone())
                 .strftime("%Y-%m-%d %H:%M:%S %Z")
                 .to_string()
         },

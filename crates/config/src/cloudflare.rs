@@ -97,7 +97,7 @@ const MAX_NAMED_DELAY: Duration = Duration::from_secs(60);
 /// cloudflare-go's `retryDelay`: the answer's `Retry-After-Ms`
 /// (milliseconds), else its `Retry-After` (seconds, or an HTTP date read
 /// with jiff's RFC 2822 parser, a little looser than Go's RFC 1123:
-/// <https://docs.rs/jiff/0.2.38/jiff/fmt/rfc2822/struct.DateTimeParser.html#method.parse_timestamp>),
+/// <https://docs.rs/jiff/1.1.1/jiff/fmt/rfc2822/struct.DateTimeParser.html#method.parse_timestamp>),
 /// never negative and at most [`MAX_NAMED_DELAY`]; else
 /// `backoff(count)`. As in Go, a value that doesn't parse as a float
 /// (`1e400` overflows) is skipped, and one past Go's Duration (`inf`,

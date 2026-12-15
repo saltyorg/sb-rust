@@ -730,7 +730,7 @@ pub fn heading(repo: Checkout, date: &str) -> String {
 /// `January 2, 2006`: four digits, two, two, a real date, nothing more.
 /// Why not jiff's `strptime`: its `%m` and `%d` take one digit too, and
 /// Go's layout needs two. jiff checks the date
-/// (<https://docs.rs/jiff/0.2.38/jiff/civil/struct.Date.html#method.new>)
+/// (<https://docs.rs/jiff/1.1.1/jiff/civil/struct.Date.html#method.new>)
 /// and names its month (`%B`).
 fn long_date(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
