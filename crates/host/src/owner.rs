@@ -246,6 +246,9 @@ const MAX_OPEN: usize = 32;
 /// user and 38% fewer kernel instructions, 310 ms to 217 ms (performance
 /// round 3, ops finding 2). An entry's path is only built when it is
 /// needed: a directory to open, an entry to change, an error to name.
+/// walkdir 3.0 opens and stats each entry relative to its parent's
+/// descriptor too (its `CHANGELOG.md`, 3.0.0); that walk is not measured
+/// against this one.
 struct Walk {
     /// The root, until it is given.
     root: Option<PathBuf>,
@@ -844,12 +847,12 @@ mod tests {
     /// as `ROOT`.
     type Walked = Vec<Result<(String, char), String>>;
 
-    /// `path`'s record in [`Walked`], under `root`.
-    fn record(root: &Path, path: &Path, metadata: &Metadata) -> (String, char) {
-        let kind = metadata.file_type();
-        let kind = if kind.is_symlink() {
+    /// `path`'s record in [`Walked`], under `root`: a link, a directory
+    /// or a file (walkdir 3 gives its own `Metadata`, std's walk std's).
+    fn record(root: &Path, path: &Path, link: bool, dir: bool) -> (String, char) {
+        let kind = if link {
             'l'
-        } else if kind.is_dir() {
+        } else if dir {
             'd'
         } else {
             'f'
@@ -863,10 +866,11 @@ mod tests {
         text.replace(&root.display().to_string(), "ROOT")
     }
 
-    /// walkdir 2.5's walk as `ensure_tree` used it until 2026-11-20
+    /// walkdir's walk as `ensure_tree` used it (2.5) until 2026-11-20
     /// (`follow_links(false)`, `follow_root_links(false)`, then each
-    /// entry's `metadata`), its errors as that version's text, `after`
-    /// called with each entry given.
+    /// entry's `metadata`), its errors as walkdir's text, `after` called
+    /// with each entry given. walkdir 3.1.1 gives the trees here what
+    /// 2.5 gave: the same entries, order and errors.
     fn walkdir_reference(root: &Path, mut after: impl FnMut(&Path)) -> Walked {
         let mut walked = Vec::new();
         let walk = walkdir::WalkDir::new(root)
@@ -875,7 +879,8 @@ mod tests {
         for entry in walk {
             match entry.and_then(|entry| entry.metadata().map(|meta| (entry, meta))) {
                 Ok((entry, metadata)) => {
-                    walked.push(Ok(record(root, entry.path(), &metadata)));
+                    let (link, dir) = (metadata.is_symlink(), metadata.is_dir());
+                    walked.push(Ok(record(root, entry.path(), link, dir)));
                     after(entry.path());
                 }
                 Err(error) => {
@@ -896,7 +901,8 @@ mod tests {
             match found {
                 Ok(found) => {
                     let path = found.at.path();
-                    walked.push(Ok(record(root, &path, &found.metadata)));
+                    let (link, dir) = (found.metadata.is_symlink(), found.metadata.is_dir());
+                    walked.push(Ok(record(root, &path, link, dir)));
                     after(&path);
                 }
                 Err(error) => walked.push(Err(rooted(root, &error.to_string()))),
