@@ -771,6 +771,138 @@ async fn a_linked_releases_is_refused_before_the_build() {
     }
 }
 
+/// A `/srv` that is a link (moved to another disk) changes nothing: the
+/// healthy venv is up to date, and a forced rebuild's cleanup keeps the
+/// new generation and removes the old one.
+#[tokio::test]
+async fn a_linked_srv_keeps_its_venv_and_cleans_up() {
+    let _spawns = SPAWNS.lock().await;
+    let tree = Tree::new();
+    let old = tree.healthy();
+    let srv = tree.root.path().join("srv");
+    let disk = tree.root.path().join("disk");
+    std::fs::create_dir(&disk).expect("disk");
+    std::fs::rename(&srv, disk.join("srv")).expect("move");
+    std::os::unix::fs::symlink(disk.join("srv"), &srv).expect("link");
+    let env = tree.env();
+    let mut outcomes = Vec::new();
+    for force in [Force::None, Force::Venv] {
+        let ran = in_step(async |step| {
+            outcomes.push(reconcile_venv(step, &env, None, force).await?);
+            Ok(())
+        })
+        .await;
+        assert_eq!(ran.error, None, "{force:?}: {}", ran.screen);
+    }
+    assert_eq!(outcomes, [VenvOutcome::UpToDate, VenvOutcome::Rebuilt]);
+    let active = active_generation(&tree);
+    assert_ne!(active, old.dir);
+    assert!(active.join("venv").is_dir());
+    assert_eq!(
+        entries(&tree.layout.ansible_releases),
+        [active.file_name().expect("name").to_string_lossy()]
+    );
+}
+
+/// Whether the calls made ran the program at `path`.
+fn has_run(tree: &Tree, path: &Path) -> bool {
+    let program = format!("{} ", path.display());
+    tree.calls_made()
+        .iter()
+        .any(|call| call.starts_with(&program))
+}
+
+/// An active link to a generation moved out of `releases/` by hand is
+/// unhealthy, with no previous manifest: the venv is rebuilt under
+/// `releases/`, and the moved generation is left where it is.
+#[tokio::test]
+async fn a_generation_moved_out_of_releases_is_rebuilt() {
+    let _spawns = SPAWNS.lock().await;
+    let tree = Tree::new();
+    let active = tree.healthy();
+    let moved = tree.root.path().join("elsewhere");
+    std::fs::create_dir_all(&moved).expect("elsewhere");
+    let moved = moved.join(active.dir.file_name().expect("id"));
+    std::fs::rename(&active.dir, &moved).expect("move");
+    tree.activate(&moved.join("venv"));
+    let env = tree.env();
+    let mut outcome = None;
+    let ran = in_step(async |step| {
+        outcome = Some(reconcile_venv(step, &env, None, Force::None).await?);
+        Ok(())
+    })
+    .await;
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(outcome, Some(VenvOutcome::Rebuilt), "{}", ran.screen);
+    let generation = active_generation(&tree);
+    assert_eq!(
+        generation.parent(),
+        Some(tree.layout.ansible_releases.as_path())
+    );
+    assert!(moved.join("venv/bin/python3").exists(), "left where it is");
+}
+
+/// A manifest whose Python release is outside Python's `releases/`, or
+/// whose interpreter is outside its release, is unhealthy, and that
+/// Python is neither run nor reused: the rebuild installs a new release
+/// and records it.
+#[tokio::test]
+async fn a_python_outside_its_release_is_never_run_or_reused() {
+    let _spawns = SPAWNS.lock().await;
+    for (what, force) in [
+        ("release", Force::None),
+        ("release", Force::Venv),
+        ("interpreter", Force::None),
+        ("interpreter", Force::Venv),
+    ] {
+        let tree = Tree::new();
+        let active = tree.healthy();
+        let outside = tree.root.path().join("elsewhere/python-3-12-7");
+        let python = outside.join("bin/python3.12");
+        tree.python(&python, sb_python_env::testing::PYTHON);
+        let mut manifest = active.manifest.clone();
+        manifest.python_path = python.display().to_string();
+        if what == "release" {
+            manifest.python_install = outside.display().to_string();
+        }
+        tree.manifest(&active.dir, &manifest);
+        let env = tree.env();
+        let mut outcome = None;
+        let ran = in_step(async |step| {
+            outcome = Some(reconcile_venv(step, &env, None, force).await?);
+            Ok(())
+        })
+        .await;
+        assert_eq!(ran.error, None, "{what} {force:?}:\n{}", ran.screen);
+        assert_eq!(outcome, Some(VenvOutcome::Rebuilt), "{what} {force:?}");
+        assert!(
+            !has_run(&tree, &python),
+            "{what} {force:?}: the outside Python ran"
+        );
+        assert!(
+            uv_calls(&tree)
+                .iter()
+                .any(|call| call.starts_with("python install")),
+            "{what} {force:?}: {:?}",
+            uv_calls(&tree)
+        );
+        let written = sb_python_env::manifest::read(&active_generation(&tree))
+            .expect("manifest")
+            .expect("complete");
+        let install = Path::new(&written.python_install);
+        assert_eq!(
+            install.parent(),
+            Some(tree.layout.python_releases.as_path()),
+            "{what} {force:?}"
+        );
+        assert!(
+            Path::new(&written.python_path).starts_with(install),
+            "{what} {force:?}: {}",
+            written.python_path
+        );
+    }
+}
+
 /// The state a failed or cancelled rebuild must leave as it found:
 /// the active link, the wrappers' bytes and both `releases/`.
 #[derive(Debug, PartialEq)]
@@ -1157,21 +1289,15 @@ async fn the_active_venv_is_inspected_as_sb_go_does() {
     }
 }
 
-/// A failure's cause shows once in its block, not again as a source.
+/// A failure's cause shows once in its block, not again as a source
+/// (here the cleanup's: a directory where the obsolete `previous` link
+/// would be).
 #[tokio::test]
 async fn a_failures_cause_is_shown_once() {
     let tree = Tree::new();
-    let active = tree.healthy();
-    let manifest = sb_python_env::manifest::Manifest {
-        python_install: tree
-            .root
-            .path()
-            .join("external-python")
-            .display()
-            .to_string(),
-        ..active.manifest.clone()
-    };
-    tree.manifest(&active.dir, &manifest);
+    let _ = tree.healthy();
+    let previous = tree.layout.ansible.join("previous");
+    std::fs::create_dir(&previous).expect("previous");
     let env = tree.env();
     let ran = in_step(async |step| {
         reconcile_venv(step, &env, None, Force::None).await?;
@@ -1179,12 +1305,13 @@ async fn a_failures_cause_is_shown_once() {
     })
     .await;
     // The chain as the failure block and the run log get it.
-    let error = ran.error.expect("outside");
+    let error = ran.error.expect("a directory");
     assert!(
-        error.starts_with("clean old Ansible generations: active Python installation "),
+        error.starts_with("clean old Ansible generations: obsolete previous venv path "),
         "{error}"
     );
-    assert_eq!(error.matches("external-python").count(), 1, "{error}");
+    let shown = previous.display().to_string();
+    assert_eq!(error.matches(&shown).count(), 1, "{error}");
 }
 
 /// A wrong uv whose install fails (here GitHub knows no such release)

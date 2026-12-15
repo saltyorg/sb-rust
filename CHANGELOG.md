@@ -68,6 +68,11 @@ are tagged `X.Y.Z-rc.N`.
   for the virtual environment's own commands (`ansible*`, `certbot`,
   `apprise`) with plain names; another `ansible*` program is skipped
   with a notice, and a manifest naming any other program is rebuilt.
+- **`sb update`, `sb update-venv` and the reinstall commands** rebuild
+  an Ansible virtual environment moved out of `/srv/ansible/releases`, or
+  whose manifest names a Python outside `/srv/python/releases`, instead
+  of failing at the cleanup; that Python is no longer run or reused. A
+  `/srv` that is a link to another disk no longer fails that cleanup.
 - **`sb setup` and `sb gha`** refuse a default config file
   (`defaults/*.default`) that is a link or not a regular file instead of
   copying what it points at; they and `sb update` work on the Saltbox

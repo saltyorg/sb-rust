@@ -341,11 +341,24 @@ pub(crate) fn direct_child(path: &Path, root: &Path) -> bool {
     )
 }
 
+/// `resolved`, a fully resolved generation path, as the entry of
+/// `releases` it is: `releases/<name>` when its parent is where
+/// `releases` resolves to (std's `canonicalize`,
+/// <https://doc.rust-lang.org/1.100.1/std/fs/fn.canonicalize.html>), so
+/// a link above `releases` (`/srv` on another disk) still finds it;
+/// `None` when it is elsewhere or `releases` can't be resolved.
+pub(crate) fn release_entry(resolved: &Path, releases: &Path) -> Option<PathBuf> {
+    let name = resolved.file_name()?;
+    let releases_resolved = std::fs::canonicalize(releases).ok()?;
+    (resolved.parent() == Some(releases_resolved.as_path())).then(|| releases.join(name))
+}
+
 /// Keep only the active generation and its Python release (sb-go's
 /// `cleanupGenerations`): an obsolete `previous` link goes first; the
 /// active link is resolved (std's `canonicalize`, as Go's
 /// `filepath.EvalSymlinks`) and its generation must be directly under
-/// `releases/`, its manifest naming a Python release directly under
+/// `releases/`, resolved too ([`release_entry`]), its manifest naming a
+/// Python release directly under
 /// Python's `releases/`; then every other entry of both `releases/`
 /// directories is removed. Nothing outside the two is touched (Saltbox's
 /// `python` role installs into `/srv/python` too).
@@ -363,12 +376,12 @@ pub fn cleanup_generations(layout: &Layout) -> Result<(), CleanupError> {
             cause,
         })?;
     let generation = target.parent().unwrap_or(&target).to_path_buf();
-    if !direct_child(&generation, &layout.ansible_releases) {
+    let Some(kept) = release_entry(&generation, &layout.ansible_releases) else {
         return Err(CleanupError::GenerationOutside {
             generation,
             releases: layout.ansible_releases.clone(),
         });
-    }
+    };
     let active =
         manifest::read(&generation)?.ok_or_else(|| CleanupError::Incomplete(generation.clone()))?;
     let install = PathBuf::from(&active.python_install);
@@ -378,7 +391,7 @@ pub fn cleanup_generations(layout: &Layout) -> Result<(), CleanupError> {
             releases: layout.python_releases.clone(),
         });
     }
-    remove_others(&layout.ansible_releases, &generation)?;
+    remove_others(&layout.ansible_releases, &kept)?;
     remove_others(&layout.python_releases, &install)?;
     // The kept release's manifest only (decision 25): sb's own directory.
     remove_others(
@@ -741,6 +754,30 @@ mod tests {
         let err = remove_release(&linked, &linked.join("kept")).expect_err("a link");
         assert_eq!(err.kind(), io::ErrorKind::NotADirectory, "{err}");
         assert!(releases.join("kept").is_dir());
+    }
+
+    /// A resolved generation is found under a `releases/` reached
+    /// through a linked parent; one deeper or elsewhere is not, nor one
+    /// under a `releases/` that can't be resolved.
+    #[test]
+    fn a_release_entry_is_found_through_a_linked_parent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let disk = dir.path().join("disk");
+        std::fs::create_dir_all(disk.join("ansible/releases/gen")).expect("gen");
+        std::os::unix::fs::symlink(&disk, dir.path().join("srv")).expect("link");
+        let releases = dir.path().join("srv/ansible/releases");
+        let resolved = std::fs::canonicalize(disk.join("ansible/releases/gen")).expect("resolved");
+        assert_eq!(
+            release_entry(&resolved, &releases),
+            Some(releases.join("gen"))
+        );
+        assert_eq!(release_entry(&resolved.join("venv"), &releases), None);
+        assert_eq!(
+            release_entry(&std::fs::canonicalize(&disk).expect("disk"), &releases),
+            None
+        );
+        assert_eq!(release_entry(&resolved, &dir.path().join("missing")), None);
+        assert_eq!(release_entry(Path::new("/"), &releases), None);
     }
 
     /// A missing `/proc` fails a directory's removal, and nothing of it

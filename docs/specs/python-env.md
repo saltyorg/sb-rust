@@ -164,6 +164,11 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
      Ansible environment: read generation manifest <path>: <cause>`;
    - a manifest whose `exported_commands` lists a name step 10 never
      exports: unhealthy, no previous manifest (difference 23);
+   - a symlink to a generation that isn't directly under `releases/`
+     (moved by hand): unhealthy, no previous manifest; a manifest whose
+     `python_install` isn't a directory directly under
+     `/srv/python/releases/` (not a link), or whose `python_path` isn't
+     an absolute path resolving inside it: unhealthy (difference 24);
    - a symlink: read its generation's `manifest.json`. Healthy only when
      the schema is 1, the Python version and lock digest match, the
      manifest's `requirements_unhashed` matches the checkout (true
@@ -250,7 +255,8 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
    a build failure (step 17). Difference 18.
 
    **Python.** Reuse the manifest's Python when `force` isn't `Python`, its
-   version matches and it passes the Python check. Otherwise step
+   version matches, it is a release sb manages (step 4's rule, difference
+   24; it isn't run otherwise) and it passes the Python check. Otherwise step
    **"Installing Python <v>"**: `uv python install --managed-python --no-bin
    --install-dir <release dir> [--reinstall] [--no-cache] <v>`, then `uv
    python find --managed-python --no-project --no-python-downloads <v>`
@@ -336,7 +342,8 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
 15. **Generation cleanup** (activation.go:98-126): an obsolete
     `/srv/ansible/previous` symlink goes; only the active generation and
     its Python release are kept; a path that isn't a direct child of
-    `releases/` is an error. Nothing outside `/srv/python/releases/` is
+    `releases/` is an error (the active generation compared with
+    `releases/` both resolved, difference 24). Nothing outside `/srv/python/releases/` is
     touched (Saltbox's `python` role installs there too). The manifests
     directory keeps only the kept release's (decision 25). A `releases/`
     that is a link or a file is refused, `releases <path> is not a
@@ -712,6 +719,23 @@ moved), so `ops` callers and the tests can read them.
     requirements export (ansible-core's ten, `ansible-lint`,
     `ansible-community`, `certbot`, `apprise`) is such a name, and the
     wrapper text is unchanged.
+24. **A venv or Python outside the managed releases is rebuilt** (step 4;
+    2026-12-15): sb-go's inspection read any generation the active link
+    resolved to and reused any Python its manifest named, running that
+    interpreter as root for the Python check and recording it in the new
+    generation; its cleanup then failed (`active generation ... is not
+    directly under managed releases`, `active Python installation ...`)
+    after the activation, on every run until the path was fixed by
+    hand. sb takes a generation outside `releases/` (both paths
+    resolved, so a link above them, `/srv` on another disk, still
+    matches) as no venv (rebuilt with a new Python release, the moved
+    generation left where it is), and a manifest whose Python isn't a
+    release directly under `/srv/python/releases/` with its interpreter
+    inside it as unhealthy, that Python neither run nor reused. The check
+    confines the path the manifest names, not the bytes run there, which
+    the Saltbox user owns as they own the manifest (step 16); the gain
+    is robustness: a moved or hand-edited layout rebuilds instead of
+    failing at the cleanup on every run.
 
 ### Scope
 

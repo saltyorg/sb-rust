@@ -348,7 +348,9 @@ pub enum InspectError {
 /// manifest that is missing or isn't JSON of the right shape makes it
 /// unhealthy too (sb-go fails; spec, difference 17), and so does one
 /// listing a command that isn't a venv command's (difference 23), each
-/// with no previous manifest. Why a check failed
+/// with no previous manifest, as is a generation outside `releases/`;
+/// a manifest whose Python isn't a release sb manages is unhealthy
+/// (difference 24). Why a check failed
 /// goes to the run log. Under a `force` the environment check doesn't
 /// run and the venv counts as unhealthy: the rebuild replaces it whatever
 /// the check would say, and its seven probes are about a second of CPU
@@ -385,6 +387,13 @@ pub(crate) async fn inspect(
         Ok(target) => target,
     };
     let generation = target.parent().unwrap_or(&target);
+    // The cleanup keeps only a generation directly under `releases/`,
+    // both resolved (step 15): one elsewhere (moved by hand) is rebuilt
+    // there, its manifest unused.
+    if crate::activate::release_entry(generation, &env.layout.ansible_releases).is_none() {
+        tracing::info!(generation = %generation.display(), "the active generation is outside the managed releases");
+        return Ok(Active::default());
+    }
     let read = match manifest::read(generation) {
         Err(ManifestError::Read { cause, .. }) if cause.kind() == io::ErrorKind::NotFound => {
             tracing::info!(generation = %generation.display(), "the active manifest is missing");
@@ -414,7 +423,16 @@ pub(crate) async fn inspect(
     // The install's kind too (sb-go 69b968b's `manifestMatches`): moving
     // between a pinned and a pin-less checkout rebuilds the venv even
     // when the Python and the lock's bytes are the same.
-    let matches = manifest.schema_version == manifest::SCHEMA
+    let python = python_managed(env.layout, &manifest);
+    if !python {
+        tracing::info!(
+            install = %manifest.python_install.escape_debug(),
+            path = %manifest.python_path.escape_debug(),
+            "the active manifest's Python is outside the managed releases"
+        );
+    }
+    let matches = python
+        && manifest.schema_version == manifest::SCHEMA
         && manifest.python_version == toolchain.python
         && manifest.lock_sha256 == toolchain.lock_sha256
         && manifest.requirements_unhashed != toolchain.hashed;
@@ -436,9 +454,11 @@ pub(crate) async fn inspect(
             }
         }
     } else {
-        tracing::info!(
-            "the active venv was built for another Python or lock, or another kind of install"
-        );
+        if python {
+            tracing::info!(
+                "the active venv was built for another Python or lock, or another kind of install"
+            );
+        }
         false
     };
     Ok(Active {
@@ -1081,6 +1101,30 @@ impl Staged<'_> {
     }
 }
 
+/// Whether `manifest`'s Python is a release sb manages, as the cleanup
+/// keeps it (step 15): its release a directory directly under Python's
+/// `releases/`, not a link, and its interpreter an absolute path that
+/// resolves inside it (std's `canonicalize`,
+/// <https://doc.rust-lang.org/1.100.1/std/fs/fn.canonicalize.html>). This
+/// confines the path the manifest names, not the bytes run there, which
+/// the Saltbox user owns as they own the manifest (step 16): the gain is
+/// robustness, a moved or hand-edited layout rebuilding instead of
+/// failing at the cleanup on every run (difference 24).
+fn python_managed(layout: &Layout, manifest: &Manifest) -> bool {
+    let install = Path::new(&manifest.python_install);
+    let path = Path::new(&manifest.python_path);
+    if !crate::activate::direct_child(install, &layout.python_releases) || !path.is_absolute() {
+        return false;
+    }
+    if !std::fs::symlink_metadata(install).is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    match (std::fs::canonicalize(install), std::fs::canonicalize(path)) {
+        (Ok(install), Ok(path)) => path.starts_with(install),
+        _ => false,
+    }
+}
+
 /// The Python a build uses: its interpreter and the release holding it.
 #[derive(Debug)]
 struct Python {
@@ -1093,8 +1137,8 @@ struct Python {
 }
 
 /// The Python the build uses: the active manifest's when the force allows,
-/// its version matches and it passes the Python check (spec, step 7),
-/// else a new release.
+/// its version matches, it is a release sb manages ([`python_managed`])
+/// and it passes the Python check (spec, step 7), else a new release.
 async fn python<'a>(
     step: &mut Step,
     env: &Env<'a>,
@@ -1107,6 +1151,7 @@ async fn python<'a>(
     if force != Force::Python
         && let Some(previous) = previous
         && previous.python_version == toolchain.python
+        && python_managed(env.layout, previous)
     {
         match check_python(
             env,
@@ -1678,6 +1723,26 @@ mod tests {
         std::fs::create_dir_all(other.join("bin")).expect("other");
         remove_leftovers(&tree.layout, None, Some(&other));
         assert!(!other.exists());
+    }
+
+    /// A manifest's Python is managed only as a real release directory
+    /// holding an interpreter named by an absolute path: a release that
+    /// is a link to such a directory, and a relative interpreter path,
+    /// are not.
+    #[test]
+    fn a_linked_release_or_a_relative_python_is_not_managed() {
+        let tree = crate::testing::Tree::new();
+        let active = tree.generation(crate::testing::GENERATION, crate::testing::PYTHON_RELEASE);
+        let mut manifest = active.manifest.clone();
+        assert!(python_managed(&tree.layout, &manifest));
+        let linked = tree.layout.python_releases.join("python-linked");
+        std::os::unix::fs::symlink(&active.python_install, &linked).expect("link");
+        manifest.python_install = linked.display().to_string();
+        manifest.python_path = linked.join("bin/python3.12").display().to_string();
+        assert!(!python_managed(&tree.layout, &manifest), "a linked release");
+        let mut manifest = active.manifest.clone();
+        manifest.python_path = "bin/python3.12".to_string();
+        assert!(!python_managed(&tree.layout, &manifest), "a relative path");
     }
 
     /// A failed build's leftovers under a `releases/` that is a link

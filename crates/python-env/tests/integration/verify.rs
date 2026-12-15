@@ -273,7 +273,8 @@ async fn a_file_two_packages_list_differently_is_counted_not_rebuilt() {
 
 /// A venv whose manifest names a Python outside sb's releases (a hand
 /// edit) has its packages checked, and its Python not, with the reason;
-/// the cleanup after then refuses it.
+/// the venv is then rebuilt on a new release (python-env spec,
+/// difference 24).
 #[tokio::test]
 async fn a_python_outside_the_releases_is_not_checked() {
     let (tree, active, _) = tree();
@@ -286,17 +287,8 @@ async fn a_python_outside_the_releases_is_not_checked() {
     manifest.python_install = outside.display().to_string();
     tree.manifest(&active.dir, &manifest);
     let (ran, outcome) = run(&tree, true).await;
-    assert_eq!(outcome, None);
-    assert!(
-        ran.error
-            .as_deref()
-            .is_some_and(|err| err.contains(&format!(
-                "active Python installation {} is not directly under managed releases",
-                outside.display()
-            ))),
-        "{:?}",
-        ran.error
-    );
+    assert_eq!(ran.error, None, "{}", ran.screen);
+    assert_eq!(outcome, Some(VenvOutcome::Rebuilt));
     assert!(
         ran.screen.contains(&format!(
             "Python: not checked, {} is not a release sb manages",

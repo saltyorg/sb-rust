@@ -106,6 +106,32 @@ fn every_line_of_an_ownership_pass_carries_the_run_id() {
     );
 }
 
+/// A manifest naming a Python outside the managed releases says so in
+/// the run log, naming it, before the rebuild.
+#[test]
+fn a_python_outside_the_releases_is_named_in_the_log() {
+    let (_, dir) = run_log();
+    let _spawns = SPAWNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tree = Tree::new();
+    let active = tree.healthy();
+    let outside = tree.root.path().join("elsewhere/python-3-12-7");
+    let mut manifest = active.manifest.clone();
+    manifest.python_install = outside.display().to_string();
+    tree.manifest(&active.dir, &manifest);
+    let (error, screen) = reinstall(&tree, UNKNOWN);
+    assert_eq!(error, None, "{screen}");
+    let text = log_text(dir.path());
+    let shown = outside.display().to_string();
+    assert!(
+        text.lines().any(|line| line
+            .contains("the active manifest's Python is outside the managed releases")
+            && line.contains(&shown)),
+        "{text}"
+    );
+}
+
 /// The children's start records show the values sb computes, the uv pip
 /// sync's venv Python and requirements file among them, and nothing as
 /// `[ARG]`: only credentials are masked (the maintainer, 2026-11-15).
