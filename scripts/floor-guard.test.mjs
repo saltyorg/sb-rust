@@ -1572,8 +1572,6 @@ const stubs = (versions, arch) => {
       + 'run=$2; [ "$2" = test ] && case " $* " in *" --doc "*) run=doc ;; *" release-tests "*) run=release ;; esac\n'
       + 'if [ "$1" = cargo ] && [ "${TIMEOUT_EXPIRES:-}" = "$run" ]; then exec "' + REAL_TIMEOUT + '" "$k" 1 sleep 30; fi\n'
       + 'exec "' + REAL_TIMEOUT + '" "$k" 1800 "$@"\n',
-    // The host's CPUs: 64, or STUB_NPROC.
-    nproc: 'echo "${STUB_NPROC:-64}"\n',
   };
   // cross's container caps, which a scope around check.sh doesn't reach.
   out.cross += 'printf \'%s\\n\' "${CROSS_CONTAINER_OPTS-unset}" >>"$STUB_LOG.cross-opts"\n';
@@ -1906,9 +1904,9 @@ const checkRun = (stage, { files = {}, work = {}, commits = [], side = [], base 
     // its calls.
     writeFileSync(join(bin, 'id'), '#!/bin/sh\nif [ -n "${STUB_UID:-}" ] && [ "$*" = -u ]; then echo "$STUB_UID"; exit 0; fi\n'
       + 'exec "' + join(sys, 'id') + '" "$@"\n', { mode: 0o755 });
-    // `nproc` answers STUB_NPROC when it is set; anything else is the
-    // system's.
-    writeFileSync(join(bin, 'nproc'), '#!/bin/sh\nif [ -n "${STUB_NPROC:-}" ]; then echo "$STUB_NPROC"; exit 0; fi\n'
+    // `nproc` answers STUB_NPROC, 64 when it is unset, whatever host runs
+    // the case; with STUB_NPROC=host it is the system's nproc.
+    writeFileSync(join(bin, 'nproc'), '#!/bin/sh\nif [ "${STUB_NPROC:-}" != host ]; then echo "${STUB_NPROC:-64}"; exit 0; fi\n'
       + 'exec "' + execFileSync('bash', ['-c', 'command -v nproc'], { encoding: 'utf8' }).trim() + '" "$@"\n', { mode: 0o755 });
     writeFileSync(logFile, '');
     // TMPDIR is the run's own, unless a test names one: check.sh sweeps
@@ -2153,6 +2151,10 @@ test('check.sh: cargo runs locked, with the target directory its own', () => {
   const small = checkRun('full', { env: { STUB_NPROC: '4' } });
   passes(small, 'full');
   assert.equal(small.crossOpts, '--memory 16g --cpus 4\n'.repeat(2), small.output);
+  // Exactly 8 keeps all 8.
+  const eight = checkRun('full', { env: { STUB_NPROC: '8' } });
+  passes(eight, 'full');
+  assert.equal(eight.crossOpts, '--memory 16g --cpus 8\n'.repeat(2), eight.output);
 });
 
 // Each mutant's tests run under nextest's `mutants` profile, which ends a
@@ -3290,7 +3292,7 @@ test('check.sh task: a mutation pass runs SB_MUTATION_JOBS mutants at once, 3 by
     assert.deepEqual(shape(run({ STUB_NPROC: '7', SB_MUTATION_JOBS: '1' })), ['1 7 7']);
     // OpenMP's variables don't change the count (nproc(1) honours them).
     const real = Number(execFileSync('bash', ['-c', 'env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc'], { encoding: 'utf8' }));
-    const omp = run({ OMP_NUM_THREADS: '1', OMP_THREAD_LIMIT: '1', SB_MUTATION_JOBS: '1' });
+    const omp = run({ OMP_NUM_THREADS: '1', OMP_THREAD_LIMIT: '1', SB_MUTATION_JOBS: '1', STUB_NPROC: 'host' });
     assert.deepEqual(shape(omp), ['1 ' + real + ' ' + real], omp.output);
   } finally {
     rmSync(dir, { recursive: true, force: true });
