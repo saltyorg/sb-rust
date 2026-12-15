@@ -88,6 +88,9 @@ impl Saved {
     }
 
     /// Nothing at all when nothing was changed (or it was put back).
+    /// The cursor is shown from the background too: with `TOSTOP` on, the
+    /// live drawing has already stopped a background sb, and `fg` brings
+    /// it back to this restore.
     fn put_back(&mut self, end_line: bool) {
         if let Some(original) = self.0.take() {
             if end_line {
@@ -118,11 +121,61 @@ impl Saved {
 
 /// Write all of `bytes` to stderr's descriptor, giving up on an error
 /// (nothing better to do while restoring).
-fn write_all(mut bytes: &[u8]) {
+fn write_all(bytes: &[u8]) {
+    write_all_with(bytes, |rest| {
+        rustix::io::write(rustix::stdio::stderr(), rest)
+    });
+}
+
+/// [`write_all`] through `write`.
+/// A write a signal handler interrupted (`EINTR`) is made again, rustix's
+/// `retry_on_intr` (<https://docs.rs/rustix/1.1.6/rustix/io/fn.retry_on_intr.html>):
+/// a signal mid-restore (SIGWINCH, the first Ctrl-C) mustn't leave the
+/// cursor hidden.
+fn write_all_with(mut bytes: &[u8], mut write: impl FnMut(&[u8]) -> rustix::io::Result<usize>) {
     while !bytes.is_empty() {
-        match rustix::io::write(rustix::stdio::stderr(), bytes) {
+        match rustix::io::retry_on_intr(|| write(bytes)) {
             Ok(0) | Err(_) => return,
             Ok(written) => bytes = &bytes[written..],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write a signal interrupted (`EINTR`) is made again, so the
+    /// cursor is shown whole.
+    #[test]
+    fn an_interrupted_write_is_made_again() {
+        let mut calls = 0;
+        let mut written = Vec::new();
+        write_all_with(SHOW_CURSOR, |bytes| {
+            calls += 1;
+            match calls {
+                1 | 3 => Err(rustix::io::Errno::INTR),
+                2 => {
+                    written.extend_from_slice(&bytes[..2]);
+                    Ok(2)
+                }
+                _ => {
+                    written.extend_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+            }
+        });
+        assert_eq!(written, SHOW_CURSOR);
+    }
+
+    /// Any other error gives up.
+    #[test]
+    fn a_failed_write_gives_up() {
+        let mut calls = 0;
+        write_all_with(SHOW_CURSOR, |_| {
+            calls += 1;
+            Err(rustix::io::Errno::IO)
+        });
+        assert_eq!(calls, 1);
     }
 }
