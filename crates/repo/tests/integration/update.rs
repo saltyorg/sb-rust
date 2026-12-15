@@ -1381,6 +1381,36 @@ async fn a_failed_init_fetch_leaves_the_git_directory_it_made() {
     assert_eq!(git(&root, &["remote", "get-url", "origin"]), url);
 }
 
+/// The remote's name and URL come after `--`: a URL starting with `-` is
+/// added as the remote's URL, never read as an option of `remote add`;
+/// the fetch then fails on it.
+#[tokio::test]
+async fn init_from_remote_adds_a_url_starting_with_a_dash_as_the_url() {
+    let fixture = Fixture::new();
+    let root = fixture.dir.path().join("saltbox");
+    std::fs::create_dir(&root).expect("mkdir");
+    let bin = tempfile::tempdir().expect("bin");
+    let repo = Repo::open("Saltbox", &root)
+        .expect("open")
+        .with_git(arguments_git(bin.path()));
+    let url = "--mirror=fetch";
+    let ran = init(&repo, url, "master").await;
+    assert!(ran.error.is_some());
+    assert!(
+        ran.screen
+            .contains("error running command [git fetch --progress --all --prune]"),
+        "{}",
+        ran.screen
+    );
+    assert_eq!(git(&root, &["remote", "get-url", "origin"]), url);
+    let log = std::fs::read_to_string(bin.path().join("args.log")).expect("log");
+    assert!(
+        log.lines()
+            .any(|line| line == "remote add -- origin --mirror=fetch"),
+        "{log}"
+    );
+}
+
 #[tokio::test]
 async fn init_from_remote_names_a_branch_missing_on_the_remote() {
     let fixture = Fixture::new();

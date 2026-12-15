@@ -352,7 +352,7 @@ impl Repo {
     /// "Operations"; sb-go's saltbox/setup.go:235-280). Under
     /// "Initializing Git repository", each a sub-step with sb-go's label:
     /// `git init -b <branch>` (sb-go: `git init`, which left HEAD on git's
-    /// default branch; difference 12), `git remote add origin <url>`, `git fetch --progress
+    /// default branch; difference 12), `git remote add -- origin <url>`, `git fetch --progress
     /// --all --prune` (a remote operation), `git branch <branch>
     /// origin/<branch>`, `git reset --hard origin/<branch>`, and the
     /// submodule update. The branch name is checked first.
@@ -389,6 +389,10 @@ impl Repo {
             .await?;
             let configuring = "Configuring Git remote";
             step.step(Labels::new(configuring, configuring), async |step| {
+                // `--` before the name and the URL, as the clone has it:
+                // a URL starting with `-` is the URL, not an option
+                // (<https://git-scm.com/docs/gitcli>, "--" separates
+                // options from arguments).
                 let add = self
                     .git()
                     .arg("remote")

@@ -224,7 +224,8 @@ not a directory` (cmd/update.go:391-400).
 - **`clone(url, branch, step)`** and **`init_from_remote(url, branch,
   step)`** for `sb setup` (G-ops research §2: `clone --progress --depth 1
   -b <b> -- <url> <path>`, `--` keeping a URL that starts with `-` from
-  being read as an option, then submodules; or `init -b <b>` (difference 12), `remote add origin`, `fetch --all
+  being read as an option, then submodules; or `init -b <b>` (difference 12), `remote add -- origin <url>`
+  (the same `--`), `fetch --all
   --prune`, `branch <b> origin/<b>`, `reset --hard origin/<b>`,
   submodules). Specified here so the boundary is right; built with
   setup's plan. `clone` is a constructor, `Repo::clone(name, path, url,
