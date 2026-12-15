@@ -13,6 +13,10 @@
 #   scripts/release.sh released REPOSITORY
 #       `yes` when REPOSITORY has a stable release, `no` when GitHub says
 #       it has none; anything else fails. GH_TOKEN, if set, authenticates.
+#   scripts/release.sh passed WORKFLOW
+#       Reads GitHub's listing of WORKFLOW's runs on stdin; prints the
+#       latest run's status, conclusion and URL, and fails unless it
+#       completed with success.
 #
 # TAG is a release tag (`1.0.0`, `1.0.0-rc.1`), REPOSITORY `owner/name`
 # (GITHUB_REPOSITORY), TIMESTAMP UTC (`2026-11-20T12:00:00.000Z`).
@@ -43,7 +47,7 @@ die() {
 }
 
 usage() {
-  die "usage: release.sh notes TAG REPOSITORY | discord TAG REPOSITORY NOTES_FILE TIMESTAMP | released REPOSITORY"
+  die "usage: release.sh notes TAG REPOSITORY | discord TAG REPOSITORY NOTES_FILE TIMESTAMP | released REPOSITORY | passed WORKFLOW"
 }
 
 check_args() {
@@ -194,6 +198,27 @@ released() {
   esac
 }
 
+# passed WORKFLOW: whether the latest of WORKFLOW's runs, as GitHub lists
+# them on stdin ("List workflow runs for a workflow":
+# https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow),
+# completed with success. The latest is the run started last:
+# run_started_at moves on a re-run, created_at doesn't. A run still
+# queued has no start yet, so it counts by its creation: it is newer than
+# the runs before it and hasn't passed. The listing's order isn't
+# documented, so it is not relied on. A listing that isn't one (an error's
+# JSON, no JSON) fails, as does one without runs.
+passed() {
+  (($# == 1)) || usage
+  local workflow=$1 runs latest
+  runs=$(cat)
+  latest=$(jq -r '(.workflow_runs // error("no workflow_runs"))
+    | max_by(.run_started_at // .created_at) // empty
+    | "\(.status) \(.conclusion) \(.html_url)"' <<<"$runs" 2>/dev/null) ||
+    die "cannot read $workflow's runs: ${runs:0:200}"
+  [[ $latest == "completed success "* ]] || die "$workflow's latest run hasn't passed: ${latest:-no run}"
+  echo "$workflow: $latest"
+}
+
 (($# >= 1)) || usage
 command=$1
 shift
@@ -201,5 +226,6 @@ case $command in
 notes) notes "$@" ;;
 discord) discord "$@" ;;
 released) released "$@" ;;
+passed) passed "$@" ;;
 *) usage ;;
 esac

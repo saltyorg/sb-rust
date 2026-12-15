@@ -4,9 +4,9 @@
 # commit doesn't contain and tags that aren't releases left out), the
 # notes' exact text, the Discord payload (built by jq, so a subject's
 # quotes and backslashes survive; the notes cut at 1800 characters; each
-# channel's assets), and the stable-release probe's three outcomes (a
-# stand-in curl, no network). check.sh runs it in its release scripts'
-# step.
+# channel's assets), the stable-release probe's three outcomes (a
+# stand-in curl, no network), and the verdict on a workflow's latest run
+# (invented runs). check.sh runs it in its release scripts' step.
 #
 #   scripts/release.test.sh
 #
@@ -359,4 +359,56 @@ responder=""
 [[ $(cat "$fixture/hits") == $'503 Bearer a-token\n503 Bearer a-token\n404 Bearer a-token' ]] ||
   fail "released over retries asked: $(cat "$fixture/hits")"
 
-echo "PASS: release notes (6 tags, 10 refusals, a failed tag listing, a first release over the 100-commit cap and one at it), the Discord payload (2 channels, the 1800-character cut) and the stable-release probe (200, 404, 5 failures, retries through the real curl)"
+# Whether a workflow's latest run on the tagged commit passed (the
+# release's plan): `release.sh passed WORKFLOW` reads GitHub's listing of
+# its runs on stdin. The latest is the one started last; a run still
+# queued has no start yet and counts by when it was created, so it is the
+# latest and hasn't passed. Invented runs.
+run_json() { # STATUS CONCLUSION STARTED CREATED ID: one run's JSON
+  local started=null
+  [[ $3 == null ]] || started="\"$3\""
+  printf '{"id":%s,"status":"%s","conclusion":%s,"run_started_at":%s,"created_at":"%s","html_url":"https://github.com/%s/actions/runs/%s"}' \
+    "$5" "$1" "$([[ $2 == null ]] && echo null || echo "\"$2\"")" "$started" "$4" "$repo" "$5"
+}
+# runs RUN...: a listing of the runs given.
+runs() { local IFS=,; printf '{"total_count":%s,"workflow_runs":[%s]}' "$#" "$*"; }
+old_pass=$(run_json completed success 2026-11-20T10:00:00Z 2026-11-20T09:59:00Z 11)
+new_fail=$(run_json completed failure 2026-11-21T10:00:00Z 2026-11-21T09:59:00Z 12)
+queued=$(run_json queued null null 2026-11-22T10:00:00Z 13)
+# A re-run moves run_started_at, not created_at: the re-run old one, now
+# passing, is the latest.
+rerun_pass=$(run_json completed success 2026-11-23T10:00:00Z 2026-11-20T09:59:00Z 11)
+latest_passes() { # NAME RUNS: release.sh passed accepts RUNS
+  local out
+  out=$("$script" passed "$1" <<<"$2" 2>&1) || fail "passed $1 refused:"$'\n'"$out"
+  [[ $out == "$1: completed success https://"* ]] || fail "passed $1 printed: $out"
+}
+latest_refused() { # NAME RUNS PATTERN: release.sh passed refuses RUNS, saying PATTERN
+  local out
+  if out=$("$script" passed "$1" <<<"$2" 2>&1); then fail "passed $1 accepted:"$'\n'"$2"$'\n'"$out"; fi
+  [[ $out == release:*$3* ]] || fail "passed $1: no message with $3: $out"
+}
+latest_passes ci.yml "$(runs "$old_pass")"
+latest_passes conformance.yml "$(runs "$new_fail" "$rerun_pass")"
+latest_refused conformance.yml "$(runs "$old_pass" "$queued")" "queued null"
+latest_refused conformance.yml "$(runs "$queued" "$old_pass")" "queued null"
+latest_refused ci.yml "$(runs "$old_pass" "$new_fail")" "completed failure"
+latest_refused ci.yml "$(runs)" "no run"
+latest_refused ci.yml '{"message": "Not Found"}' "cannot read"
+latest_refused ci.yml 'not json' "cannot read"
+refused passed
+refused passed a b
+# The plan step asks GitHub for ci.yml's runs of the push to main that
+# brought the commit, not a pull request's (which tested the commit merged
+# into its base), and for every conformance run on it, and gives both to
+# `passed`.
+workflow=$(dirname -- "$script")/../.github/workflows/release.yml
+grep -Fq 'actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push&per_page=100' "$workflow" ||
+  fail "release.yml's plan doesn't ask for ci.yml's push runs on main"
+grep -Fq 'actions/workflows/conformance.yml/runs?head_sha=${GITHUB_SHA}&per_page=100' "$workflow" ||
+  fail "release.yml's plan doesn't ask for conformance.yml's runs"
+for w in ci.yml conformance.yml; do
+  grep -Eq "scripts/release\.sh passed $w <<<\"\\\$runs\"" "$workflow" || fail "release.yml's plan doesn't judge $w's runs with release.sh passed"
+done
+
+echo "PASS: release notes (6 tags, 10 refusals, a failed tag listing, a first release over the 100-commit cap and one at it), the Discord payload (2 channels, the 1800-character cut), the stable-release probe (200, 404, 5 failures, retries through the real curl) and the latest-run verdict (2 passing, 6 refused, the plan step's queries)"

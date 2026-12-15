@@ -42,9 +42,10 @@ concurrency:
 
 jobs:
   # A release reaches every host on its channel as root (`sb update`
-  # self-updates without a question), so only a commit on main whose ci
-  # run passed, and whose latest conformance run passed, is released (the
-  # user rules: green CI on the exact commit before a tag). Conformance
+  # self-updates without a question), so only a commit on main whose
+  # latest ci run of its push to main passed, and whose latest conformance
+  # run passed, is released (the user rules: green CI on the exact commit
+  # before a tag). Conformance
   # reads the Saltbox and Sandbox branches, which change without a push
   # here: the latest run is the one that counts, re-run by hand after
   # they change (the maintainer, 2026-12-13). The tag is semver without
@@ -72,16 +73,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_SHA is not on main" >&2; exit 1; }
-          passed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&status=success" --jq '.total_count')
-          [[ $passed -gt 0 ]] || { echo "ci.yml has no successful run on $GITHUB_SHA" >&2; exit 1; }
-          # The latest run is the one started last: run_started_at moves
-          # on a re-run, created_at doesn't. The list's order isn't
-          # documented, so it is not relied on:
+          # The latest run of each must have passed (scripts/release.sh
+          # passed; a queued run is the latest and hasn't). ci.yml's runs
+          # of the push to main that brought the commit only: a pull
+          # request's run on the same head tested it merged into its base
+          # as it was then. Conformance's every run on the commit, by hand
+          # ones included.
           # https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow
-          latest=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/conformance.yml/runs?head_sha=${GITHUB_SHA}&per_page=100" \
-            --jq '.workflow_runs | max_by(.run_started_at) // empty | "\(.status) \(.conclusion) \(.html_url)"')
-          [[ $latest == "completed success "* ]] ||
-            { echo "conformance.yml's latest run on $GITHUB_SHA hasn't passed: ${latest:-no run}" >&2; exit 1; }
+          runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push&per_page=100")
+          scripts/release.sh passed ci.yml <<<"$runs"
+          runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/conformance.yml/runs?head_sha=${GITHUB_SHA}&per_page=100")
+          scripts/release.sh passed conformance.yml <<<"$runs"
       - id: plan
         env:
           TAG: ${{ github.ref_name }}
