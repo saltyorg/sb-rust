@@ -784,6 +784,57 @@ fn a_directory_the_cleanup_cant_list_fails() {
     );
 }
 
+/// The cleanup lists only regular files, so a link to sb's file for a
+/// retired name and a FIFO are left alone, without a line and without
+/// hanging; and it reads at most 1 MiB of each, so a file of a retired
+/// name over 1 MiB, even one with sb's marker, is kept with a line saying
+/// why. A link or a FIFO swapped in after the listing is the read's own
+/// case, which the unit tests of `read_candidate` cover.
+#[test]
+fn the_cleanup_reads_only_small_regular_files() {
+    let _spawns = SPAWNS.lock();
+    let root = Root::new();
+    let outside = tempfile::tempdir().expect("outside");
+    let target = outside.path().join("linked.bash");
+    std::fs::write(
+        &target,
+        "# sb completion bash linked
+",
+    )
+    .expect("target");
+    std::fs::create_dir_all(root.at(BASH_DIR)).expect("dir");
+    std::os::unix::fs::symlink(&target, root.at(&format!("{BASH_DIR}/linked.bash"))).expect("link");
+    let fifo = root.at(&format!("{BASH_DIR}/fifo.bash"));
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o644),
+        0,
+    )
+    .expect("fifo");
+    let mut huge = "# sb completion bash huge\n".to_owned();
+    huge.push_str(&"#".repeat(1 << 20));
+    root.write(&format!("{BASH_DIR}/huge.bash"), &huge, 0o644);
+    let report = root.install(&[Shell::Bash]);
+    assert_eq!(
+        lines(&report),
+        [
+            "Skipped bash completion: shell is not installed".to_owned(),
+            format!(
+                "Preserved bash completion: {}; not read: bigger than 1048576 bytes",
+                root.at(&format!("{BASH_DIR}/huge.bash")).display()
+            ),
+        ]
+    );
+    assert_eq!(report.failures, Vec::<String>::new());
+    for kept in ["linked.bash", "fifo.bash", "huge.bash"] {
+        let path = root.at(&format!("{BASH_DIR}/{kept}"));
+        assert!(path.symlink_metadata().is_ok(), "{kept} removed");
+    }
+    assert!(target.exists());
+}
+
 /// Run as an invented second name, a symlink to a real
 /// `usr/local/bin/sb`, sb's own `sb` files are left as they are, with no
 /// line (spec, "Names"): they are this installation's, not a retired

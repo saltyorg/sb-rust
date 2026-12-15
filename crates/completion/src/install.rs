@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
+use sb_cli_core::config::{ConfigError, MAX_FILE_BYTES, read_bytes_nofollow};
 use sb_exec::{Cmd, Ending};
 use tokio_util::sync::CancellationToken;
 
@@ -567,8 +568,16 @@ fn retire(
                 continue;
             }
             let path = dir.join(&file);
-            let data = match std::fs::read(&path) {
-                Ok(data) => data,
+            let data = match read_candidate(&path) {
+                Ok(Candidate::Read(data)) => data,
+                Ok(Candidate::Skipped(reason)) => {
+                    report.lines.push(Line::Preserved {
+                        shell,
+                        path,
+                        reason,
+                    });
+                    continue;
+                }
                 Err(err) => {
                     errors.push(format!("read {}: {err}", path.display()));
                     continue;
@@ -613,6 +622,36 @@ fn alias_from_file(shell: Shell, file: &str, legacy: bool) -> Option<&str> {
         Shell::Fish => file.strip_suffix(".fish"),
     };
     name.filter(|name| !name.is_empty())
+}
+
+/// What the cleanup read of a file it may remove.
+#[derive(Debug, PartialEq, Eq)]
+enum Candidate {
+    /// Its bytes: at most [`MAX_FILE_BYTES`].
+    Read(Vec<u8>),
+    /// Not read, and why (the line that keeps it).
+    Skipped(String),
+}
+
+/// `path`'s bytes for the cleanup, which lists only regular files: read
+/// with cli-core's [`read_bytes_nofollow`], never through a link (one
+/// swapped in after the listing is refused, `ELOOP`), never blocking (a
+/// FIFO opens at once and is refused on its handle), only a regular file,
+/// and at most cli-core's [`MAX_FILE_BYTES`], the cap for the text sb
+/// reads, which sb's and sb-go's completion files are far under. A link,
+/// another kind of file or a bigger one is skipped with why; a missing
+/// file, or one that can't be read, is the error.
+fn read_candidate(path: &Path) -> std::io::Result<Candidate> {
+    let skipped = |why: &str| Ok(Candidate::Skipped(format!("not read: {why}")));
+    match read_bytes_nofollow(path, MAX_FILE_BYTES) {
+        Ok(Some(data)) => Ok(Candidate::Read(data)),
+        Ok(None) => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        Err(ConfigError::Refused) => skipped("a symbolic link"),
+        Err(ConfigError::NotAFile) => skipped("not a regular file"),
+        Err(ConfigError::TooBig(cap)) => skipped(&format!("bigger than {cap} bytes")),
+        Err(ConfigError::Read(err)) => Err(err),
+        Err(other) => Err(std::io::Error::other(other)),
+    }
 }
 
 /// Whether `data` is sb's or sb-go's file for `name` (sb-go's
@@ -716,11 +755,36 @@ fn content(shell: Shell, name: &Name) -> Vec<u8> {
 
 /// Create `dir` and any missing parent, each 0755 whatever the umask, as
 /// sb-go's `ensureDirectory`: made with mode 0755, so never wider, then
-/// set to it. Why not std's `DirBuilder::recursive` with `mode` alone:
-/// mkdir(2) takes the umask off the mode
-/// (<https://man7.org/linux/man-pages/man2/mkdir.2.html>), so a 0077
-/// umask would leave 0700.
+/// set to it. The missing parents are found walking up, then made from
+/// the top down, one loop, whatever the depth. Why not std's
+/// `DirBuilder::recursive` with `mode` alone: mkdir(2) takes the umask
+/// off the mode (<https://man7.org/linux/man-pages/man2/mkdir.2.html>),
+/// so a 0077 umask would leave 0700, and it doesn't say which
+/// directories it made, to set them after.
 fn ensure_dir(dir: &Path) -> std::io::Result<()> {
+    // `dir`, then each missing parent above it.
+    let mut missing = Vec::new();
+    let mut at = dir;
+    loop {
+        match make_dir(at) {
+            Ok(()) => break,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => match at.parent() {
+                Some(parent) => {
+                    missing.push(at);
+                    at = parent;
+                }
+                None => return Err(err),
+            },
+            Err(err) => return Err(err),
+        }
+    }
+    missing.iter().rev().try_for_each(|at| make_dir(at))
+}
+
+/// Make `dir`, its parent there, 0755 whatever the umask; a directory
+/// already there is kept. A missing parent is `NotFound`, as mkdir(2)
+/// gives it.
+fn make_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
     match std::fs::DirBuilder::new().mode(0o755).create(dir) {
         Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)),
@@ -734,13 +798,7 @@ fn ensure_dir(dir: &Path) -> std::io::Result<()> {
                 )))
             }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            match dir.parent() {
-                Some(parent) if parent != dir => ensure_dir(parent)?,
-                _ => return Err(err),
-            }
-            ensure_dir(dir)
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(err),
         Err(err) => Err(std::io::Error::other(format!(
             "create completion directory {}: {err}",
             dir.display()
@@ -1430,6 +1488,108 @@ mod tests {
         std::fs::write(root.path().join("file"), "").expect("file");
         let err = ensure_dir(&root.path().join("file")).expect_err("not a dir");
         assert!(err.to_string().contains("is not a directory"), "{err}");
+        // Under a file: mkdir's own error, with the path it was for.
+        let under = root.path().join("file/sub");
+        let err = ensure_dir(&under).expect_err("under a file");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "create completion directory {}: Not a directory (os error 20)",
+                under.display()
+            )
+        );
+    }
+
+    /// The test's child: the directories to make under the umask its
+    /// parent set.
+    const UMASK_CHILD: &str = "SB_COMPLETION_TEST_UMASK_CHILD";
+
+    /// Deep missing parents are all made, each 0755, in one pass, under a
+    /// 0077 umask. The umask is set in a child (this test, run again by
+    /// itself under `sh -c 'umask 077; exec ...'`, as sb-ansible's cache
+    /// test does): a umask is the process's, and the other tests' threads
+    /// share it.
+    #[test]
+    fn deep_missing_parents_are_made_0755_under_any_umask() {
+        // This test's own switch to its child, set below; not the host's.
+        if let Some(dir) = std::env::var_os(UMASK_CHILD) {
+            ensure_dir(Path::new(&dir)).expect("made");
+            return;
+        }
+        let root = tempfile::tempdir().expect("temp dir");
+        let mut dir = root.path().to_path_buf();
+        let mut levels = Vec::new();
+        for level in 0..64 {
+            dir.push(format!("d{level}"));
+            levels.push(dir.clone());
+        }
+        let child = std::process::Command::new("sh")
+            .args(["-c", r#"umask 077; exec "$0" "$@""#])
+            .arg(std::env::current_exe().expect("this test"))
+            .args([
+                "--exact",
+                "install::tests::deep_missing_parents_are_made_0755_under_any_umask",
+                "--quiet",
+            ])
+            .env(UMASK_CHILD, &dir)
+            .output()
+            .expect("the child");
+        assert!(child.status.success(), "{child:?}");
+        for path in levels {
+            let mode = std::fs::metadata(&path).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "{}", path.display());
+        }
+    }
+
+    /// A relative path with no parent there is mkdir's own error.
+    #[test]
+    fn a_path_with_nothing_above_fails() {
+        let err = ensure_dir(Path::new("")).expect_err("nothing");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    /// The cleanup's read: a regular file's bytes; a symbolic link, a
+    /// FIFO (at once, never blocking) and a file over the cap are
+    /// skipped with why; a file of exactly the cap is read; a missing one
+    /// is an error.
+    #[test]
+    fn the_cleanups_read_skips_what_it_must_not_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("plain"), "# sb completion bash x\n").expect("plain");
+        assert_eq!(
+            read_candidate(&at("plain")).expect("read"),
+            Candidate::Read(b"# sb completion bash x\n".to_vec())
+        );
+        std::os::unix::fs::symlink(at("plain"), at("link")).expect("link");
+        assert_eq!(
+            read_candidate(&at("link")).expect("read"),
+            Candidate::Skipped("not read: a symbolic link".to_owned())
+        );
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            at("fifo"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o644),
+            0,
+        )
+        .expect("fifo");
+        assert_eq!(
+            read_candidate(&at("fifo")).expect("read"),
+            Candidate::Skipped("not read: not a regular file".to_owned())
+        );
+        std::fs::write(at("full"), vec![b'#'; MAX_FILE_BYTES]).expect("full");
+        assert_eq!(
+            read_candidate(&at("full")).expect("read"),
+            Candidate::Read(vec![b'#'; MAX_FILE_BYTES])
+        );
+        std::fs::write(at("over"), vec![b'#'; MAX_FILE_BYTES + 1]).expect("over");
+        assert_eq!(
+            read_candidate(&at("over")).expect("read"),
+            Candidate::Skipped(format!("not read: bigger than {MAX_FILE_BYTES} bytes"))
+        );
+        let err = read_candidate(&at("missing")).expect_err("missing");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 
     /// The file is written whole, 0644, and replaces the old one; no

@@ -20,6 +20,9 @@ are tagged `X.Y.Z-rc.N`.
 - **`SB_RESTORE_URL` takes plain `http://` only for a loopback host**
   (`localhost`, 127.0.0.0/8 or `::1`), which sb reaches directly, never
   through a proxy; any other host needs `https://`.
+- **`sb completion install` keeps a completion file it won't read** (a
+  link, something that isn't a regular file, or a file over 1 MiB) with
+  a `Preserved …; not read: …` line, instead of reading it whole.
 
 ### Fixed
 

@@ -279,6 +279,11 @@ it).
   sb-go completion <shell> <name>`, and `# sb-go managed completion v1
   ...`) or sb-go's older scripts' text, unless an executable of that name
   still exists in those directories (then `Preserved ...`).
+  *Amended 2026-12-15:* each such file is read never through a link and
+  never blocking (`O_NOFOLLOW | O_NONBLOCK`), only when its open handle
+  is a regular file, and at most 1 MiB (cli-core's `MAX_FILE_BYTES`);
+  one that isn't, or is bigger, is kept with a `Preserved ...` line
+  saying why.
 - **Output lines,** sb-go's texts: `Installed <shell> completion:
   <path>`, `Skipped <shell> completion: <reason>`, `Preserved <shell>
   completion: <path>; <reason>`, `Removed obsolete <shell> completion:

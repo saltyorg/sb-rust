@@ -52,6 +52,8 @@ sb-cli-core = { workspace = true, features = ["testing"] }
 # The refresh's steps on a runner drawing to memory.
 sb-term-ui = { workspace = true, features = ["testing"] }
 indicatif.workspace = true
+# The cleanup tests' FIFO (`mknodat`).
+rustix.workspace = true
 # The probes run on a real runtime in the tests.
 tokio.workspace = true
 

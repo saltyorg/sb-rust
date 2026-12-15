@@ -3299,6 +3299,7 @@ dependencies = [
  "indicatif",
  "memchr",
  "regex",
+ "rustix",
  "sb-ansible",
  "sb-cli-core",
  "sb-config",

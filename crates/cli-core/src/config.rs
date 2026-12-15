@@ -73,12 +73,45 @@ fn read_flags() -> rustix::fs::OFlags {
     OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC
 }
 
-/// The text of an opened file: a regular file (checked on the handle, so
-/// there's no race) of at most `cap` bytes (`None`: any length), in UTF-8.
+/// The text of an opened file: [`read_opened_bytes`]'s bytes, in UTF-8.
 fn read_opened(
     opened: rustix::io::Result<std::os::fd::OwnedFd>,
     cap: Option<usize>,
 ) -> Result<Option<String>, ConfigError> {
+    read_opened_bytes(opened, cap)?
+        .map(|bytes| String::from_utf8(bytes).map_err(|_| ConfigError::NotUtf8))
+        .transpose()
+}
+
+/// `path`'s bytes, never through a link: a regular file (checked on the
+/// handle, so there's no race) of at most `cap` bytes, opened as
+/// [`read_small`] opens (never blocking, never the controlling terminal,
+/// closed on exec) with `O_NOFOLLOW`; `None` when there is no such file.
+/// For a file a root run reads from a directory others can write, whose
+/// bytes needn't be text (completion's cleanup).
+///
+/// # Errors
+///
+/// [`ConfigError::Refused`] for a symbolic link (`ELOOP`),
+/// [`ConfigError::NotAFile`], [`ConfigError::TooBig`], or
+/// [`ConfigError::Read`] with the open's or read's error.
+pub fn read_bytes_nofollow(path: &Path, cap: usize) -> Result<Option<Vec<u8>>, ConfigError> {
+    match rustix::fs::open(
+        path,
+        read_flags().union(rustix::fs::OFlags::NOFOLLOW),
+        rustix::fs::Mode::empty(),
+    ) {
+        Err(rustix::io::Errno::LOOP) => Err(ConfigError::Refused),
+        opened => read_opened_bytes(opened, Some(cap)),
+    }
+}
+
+/// The bytes of an opened file: a regular file (checked on the handle, so
+/// there's no race) of at most `cap` bytes (`None`: any length).
+fn read_opened_bytes(
+    opened: rustix::io::Result<std::os::fd::OwnedFd>,
+    cap: Option<usize>,
+) -> Result<Option<Vec<u8>>, ConfigError> {
     let file = match opened {
         Ok(fd) => std::fs::File::from(fd),
         Err(rustix::io::Errno::NOENT) => return Ok(None),
@@ -110,9 +143,7 @@ fn read_opened(
             (&file).read_to_end(&mut bytes).map_err(ConfigError::Read)?;
         }
     }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| ConfigError::NotUtf8)
+    Ok(Some(bytes))
 }
 
 /// `path`'s text, or `None` when there is no such file: a regular file of
@@ -1048,6 +1079,52 @@ mod tests {
         let not_a_dir = file(dir.path(), "plain", "");
         let err = load_theme(&not_a_dir.join("config.toml")).expect_err("ENOTDIR");
         assert!(err.to_string().contains("can't read it"), "{err}");
+    }
+
+    /// The byte reader, never through a link: a regular file's bytes (at
+    /// the cap too); a link refused as one, a FIFO at once as not a file,
+    /// a file over the cap as too big, a missing one as none; bytes that
+    /// aren't UTF-8 are read.
+    #[test]
+    fn the_byte_reader_follows_no_link_and_keeps_to_the_cap() {
+        let dir = tempfile::tempdir().expect("dir");
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("plain"), b"\xff\xfe").expect("plain");
+        assert_eq!(
+            read_bytes_nofollow(&at("plain"), 2).expect("read"),
+            Some(b"\xff\xfe".to_vec())
+        );
+        assert!(matches!(
+            read_bytes_nofollow(&at("plain"), 1),
+            Err(ConfigError::TooBig(1))
+        ));
+        std::os::unix::fs::symlink(at("plain"), at("link")).expect("link");
+        assert!(matches!(
+            read_bytes_nofollow(&at("link"), 2),
+            Err(ConfigError::Refused)
+        ));
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            at("fifo"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o644),
+            0,
+        )
+        .expect("fifo");
+        assert!(matches!(
+            read_bytes_nofollow(&at("fifo"), 2),
+            Err(ConfigError::NotAFile)
+        ));
+        assert!(matches!(read_bytes_nofollow(&at("missing"), 2), Ok(None)));
+        assert!(matches!(
+            read_bytes_nofollow(&at("missing/below"), 2),
+            Ok(None)
+        ));
+        std::fs::create_dir(at("dir")).expect("dir");
+        assert!(matches!(
+            read_bytes_nofollow(&at("dir"), 2),
+            Err(ConfigError::NotAFile)
+        ));
     }
 
     /// A FIFO (or device) in the config's place must not hang sb: every
