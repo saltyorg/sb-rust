@@ -9,12 +9,15 @@
 //! one count of changed entries per root, never each path: a Saltbox
 //! checkout holds thousands.
 
-use std::fs::{FileType, Metadata};
+use std::ffi::{CStr, CString, OsStr};
 use std::io;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use nix::unistd::User;
+use rustix::fs::{self, AtFlags, Dir, FileType, Gid, Mode, OFlags, Stat, Uid};
 
 /// A user's uid and primary gid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +106,7 @@ pub fn ensure_owner_recursive<P: AsRef<Path>>(user: &str, roots: &[P]) -> Result
     };
     for root in roots {
         let root = root.as_ref();
-        let changed = ensure_tree(root, ids, &mut lchown)?;
+        let changed = ensure_tree(root, ids, &mut chown)?;
         tracing::info!(root = %root.display(), changed, "recursive ownership");
     }
     Ok(())
@@ -184,117 +187,222 @@ fn ensure_path(
 
 /// Change `root` and everything under it whose ids differ from `ids`: the
 /// count of entries changed. A missing root, and any entry that vanishes
-/// mid-walk, is skipped.
+/// mid-walk or whose directory is swapped for a link or something else
+/// before its listing is opened ([`gone`]), is skipped.
 fn ensure_tree(
     root: &Path,
     ids: Ids,
-    lchown: &mut impl FnMut(&Path, Ids) -> io::Result<()>,
+    chown: &mut impl FnMut(&Entry<'_>, Ids) -> io::Result<()>,
 ) -> Result<usize, OwnerError> {
     let wrap = |cause| OwnerError::Recursive {
         root: root.to_path_buf(),
         cause: Box::new(cause),
     };
     let mut changed = 0;
-    for found in Walk::new(root, MAX_OPEN) {
+    let mut walk = Walk::new(root, MAX_OPEN);
+    while let Some(found) = walk.next() {
         let found = match found {
             Ok(found) => found,
-            Err(OwnerError::Inspect { cause, .. }) if cause.kind() == io::ErrorKind::NotFound => {
-                continue;
-            }
+            Err(OwnerError::Inspect { path, cause }) if gone(&path, root, &cause) => continue,
             Err(failure) => return Err(wrap(failure)),
         };
-        if found.metadata.uid() == ids.uid && found.metadata.gid() == ids.gid {
+        if found.stat.st_uid == ids.uid && found.stat.st_gid == ids.gid {
             continue;
         }
-        let path = found.at.path();
-        match lchown(&path, ids) {
+        match walk.change(&found, ids, chown) {
             Ok(()) => changed += 1,
             Err(cause) if cause.kind() == io::ErrorKind::NotFound => {}
-            Err(cause) => return Err(wrap(OwnerError::Set { path, cause })),
+            Err(cause) => {
+                let path = walk.path(&found);
+                return Err(wrap(OwnerError::Set { path, cause }));
+            }
         }
     }
     Ok(changed)
 }
 
-/// The most listings a walk keeps open at once. Past it the oldest open
-/// one is read to its end and closed, as walkdir's `max_open`
+/// Whether a walk's `cause` for `path` means the entry is no longer there
+/// as listed: removed (`ENOENT`), or, below `root`, a directory swapped
+/// for a link (`ELOOP`, or `ENOTDIR` from `O_NOFOLLOW | O_DIRECTORY` on a
+/// link at the last name) or for something that isn't a directory
+/// (`ENOTDIR`) before its listing was opened. Nothing is followed either
+/// way; the entry is skipped, as one that vanished, and the walk goes on.
+/// The root keeps its errors: one below a file is refused as before.
+fn gone(path: &Path, root: &Path, cause: &io::Error) -> bool {
+    cause.kind() == io::ErrorKind::NotFound
+        || (path != root
+            && [rustix::io::Errno::LOOP, rustix::io::Errno::NOTDIR]
+                .iter()
+                .any(|errno| cause.raw_os_error() == Some(errno.raw_os_error())))
+}
+
+/// An entry a walk changes: its path, for the errors, and how it is
+/// reached.
+struct Entry<'a> {
+    path: PathBuf,
+    at: At<'a>,
+}
+
+/// How a walk reaches an entry to change it.
+enum At<'a> {
+    /// A root that isn't an open directory (a file, a link, one that
+    /// couldn't be opened): by its path, as [`ensure_owner`] does.
+    Path,
+    /// The root directory, by the descriptor the walk holds.
+    Root(BorrowedFd<'a>),
+    /// An entry by its name in its directory's descriptor.
+    Name(BorrowedFd<'a>, &'a CStr),
+}
+
+/// The walk's change of `entry` to `ids`, never through a link: rustix's
+/// `chownat` with `AT_SYMLINK_NOFOLLOW` relative to the entry's open
+/// directory
+/// (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.chownat.html>), `fchown`
+/// for the root's descriptor
+/// (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.fchown.html>), std's
+/// `lchown` for a root reached by its path.
+fn chown(entry: &Entry<'_>, ids: Ids) -> io::Result<()> {
+    let (uid, gid) = (Uid::from_raw(ids.uid), Gid::from_raw(ids.gid));
+    match entry.at {
+        At::Path => lchown(&entry.path, ids),
+        At::Root(dir) => Ok(fs::fchown(dir, Some(uid), Some(gid))?),
+        At::Name(dir, name) => Ok(fs::chownat(
+            dir,
+            name,
+            Some(uid),
+            Some(gid),
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?),
+    }
+}
+
+/// The most listings a walk keeps open at once.
+///
+/// Past it the oldest open one is read to its end and closed, as
+/// walkdir's `max_open`
 /// (<https://docs.rs/walkdir/2.5.0/walkdir/struct.WalkDir.html#method.max_open>),
 /// whose 10 a venv's depth passes; 32 is more than any Saltbox tree
-/// needs. The entry being given holds its directory's handle too (std's
-/// entry keeps its listing's), so at most one more is open.
+/// needs. The root's own descriptor, held for the whole walk, is one
+/// more, and a directory's listing is opened while its parent's is still
+/// open: at most two more.
 const MAX_OPEN: usize = 32;
 
-/// The recursive walk of a root, walkdir 2.5's as `ensure_owner_recursive`
-/// used it until 2026-11-20 (`follow_links(false)`,
-/// `follow_root_links(false)`), entry for entry, in the same order, with
-/// the same errors: the root, then depth first in the order the
-/// directory lists, each directory's listing opened before the directory
-/// itself is given (walkdir's `handle_entry`). No link is followed, the
-/// root's included: a directory is descended into when its listed type
-/// (`DirEntry::file_type`, which doesn't follow a link) says it is one.
+/// How a walk opens a directory: never through a link, which fails
+/// (`ELOOP`, or `ENOTDIR` for what isn't a directory); never inherited by a
+/// child.
+const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// The recursive walk of a root, by descriptor, never through a link.
 ///
-/// Why not walkdir: its `DirEntry::metadata` is an `lstat` of the whole
-/// path from `/` (walkdir 2.5.0, `src/dent.rs`), and it keeps no handle
-/// to std's entry. std's `DirEntry::metadata` never follows a link
-/// (<https://doc.rust-lang.org/std/fs/struct.DirEntry.html#method.metadata>),
-/// and on glibc Linux it is a `statx`, else an `fstatat`, relative to the
-/// directory already open (std 1.100.0, `library/std/src/sys/fs/unix.rs`,
-/// `DirEntry::metadata`); its docs promise only `symlink_metadata`'s
-/// answer, so UNVERIFIED beyond that source: on musl it is an `lstat` of
-/// the path, and the walk would cost what walkdir's did. Measured on the
-/// glibc build sb ships (ADR-020), over a 60,872-entry venv: 52% fewer
-/// user and 38% fewer kernel instructions, 310 ms to 217 ms (performance
-/// round 3, ops finding 2). An entry's path is only built when it is
-/// needed: a directory to open, an entry to change, an error to name.
-/// walkdir 3.0 opens and stats each entry relative to its parent's
-/// descriptor too (its `CHANGELOG.md`, 3.0.0); that walk is not measured
-/// against this one.
+/// It gives what walkdir 2.5 gave as `ensure_owner_recursive` used it
+/// until 2026-11-20 (`follow_links(false)`, `follow_root_links(false)`),
+/// entry for entry, in the same order, with the same errors: the root,
+/// then depth first in the order the
+/// directory lists, a directory's listing opened after the directory
+/// itself is given (the root's before). No link is followed, the root's
+/// included: a directory is descended into when its listed type says it
+/// is one (its `lstat`'s when the listing doesn't say).
+///
+/// The walk holds descriptors, not paths: the root directory is opened
+/// once, each directory under it is opened relative to its parent's
+/// descriptor with `O_NOFOLLOW` and `O_DIRECTORY`, listed through that
+/// descriptor (rustix's `Dir`), and each entry is inspected (`fstatat`)
+/// and changed (`fchownat`) relative to it, never following a link. A
+/// directory swapped for a link mid-walk is then never listed or changed
+/// through the link, and a link swapped in above an entry is never
+/// crossed. A listing closed to make room ([`MAX_OPEN`]) is opened again
+/// from the root's descriptor with `openat2`, `RESOLVE_BENEATH` and
+/// `RESOLVE_NO_SYMLINKS`, as cli-core's config read
+/// (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.openat2.html>); its
+/// failure is one error naming that listing, which then ends. rustix's
+/// `openat`
+/// (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.openat.html>), `Dir`
+/// (<https://docs.rs/rustix/1.1.6/rustix/fs/struct.Dir.html>) and
+/// `statat` (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.statat.html>),
+/// as sb-config's session lock and python-env's verify open each name.
+///
+/// Why not walkdir: 2.5 lists and inspects each entry by its whole path
+/// (walkdir 2.5.0, `src/dent.rs`). 3.1's `Cursor` walks by descriptor and
+/// gives each entry's parent `Dir`, but past its `max_open` it closes a
+/// listing and opens what comes below it again by path, through any link
+/// swapped into it
+/// (<https://docs.rs/walkdir/3.1.1/walkdir/cursor/struct.CursorBuilder.html#method.max_open>),
+/// and without a limit it keeps a descriptor per level of the tree
+/// (ADR-039).
 struct Walk {
-    /// The root, until it is given.
-    root: Option<PathBuf>,
+    /// Whether the root was given.
+    started: bool,
+    /// The root's path, which entries' paths are built from.
+    root_path: PathBuf,
+    /// The root directory, opened once, which a closed listing is opened
+    /// again from.
+    root_dir: Option<OwnedFd>,
     /// The listings being walked, the deepest last.
     stack: Vec<Listing>,
-    /// The first listing in `stack` that may still be open: those before
-    /// it are closed.
-    oldest_open: usize,
+    /// The name of the directory given last, in the deepest listing,
+    /// whose listing the next step opens.
+    pending: Option<CString>,
     /// The most listings open at once.
     max_open: usize,
 }
 
-/// A directory's entries still to give.
-enum Listing {
-    /// Read from its open handle, each entry looked up relative to it.
-    Open(std::fs::ReadDir),
-    /// Read to its end and closed to make room ([`MAX_OPEN`]): each
-    /// entry's path and listed type, looked up by its path.
-    Closed(std::vec::IntoIter<Result<(PathBuf, FileType), OwnerError>>),
+/// A directory being walked.
+struct Listing {
+    /// Its path: its entries' paths are built from it, only when needed
+    /// (a directory to open again, an entry to change, an error to name).
+    path: PathBuf,
+    /// Its entries still to give.
+    names: Names,
+}
+
+/// A directory's entries still to give, with its listed types.
+enum Names {
+    /// Read from its open descriptor.
+    Open(Dir),
+    /// Read to its end and closed to make room ([`MAX_OPEN`]); the
+    /// descriptor it is opened again with, once it is the deepest again.
+    Closed {
+        rest: std::vec::IntoIter<Result<(CString, FileType), OwnerError>>,
+        dir: Option<OwnedFd>,
+    },
     /// The directory couldn't be opened: its error, given once.
     Failed(Option<OwnerError>),
 }
 
-/// An entry the walk reached, its metadata not following a link.
-struct Found {
-    at: At,
-    metadata: Metadata,
-}
-
-/// Where a found entry is.
-enum At {
-    /// An entry of an open listing.
-    Entry(std::fs::DirEntry),
-    /// The root, or an entry of a closed listing.
-    Path(PathBuf),
-}
-
-impl At {
-    /// The entry's path: the root's, or its directory's joined with its
-    /// name.
-    fn path(&self) -> PathBuf {
-        match self {
-            At::Entry(entry) => entry.path(),
-            At::Path(path) => path.clone(),
+impl Listing {
+    /// The directory's descriptor, when it is open.
+    fn dir(&self) -> Option<BorrowedFd<'_>> {
+        match &self.names {
+            Names::Open(dir) => dir.fd().ok(),
+            Names::Closed { dir, .. } => dir.as_ref().map(AsFd::as_fd),
+            Names::Failed(_) => None,
         }
     }
+
+    /// Its remaining names read into memory and its descriptor closed.
+    fn close(&mut self) {
+        match &mut self.names {
+            Names::Open(dir) => {
+                let rest: Vec<_> = std::iter::from_fn(|| read_name(dir)).collect();
+                self.names = Names::Closed {
+                    rest: rest.into_iter(),
+                    dir: None,
+                };
+            }
+            Names::Closed { dir, .. } => *dir = None,
+            Names::Failed(_) => {}
+        }
+    }
+}
+
+/// An entry the walk reached, its status not following a link.
+struct Found {
+    /// Its name in the deepest listing; `None` for the root.
+    name: Option<CString>,
+    stat: Stat,
 }
 
 /// `cause` for the entry at `path`.
@@ -308,49 +416,203 @@ fn unread(cause: io::Error) -> OwnerError {
     inspect(PathBuf::new(), cause)
 }
 
+/// The next name `dir` lists, `.` and `..` left out, with its listed type.
+fn read_name(dir: &mut Dir) -> Option<Result<(CString, FileType), OwnerError>> {
+    loop {
+        let entry = match dir.read()? {
+            Ok(entry) => entry,
+            Err(cause) => return Some(Err(unread(cause.into()))),
+        };
+        let name = entry.file_name();
+        if name != c"." && name != c".." {
+            return Some(Ok((name.to_owned(), entry.file_type())));
+        }
+    }
+}
+
+/// The directory `name` in `parent`, opened never through a link.
+fn open_dir<P: rustix::path::Arg>(parent: BorrowedFd<'_>, name: P) -> io::Result<OwnedFd> {
+    Ok(fs::openat(parent, name, DIRECTORY_FLAGS, Mode::empty())?)
+}
+
+/// The directory at `relative` under `root` (`root` itself when empty),
+/// resolved beneath it and never through a link: `ELOOP`, or `ENOTDIR`
+/// for a link at the last name (`O_NOFOLLOW | O_DIRECTORY`).
+fn open_beneath(root: BorrowedFd<'_>, relative: &Path) -> io::Result<OwnedFd> {
+    let relative = if relative.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        relative
+    };
+    let resolve = fs::ResolveFlags::BENEATH.union(fs::ResolveFlags::NO_SYMLINKS);
+    Ok(fs::openat2(
+        root,
+        relative,
+        DIRECTORY_FLAGS,
+        Mode::empty(),
+        resolve,
+    )?)
+}
+
 impl Walk {
     /// The walk of `root`, at most `max_open` listings open (at least
     /// one, as walkdir's).
     fn new(root: &Path, max_open: usize) -> Self {
         Walk {
-            root: Some(root.to_path_buf()),
+            started: false,
+            root_path: root.to_path_buf(),
+            root_dir: None,
             stack: Vec::new(),
-            oldest_open: 0,
+            pending: None,
             max_open: max_open.max(1),
         }
     }
 
-    /// `dir`'s listing opened, deepest, after the oldest open one is
-    /// closed when `max_open` are.
-    fn push(&mut self, dir: &Path) {
-        if self.stack.len() - self.oldest_open == self.max_open {
-            let oldest = &mut self.stack[self.oldest_open];
-            if let Listing::Open(entries) = oldest {
-                let rest: Vec<_> = entries
-                    .map(|entry| {
-                        let entry = entry.map_err(unread)?;
-                        let path = entry.path();
-                        match entry.file_type() {
-                            Ok(kind) => Ok((path, kind)),
-                            Err(cause) => Err(inspect(path, cause)),
-                        }
-                    })
-                    .collect();
-                *oldest = Listing::Closed(rest.into_iter());
-            }
-            self.oldest_open += 1;
+    /// `found`'s path: the root's, or its listing's joined with its name.
+    fn path(&self, found: &Found) -> PathBuf {
+        match &found.name {
+            Some(name) => self.under(name),
+            None => self.root_path.clone(),
         }
-        let listing = match std::fs::read_dir(dir) {
-            Ok(entries) => Listing::Open(entries),
-            Err(cause) => Listing::Failed(Some(inspect(dir.to_path_buf(), cause))),
-        };
-        self.stack.push(listing);
     }
 
-    /// The deepest listing done.
-    fn pop(&mut self) {
-        self.stack.pop();
-        self.oldest_open = self.oldest_open.min(self.stack.len());
+    /// The path of `name` in the deepest listing.
+    fn under(&self, name: &CStr) -> PathBuf {
+        let dir = self
+            .stack
+            .last()
+            .map_or(&self.root_path, |listing| &listing.path);
+        dir.join(OsStr::from_bytes(name.to_bytes()))
+    }
+
+    /// The deepest listing's descriptor: open while its entries are given
+    /// ([`Walk::reopen`]).
+    fn deepest(&self) -> io::Result<BorrowedFd<'_>> {
+        let dir = self.stack.last().and_then(Listing::dir);
+        dir.ok_or_else(|| io::Error::other("the walk's directory is not open"))
+    }
+
+    /// `found`, the entry given last, changed to `ids` through `chown`.
+    fn change(
+        &self,
+        found: &Found,
+        ids: Ids,
+        chown: &mut impl FnMut(&Entry<'_>, Ids) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let path = self.path(found);
+        let at = match &found.name {
+            None => self
+                .root_dir
+                .as_ref()
+                .map_or(At::Path, |dir| At::Root(dir.as_fd())),
+            Some(name) => At::Name(self.deepest()?, name),
+        };
+        chown(&Entry { path, at }, ids)
+    }
+
+    /// Room for one more open listing: the oldest open one closed when
+    /// `max_open` are.
+    fn make_room(&mut self) {
+        let open = self.stack.iter().filter(|listing| listing.dir().is_some());
+        if open.count() >= self.max_open
+            && let Some(oldest) = self
+                .stack
+                .iter_mut()
+                .find(|listing| listing.dir().is_some())
+        {
+            oldest.close();
+        }
+    }
+
+    /// The root given: its `lstat`, and its descriptor and listing when it
+    /// is a directory.
+    fn start(&mut self) -> Result<Found, OwnerError> {
+        let root = self.root_path.clone();
+        let stat = fs::lstat(&root).map_err(|cause| inspect(root.clone(), cause.into()))?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+            return Ok(Found { name: None, stat });
+        }
+        let opened = fs::open(&root, DIRECTORY_FLAGS, Mode::empty())
+            .map_err(io::Error::from)
+            .and_then(|dir| {
+                let stat = fs::fstat(&dir)?;
+                let listing = Dir::read_from(&dir)?;
+                Ok((dir, stat, listing))
+            });
+        let (stat, names) = match opened {
+            Ok((dir, opened, listing)) => {
+                self.root_dir = Some(dir);
+                (opened, Names::Open(listing))
+            }
+            Err(cause) => (stat, Names::Failed(Some(inspect(root.clone(), cause)))),
+        };
+        self.stack.push(Listing { path: root, names });
+        Ok(Found { name: None, stat })
+    }
+
+    /// The listing of `name`, the directory given last, opened relative to
+    /// its parent's descriptor and made the deepest.
+    fn descend(&mut self, name: &CStr) {
+        let path = self.under(name);
+        let opened = self
+            .deepest()
+            .and_then(|parent| open_dir(parent, name))
+            .and_then(|dir| Ok(Dir::new(dir)?));
+        let names = match opened {
+            Ok(listing) => {
+                self.make_room();
+                Names::Open(listing)
+            }
+            Err(cause) => Names::Failed(Some(inspect(path.clone(), cause))),
+        };
+        self.stack.push(Listing { path, names });
+    }
+
+    /// The deepest listing's descriptor opened again from the root's, the
+    /// listing having been closed. The listings above it were closed
+    /// before it (oldest first), so none is open and there is room. Its
+    /// failure ends the listing: one error naming it, not one for each
+    /// name still to give.
+    fn reopen(&mut self) -> Result<(), OwnerError> {
+        let Some(listing) = self.stack.last_mut() else {
+            return Ok(());
+        };
+        let relative = listing.path.strip_prefix(&self.root_path);
+        let opened = self
+            .root_dir
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the walk's root is not open"))
+            .and_then(|root| open_beneath(root.as_fd(), relative.unwrap_or(&listing.path)));
+        match (opened, &mut listing.names) {
+            (Ok(opened), Names::Closed { dir, .. }) => {
+                *dir = Some(opened);
+                Ok(())
+            }
+            (Err(cause), names) => {
+                *names = Names::Failed(None);
+                Err(inspect(listing.path.clone(), cause))
+            }
+            (Ok(_), _) => Ok(()),
+        }
+    }
+
+    /// `name`, listed as `listed` in the deepest listing, inspected
+    /// relative to its directory.
+    fn found(&mut self, name: CString, listed: FileType) -> Result<Found, OwnerError> {
+        let stat = self
+            .deepest()
+            .and_then(|dir| Ok(fs::statat(dir, &*name, AtFlags::SYMLINK_NOFOLLOW)?))
+            .map_err(|cause| inspect(self.under(&name), cause))?;
+        let kind = FileType::from_raw_mode(stat.st_mode);
+        if listed == FileType::Directory
+            || (listed == FileType::Unknown && kind == FileType::Directory)
+        {
+            self.pending = Some(name.clone());
+        }
+        Ok(Found {
+            name: Some(name),
+            stat,
+        })
     }
 }
 
@@ -358,50 +620,27 @@ impl Iterator for Walk {
     type Item = Result<Found, OwnerError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(root) = self.root.take() {
-            let metadata = match root.symlink_metadata() {
-                Ok(metadata) => metadata,
-                Err(cause) => return Some(Err(inspect(root, cause))),
-            };
-            if metadata.is_dir() {
-                self.push(&root);
-            }
-            let at = At::Path(root);
-            return Some(Ok(Found { at, metadata }));
+        if !self.started {
+            self.started = true;
+            return Some(self.start());
+        }
+        if let Some(name) = self.pending.take() {
+            self.descend(&name);
         }
         loop {
-            let next = match self.stack.last_mut()? {
-                Listing::Open(entries) => entries.next().map(|entry| {
-                    let entry = entry.map_err(unread)?;
-                    match entry.file_type() {
-                        Ok(kind) => Ok((At::Entry(entry), kind)),
-                        Err(cause) => Err(inspect(entry.path(), cause)),
-                    }
-                }),
-                Listing::Closed(entries) => entries
-                    .next()
-                    .map(|entry| entry.map(|(path, kind)| (At::Path(path), kind))),
-                Listing::Failed(failure) => failure.take().map(Err),
+            let (next, closed) = match &mut self.stack.last_mut()?.names {
+                Names::Open(dir) => (read_name(dir), false),
+                Names::Closed { rest, dir } => (rest.next(), dir.is_none()),
+                Names::Failed(failure) => (failure.take().map(Err), false),
             };
             let Some(next) = next else {
-                self.pop();
+                self.stack.pop();
                 continue;
             };
-            let (at, kind) = match next {
-                Ok(found) => found,
-                Err(failure) => return Some(Err(failure)),
-            };
-            if kind.is_dir() {
-                self.push(&at.path());
+            if closed && let Err(failure) = self.reopen() {
+                return Some(Err(failure));
             }
-            let metadata = match &at {
-                At::Entry(entry) => entry.metadata(),
-                At::Path(path) => path.symlink_metadata(),
-            };
-            return Some(match metadata {
-                Ok(metadata) => Ok(Found { at, metadata }),
-                Err(cause) => Err(inspect(at.path(), cause)),
-            });
+            return Some(next.and_then(|(name, listed)| self.found(name, listed)));
         }
     }
 }
@@ -433,6 +672,16 @@ mod tests {
     fn recorder(seen: &RefCell<Vec<PathBuf>>) -> impl FnMut(&Path, Ids) -> io::Result<()> + '_ {
         |path, _| {
             seen.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        }
+    }
+
+    /// A walk's change that records each entry's path and changes nothing.
+    fn tree_recorder(
+        seen: &RefCell<Vec<PathBuf>>,
+    ) -> impl FnMut(&Entry<'_>, Ids) -> io::Result<()> + '_ {
+        |entry, _| {
+            seen.borrow_mut().push(entry.path.clone());
             Ok(())
         }
     }
@@ -623,7 +872,7 @@ mod tests {
         fs::write(root.join("sub/file"), "x").expect("file");
         fs::write(root.join("top"), "x").expect("top");
         let seen = RefCell::new(Vec::new());
-        let changed = ensure_tree(root, OTHER, &mut recorder(&seen)).expect("tree");
+        let changed = ensure_tree(root, OTHER, &mut tree_recorder(&seen)).expect("tree");
         assert_eq!(changed, 4);
         let mut seen = seen.into_inner();
         seen.sort();
@@ -644,7 +893,7 @@ mod tests {
         fs::write(dir.path().join("file"), "x").expect("file");
         let seen = RefCell::new(Vec::new());
         let ids = ids_of(dir.path());
-        let changed = ensure_tree(dir.path(), ids, &mut recorder(&seen)).expect("tree");
+        let changed = ensure_tree(dir.path(), ids, &mut tree_recorder(&seen)).expect("tree");
         assert_eq!(changed, 0);
         assert!(seen.borrow().is_empty());
     }
@@ -665,7 +914,7 @@ mod tests {
         ] {
             let seen = RefCell::new(Vec::new());
             assert_eq!(
-                ensure_tree(dir.path(), differing, &mut recorder(&seen)).expect("tree"),
+                ensure_tree(dir.path(), differing, &mut tree_recorder(&seen)).expect("tree"),
                 1
             );
         }
@@ -681,7 +930,7 @@ mod tests {
         let link = root.path().join("active");
         symlink(&target, &link).expect("link");
         let seen = RefCell::new(Vec::new());
-        ensure_tree(root.path(), OTHER, &mut recorder(&seen)).expect("tree");
+        ensure_tree(root.path(), OTHER, &mut tree_recorder(&seen)).expect("tree");
         let seen = seen.into_inner();
         assert!(seen.contains(&root.path().to_path_buf()), "{seen:?}");
         assert!(seen.contains(&link), "{seen:?}");
@@ -701,7 +950,7 @@ mod tests {
         symlink(&target, &link).expect("link");
         let seen = RefCell::new(Vec::new());
         assert_eq!(
-            ensure_tree(&link, OTHER, &mut recorder(&seen)).expect("tree"),
+            ensure_tree(&link, OTHER, &mut tree_recorder(&seen)).expect("tree"),
             1
         );
         assert_eq!(*seen.borrow(), [link]);
@@ -713,7 +962,7 @@ mod tests {
         let seen = RefCell::new(Vec::new());
         let missing = dir.path().join("missing");
         assert_eq!(
-            ensure_tree(&missing, OTHER, &mut recorder(&seen)).expect("skipped"),
+            ensure_tree(&missing, OTHER, &mut tree_recorder(&seen)).expect("skipped"),
             0
         );
         assert!(seen.borrow().is_empty());
@@ -731,7 +980,8 @@ mod tests {
         let mut seen = Vec::new();
         // Removing `a` when it's changed, before walkdir opens it: its
         // listing fails with ENOENT.
-        let changed = ensure_tree(root, OTHER, &mut |path: &Path, _| {
+        let changed = ensure_tree(root, OTHER, &mut |entry: &Entry<'_>, _| {
+            let path = entry.path.as_path();
             if path == gone {
                 fs::remove_dir_all(path).expect("remove");
             }
@@ -759,7 +1009,8 @@ mod tests {
         fs::write(root.join("gone"), "x").expect("gone");
         fs::write(root.join("kept"), "x").expect("kept");
         let mut seen = Vec::new();
-        let changed = ensure_tree(root, OTHER, &mut |path: &Path, _| {
+        let changed = ensure_tree(root, OTHER, &mut |entry: &Entry<'_>, _| {
+            let path = entry.path.as_path();
             if path.ends_with("gone") {
                 return Err(io::Error::from(io::ErrorKind::NotFound));
             }
@@ -784,7 +1035,8 @@ mod tests {
         // other's lstat finds nothing. UNVERIFIED that every filesystem
         // lists both names in one getdents call; tmpfs and ext4 do.
         let mut seen = Vec::new();
-        let changed = ensure_tree(root, OTHER, &mut |path: &Path, _| {
+        let changed = ensure_tree(root, OTHER, &mut |entry: &Entry<'_>, _| {
+            let path = entry.path.as_path();
             if path != root {
                 for name in ["one", "two"] {
                     let other = root.join(name);
@@ -807,7 +1059,7 @@ mod tests {
         fs::write(&file, "x").expect("file");
         let below = file.join("below");
         let seen = RefCell::new(Vec::new());
-        let error = ensure_tree(&below, OTHER, &mut recorder(&seen)).expect_err("failed");
+        let error = ensure_tree(&below, OTHER, &mut tree_recorder(&seen)).expect_err("failed");
         assert_eq!(
             error.to_string(),
             format!(
@@ -823,7 +1075,8 @@ mod tests {
         let root = dir.path();
         fs::write(root.join("file"), "x").expect("file");
         let file = root.join("file");
-        let error = ensure_tree(root, OTHER, &mut |path: &Path, _| {
+        let error = ensure_tree(root, OTHER, &mut |entry: &Entry<'_>, _| {
+            let path = entry.path.as_path();
             if path == file {
                 Err(io::Error::from_raw_os_error(1))
             } else {
@@ -848,7 +1101,7 @@ mod tests {
     type Walked = Vec<Result<(String, char), String>>;
 
     /// `path`'s record in [`Walked`], under `root`: a link, a directory
-    /// or a file (walkdir 3 gives its own `Metadata`, std's walk std's).
+    /// or a file (walkdir 3 gives its own `Metadata`, rustix gives `FileType`).
     fn record(root: &Path, path: &Path, link: bool, dir: bool) -> (String, char) {
         let kind = if link {
             'l'
@@ -897,12 +1150,18 @@ mod tests {
     /// [`Walk`] over `root`, as [`walkdir_reference`] records it.
     fn walked(root: &Path, max_open: usize, mut after: impl FnMut(&Path)) -> Walked {
         let mut walked = Vec::new();
-        for found in Walk::new(root, max_open) {
+        let mut walk = Walk::new(root, max_open);
+        while let Some(found) = walk.next() {
             match found {
                 Ok(found) => {
-                    let path = found.at.path();
-                    let (link, dir) = (found.metadata.is_symlink(), found.metadata.is_dir());
-                    walked.push(Ok(record(root, &path, link, dir)));
+                    let path = walk.path(&found);
+                    let kind = FileType::from_raw_mode(found.stat.st_mode);
+                    walked.push(Ok(record(
+                        root,
+                        &path,
+                        kind == FileType::Symlink,
+                        kind == FileType::Directory,
+                    )));
                     after(&path);
                 }
                 Err(error) => walked.push(Err(rooted(root, &error.to_string()))),
@@ -995,7 +1254,7 @@ mod tests {
                 let open = walk
                     .stack
                     .iter()
-                    .filter(|listing| matches!(listing, Listing::Open(_)))
+                    .filter(|listing| listing.dir().is_some())
                     .count();
                 assert!(open <= max_open, "{open} open of at most {max_open}");
             }
@@ -1050,24 +1309,297 @@ mod tests {
         );
     }
 
+    /// `dir` moved out of the tree to `moved`, a link to `outside` put in
+    /// its place: the swap a walk must not follow.
+    fn swap_for_link(dir: &Path, moved: &Path, outside: &Path) {
+        fs::rename(dir, moved).expect("move");
+        symlink(outside, dir).expect("link");
+    }
+
     #[test]
-    fn a_directory_that_cannot_be_opened_ends_the_tree_with_its_error() {
+    fn a_directory_swapped_for_a_link_once_given_is_not_listed_through_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        let sub = root.join("sub");
+        fs::create_dir_all(sub.join("deeper")).expect("sub/deeper");
+        fs::write(sub.join("deeper/mine"), "x").expect("mine");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(outside.join("deeper")).expect("outside/deeper");
+        fs::write(outside.join("deeper/theirs"), "x").expect("theirs");
+        let moved = dir.path().join("moved");
+        let walked = walked(&root, MAX_OPEN, |given| {
+            if given == sub {
+                swap_for_link(&sub, &moved, &outside);
+            }
+        });
+        assert!(
+            !walked
+                .iter()
+                .any(|entry| matches!(entry, Ok((path, _)) if path.ends_with("theirs"))),
+            "{walked:#?}"
+        );
+        assert!(
+            matches!(walked.last(), Some(Err(text)) if text.starts_with("inspect ownership of ROOT/sub: ")),
+            "{walked:#?}"
+        );
+    }
+
+    #[test]
+    fn a_closed_listing_is_not_opened_again_through_a_link() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        let a = root.join("a");
+        let outside = dir.path().join("outside");
+        for name in ["d0", "d1"] {
+            fs::create_dir_all(a.join(name)).expect("a/d");
+            fs::write(a.join(name).join("mine"), "x").expect("mine");
+            fs::create_dir_all(outside.join(name)).expect("outside/d");
+            fs::write(outside.join(name).join("theirs"), "x").expect("theirs");
+        }
+        let moved = dir.path().join("moved");
+        let mut swapped = false;
+        // One listing open: `a`'s is closed while its first directory is
+        // walked, its other one still to give, and opened again after.
+        let walked = walked(&root, 1, |given| {
+            if !swapped && given.ends_with("mine") {
+                swap_for_link(&a, &moved, &outside);
+                swapped = true;
+            }
+        });
+        assert!(swapped);
+        assert!(
+            !walked
+                .iter()
+                .any(|entry| matches!(entry, Ok((path, _)) if path.ends_with("theirs"))),
+            "{walked:#?}"
+        );
+        let errors: Vec<_> = walked.iter().filter(|entry| entry.is_err()).collect();
+        assert_eq!(
+            errors,
+            [&Err(
+                "inspect ownership of ROOT/a: Not a directory (os error 20)".to_owned()
+            )],
+            "{walked:#?}"
+        );
+    }
+
+    #[test]
+    fn a_directory_removed_while_it_is_listed_ends_its_listing_and_the_walk_goes_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let a = root.join("a");
+        fs::create_dir(&a).expect("a");
+        for name in ["1", "2"] {
+            fs::write(a.join(name), "x").expect("file");
+        }
+        fs::create_dir(root.join("b")).expect("b");
+        fs::write(root.join("b/file"), "x").expect("b/file");
+        let mut seen = Vec::new();
+        ensure_tree(root, OTHER, &mut |entry: &Entry<'_>, _| {
+            if entry.path.parent() == Some(a.as_path()) && a.exists() {
+                fs::remove_dir_all(&a).expect("remove");
+            }
+            seen.push(entry.path.clone());
+            Ok(())
+        })
+        .expect("tree");
+        assert!(seen.contains(&root.join("b/file")), "{seen:?}");
+    }
+
+    /// A tree whose `sub` holds the files `one` and `two`, and a directory
+    /// `outside` beside it holding files of the same names: `(root, sub,
+    /// outside)`.
+    fn tree_and_outside(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let root = dir.join("root");
+        let sub = root.join("sub");
+        let outside = dir.join("outside");
+        for at in [&sub, &outside] {
+            fs::create_dir_all(at).expect("dir");
+            for name in ["one", "two"] {
+                fs::write(at.join(name), "x").expect("file");
+            }
+        }
+        (root, sub, outside)
+    }
+
+    #[test]
+    fn a_directory_swapped_for_a_link_mid_listing_keeps_the_links_target_owned() {
+        if !sb_cli_core::testing::root_tests() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (root, sub, outside) = tree_and_outside(dir.path());
+        let moved = dir.path().join("moved");
+        let before = ["one", "two"].map(|name| ids_of(&outside.join(name)));
+        let mut swapped = false;
+        ensure_tree(&root, OTHER, &mut |entry: &Entry<'_>, ids| {
+            chown(entry, ids)?;
+            let path = entry.path.as_path();
+            if !swapped && path.parent() == Some(sub.as_path()) {
+                swap_for_link(&sub, &moved, &outside);
+                swapped = true;
+            }
+            Ok(())
+        })
+        .expect("tree");
+        assert!(swapped);
+        assert_eq!(
+            ["one", "two"].map(|name| ids_of(&outside.join(name))),
+            before
+        );
+        assert_eq!(
+            ["one", "two"].map(|name| ids_of(&moved.join(name))),
+            [OTHER; 2]
+        );
+    }
+
+    #[test]
+    fn a_link_to_a_directory_outside_the_tree_keeps_its_target_owned() {
+        if !sb_cli_core::testing::root_tests() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (root, _, outside) = tree_and_outside(dir.path());
+        let link = root.join("link");
+        symlink(&outside, &link).expect("link");
+        let before = [&outside, &outside.join("one"), &outside.join("two")].map(|at| ids_of(at));
+        ensure_tree(&root, OTHER, &mut chown).expect("tree");
+        assert_eq!(
+            [&outside, &outside.join("one"), &outside.join("two")].map(|at| ids_of(at)),
+            before
+        );
+        assert_eq!(ids_of(&link), OTHER);
+        assert_eq!(ids_of(&root.join("sub/one")), OTHER);
+    }
+
+    /// What the tree skips: a vanished entry anywhere; a link or a
+    /// non-directory below the root only; no other error.
+    #[test]
+    fn gone_is_a_vanished_entry_or_a_swap_below_the_root() {
+        let root = Path::new("/r");
+        let below = Path::new("/r/d");
+        let errno = |errno: rustix::io::Errno| io::Error::from_raw_os_error(errno.raw_os_error());
+        assert!(gone(root, root, &errno(rustix::io::Errno::NOENT)));
+        assert!(gone(below, root, &errno(rustix::io::Errno::NOENT)));
+        for swapped in [rustix::io::Errno::LOOP, rustix::io::Errno::NOTDIR] {
+            assert!(gone(below, root, &errno(swapped)));
+            assert!(!gone(root, root, &errno(swapped)));
+        }
+        for other in [rustix::io::Errno::ACCESS, rustix::io::Errno::IO] {
+            assert!(!gone(below, root, &errno(other)));
+        }
+        assert!(!gone(below, root, &io::Error::other("no errno")));
+    }
+
+    #[test]
+    fn a_directory_swapped_for_a_file_before_its_listing_is_skipped() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let [first, second] = two_directories(root);
-        let mut replace = replace_after(first, second.clone());
-        let error = ensure_tree(root, OTHER, &mut |path: &Path, _| {
+        fs::write(first.join("inner"), "x").expect("inner");
+        let mut replace = replace_after(first.clone(), second.clone());
+        let mut seen = Vec::new();
+        let changed = ensure_tree(root, OTHER, &mut |entry: &Entry<'_>, _| {
+            let path = entry.path.as_path();
             replace(path);
+            seen.push(path.to_path_buf());
             Ok(())
         })
-        .expect_err("failed");
+        .expect("skipped");
+        assert_eq!(seen.len(), changed);
+        assert!(seen.contains(&second), "{seen:?}");
+        assert!(seen.contains(&first.join("inner")), "{seen:?}");
+    }
+
+    #[test]
+    fn a_directory_swapped_for_a_link_before_its_listing_is_skipped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (root, sub, outside) = tree_and_outside(dir.path());
+        fs::write(root.join("after"), "x").expect("after");
+        let moved = dir.path().join("moved");
+        let mut seen = Vec::new();
+        ensure_tree(&root, OTHER, &mut |entry: &Entry<'_>, _| {
+            if entry.path == sub {
+                swap_for_link(&sub, &moved, &outside);
+            }
+            seen.push(entry.path.clone());
+            Ok(())
+        })
+        .expect("skipped");
+        assert!(seen.contains(&root.join("after")), "{seen:?}");
+        assert!(
+            !seen
+                .iter()
+                .any(|path| path.starts_with(&sub) && *path != sub),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_closed_listing_is_not_opened_again_through_a_link_above_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        let a = root.join("a");
+        let outside = dir.path().join("outside");
+        for name in ["d0", "d1"] {
+            fs::create_dir_all(a.join("b").join(name)).expect("a/b/d");
+            fs::write(a.join("b").join(name).join("mine"), "x").expect("mine");
+            fs::create_dir_all(outside.join("b").join(name)).expect("outside/b/d");
+            fs::write(outside.join("b").join(name).join("theirs"), "x").expect("theirs");
+        }
+        let moved = dir.path().join("moved");
+        let mut swapped = false;
+        // One listing open: `a/b`'s is closed while its first directory
+        // is walked, and opened again by its path from the root after `a`,
+        // a name above it, became a link to a tree of the same shape.
+        let walked = walked(&root, 1, |given| {
+            if !swapped && given.ends_with("mine") {
+                swap_for_link(&a, &moved, &outside);
+                swapped = true;
+            }
+        });
+        assert!(swapped);
+        assert!(
+            !walked
+                .iter()
+                .any(|entry| matches!(entry, Ok((path, _)) if path.ends_with("theirs"))),
+            "{walked:#?}"
+        );
+        let errors: Vec<_> = walked.iter().filter(|entry| entry.is_err()).collect();
         assert_eq!(
-            error.to_string(),
-            format!(
-                "set recursive ownership of {}: inspect ownership of {}: Not a directory (os error 20)",
-                root.display(),
-                second.display()
-            )
+            errors,
+            [&Err(
+                "inspect ownership of ROOT/a/b: Too many levels of symbolic links (os error 40)"
+                    .to_owned()
+            )],
+            "{walked:#?}"
+        );
+    }
+
+    #[test]
+    fn a_closed_listing_that_vanished_is_one_error_with_its_own_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        let a = root.join("a");
+        for name in ["d0", "d1", "d2", "d3"] {
+            fs::create_dir_all(a.join(name)).expect("a/d");
+            fs::write(a.join(name).join("mine"), "x").expect("mine");
+        }
+        let mut removed = false;
+        let walked = walked(&root, 1, |given| {
+            if !removed && given.ends_with("mine") {
+                fs::remove_dir_all(&a).expect("remove");
+                removed = true;
+            }
+        });
+        assert!(removed);
+        let errors: Vec<_> = walked.iter().filter(|entry| entry.is_err()).collect();
+        assert_eq!(
+            errors,
+            [&Err(
+                "inspect ownership of ROOT/a: No such file or directory (os error 2)".to_owned()
+            )],
+            "{walked:#?}"
         );
     }
 }

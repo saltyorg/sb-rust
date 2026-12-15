@@ -57,7 +57,9 @@ tokio = { workspace = true, features = ["macros"] }
 # wake descriptor and a stop `eventfd`, under `spawn_blocking`, in place
 # of tokio's `AsyncFd` (journal spec, decision 12); `thread`'s
 # `sched_getaffinity`, the CPUs sb may run on (`cores`); `time`'s
-# `CLOCK_MONOTONIC`, the timers' next runs (`calc_next_elapse`).
+# `CLOCK_MONOTONIC`, the timers' next runs (`calc_next_elapse`); the
+# workspace entry's `fs`, the ownership walk by descriptor (`openat`,
+# `Dir`, `statat`, `chownat`).
 rustix = { workspace = true, features = ["event", "thread", "time"] }
 
 [dev-dependencies]

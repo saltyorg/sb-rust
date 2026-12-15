@@ -53,6 +53,27 @@ left out: benchmark.go and the journal log stream (Scope).
      order and with its errors, entry for entry (walkdir's `metadata` is
      an `lstat` of the whole path: 28-40% more instructions over a venv).
      walkdir stays the reference its tests compare against.
+     *Amended 2026-12-15:* the walk holds descriptors, not paths: the
+     root is opened once, each directory below it is opened relative to
+     its parent with `O_NOFOLLOW` and `O_DIRECTORY` and listed through
+     that descriptor, and each entry is inspected and changed relative to
+     it (rustix's `openat`, `Dir`, `statat` and `chownat` with
+     `AT_SYMLINK_NOFOLLOW`), so a directory swapped for a link mid-walk is
+     never followed. A listing closed past the open-listing limit is
+     opened again from the root's descriptor with `openat2`,
+     `RESOLVE_BENEATH` and `RESOLVE_NO_SYMLINKS`; its failure is one
+     error naming that directory. A directory removed, or swapped for a
+     link or for something else, before its listing is opened is skipped
+     as a vanished entry is, and the walk goes on. walkdir 3.1's `Cursor`
+     walks by descriptor too, but past its `max_open` it opens again by
+     path (ADR-039).
+     A hard link in a tree is changed as any regular file is: its inode
+     is shared, so every name for it changes owner, the ones outside the
+     tree included, as with sb-go's `lchown` and any recursive `chown`.
+     That is acceptable: the trees are the Saltbox user's own, and with
+     `fs.protected_hardlinks` (on by default on Ubuntu) a user can make a
+     hard link only to a file it owns or can read and write, so the walk
+     can't be led to hand over a file the user had no access to.
 4. **The service list's facts come from systemctl's JSON output**
    (proto-logs, maintainer-reviewed 2026-10-29), not sb-go's parsing of
    human-readable columns. Times are read with `--timestamp=utc`
