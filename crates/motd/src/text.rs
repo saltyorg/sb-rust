@@ -35,6 +35,36 @@ pub(crate) fn capped(text: &str) -> String {
     }
 }
 
+/// `parts` joined and cut as [`capped`] cuts their text, each part marked
+/// `true` painted with `paint` after the cut: the line shows the same
+/// characters with colour as without, and no escape is cut in two or left
+/// open. Why not console's `truncate_str`, which cuts painted text
+/// (<https://docs.rs/console/0.16.6/console/fn.truncate_str.html>): it
+/// counts terminal columns and fits its tail inside the width, where the
+/// limit counts characters and `…` goes after them.
+#[must_use]
+pub(crate) fn capped_painted(parts: &[(&str, bool)], paint: impl Fn(&str) -> String) -> String {
+    let mut left = sb_config::http::MAX_TEXT;
+    let mut out = String::new();
+    for &(text, painted) in parts {
+        let cut = text.char_indices().nth(left).map(|(at, _)| at);
+        let kept = &text[..cut.unwrap_or(text.len())];
+        if !kept.is_empty() {
+            out.push_str(&if painted {
+                paint(kept)
+            } else {
+                kept.to_string()
+            });
+        }
+        if cut.is_some() {
+            out.push('…');
+            return out;
+        }
+        left -= kept.chars().count();
+    }
+    out
+}
+
 /// `bytes` as lines safe to draw (colour dropped), the whole text
 /// trimmed first, as sb-go trims a child's output
 /// (`motd/utils.go`, `ExecCommand`).
@@ -83,6 +113,28 @@ mod tests {
         let long = format!("{exact}tail");
         assert_eq!(capped(&long), format!("{exact}…"));
         assert_eq!(capped(""), "");
+    }
+
+    #[test]
+    fn capped_painted_cuts_the_text_then_paints() {
+        let limit = sb_config::http::MAX_TEXT;
+        let paint = |text: &str| format!("<{text}>");
+        let short = "a".repeat(limit - 1);
+        assert_eq!(
+            capped_painted(&[(&short, false), ("12", true)], paint),
+            format!("{short}<1>…")
+        );
+        assert_eq!(
+            capped_painted(&[(&short, false), ("1", true)], paint),
+            format!("{short}<1>")
+        );
+        let full = "é".repeat(limit);
+        assert_eq!(
+            capped_painted(&[(&full, false), ("1", true)], paint),
+            format!("{full}…")
+        );
+        assert_eq!(capped_painted(&[(&full, false), ("", true)], paint), full);
+        assert_eq!(capped_painted(&[], paint), "");
     }
 
     #[test]

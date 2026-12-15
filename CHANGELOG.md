@@ -103,6 +103,10 @@ are tagged `X.Y.Z-rc.N`.
 - **`sb motd --title`** draws a title that starts with `-` as written
   (`--- Saltbox ---`, `-h`), where it was read as one of toilet's
   options and printed toilet's help or the fallback banner.
+- **`sb motd`'s queue lines** (Sonarr, Radarr, Lidarr, Readarr) cut a
+  line past 2,000 characters by the text it shows, then colour its
+  counts: the cut could fall inside a colour code, which broke the line
+  or carried its colour into the lines after it.
 
 ## [1.0.0] - 2026-12-15
 

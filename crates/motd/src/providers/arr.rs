@@ -337,15 +337,14 @@ fn value(queue: &Queue, arr: Arr, shared: &Shared) -> serde_json::Value {
 /// sb-go's `formatDetailedQueueOutput` line: `N item(s) in queue`, then
 /// each status's count, statuses sorted, lowercased and read with their
 /// count ([`counted`]); counts in the value colour. The statuses are the
-/// app's text: one line safe to draw, credentials hidden, before they
-/// are painted.
+/// app's text: one line safe to draw, credentials hidden. The line is cut
+/// to sb-config's limit before the counts are painted
+/// (`text::capped_painted`).
 fn summary(queue: &Queue, shared: &Shared, paint: &Paint) -> String {
     let noun = if queue.records == 1 { "item" } else { "items" };
-    let mut summary = format!(
-        "{} {noun} in queue",
-        paint.value(&queue.records.to_string())
-    );
-    let mut parts: Vec<String> = queue
+    let records = queue.records.to_string();
+    let head = format!(" {noun} in queue");
+    let statuses: Vec<(String, String)> = queue
         .statuses
         .iter()
         .take(MAX_STATUSES)
@@ -359,16 +358,21 @@ fn summary(queue: &Queue, shared: &Shared, paint: &Paint) -> String {
                     &sb_config::secret::REDACTED.to_lowercase(),
                     sb_config::secret::REDACTED,
                 );
-            format!("{} {}", paint.value(&n.to_string()), counted(&shown, *n))
+            (n.to_string(), format!(" {}", counted(&shown, *n)))
         })
         .collect();
+    let mut parts: Vec<(&str, bool)> = vec![(&records, true), (&head, false)];
+    for (count, status) in &statuses {
+        parts.extend([
+            (", ", false),
+            (count.as_str(), true),
+            (status.as_str(), false),
+        ]);
+    }
     if queue.statuses.len() > MAX_STATUSES {
-        parts.push("…".to_string());
+        parts.push((", …", false));
     }
-    if !parts.is_empty() {
-        summary = format!("{summary}, {}", parts.join(", "));
-    }
-    crate::text::capped(&summary)
+    crate::text::capped_painted(&parts, |text| paint.value(text))
 }
 
 /// A status as it reads after its count (the maintainer, 2026-11-17;
@@ -414,6 +418,68 @@ mod tests {
         let value = value(&queue, ARRS[0], &shared(&["Asecret-status"]));
         let keys: Vec<&String> = value["statuses"].as_object().unwrap().keys().collect();
         assert_eq!(keys, ["B", "[REDACTED]"]);
+    }
+
+    /// Every escape in `text` a whole SGR sequence (`ESC [`, digits and
+    /// `;`, then `m`), with the last one a reset when there is any.
+    fn whole_sgr(text: &str) -> bool {
+        let mut last = None;
+        for (at, _) in text.match_indices('\x1b') {
+            let rest = &text[at..];
+            let Some(body) = rest.strip_prefix("\x1b[") else {
+                return false;
+            };
+            let end = body
+                .find(|c: char| !(c.is_ascii_digit() || c == ';'))
+                .unwrap_or(body.len());
+            if !body[end..].starts_with('m') {
+                return false;
+            }
+            last = Some(&body[..end]);
+        }
+        last.is_none_or(|params| params.is_empty() || params == "0")
+    }
+
+    /// A line past sb-config's limit for remote text is cut by what it
+    /// shows, the colour added after the cut: the same text as without
+    /// colour, and no escape cut in two or left open, wherever the cut
+    /// falls (here on the text, on a count, and between a count and its
+    /// status).
+    #[test]
+    fn a_long_line_is_cut_by_its_text_not_its_colour() {
+        let limit = sb_config::http::MAX_TEXT;
+        // "11 items in queue, " is 19 characters, then "1 " and the
+        // first status, then ", 10 " and the second: the cut falls in the
+        // second status, in its count, before its count, in the ", ", right
+        // after the first status and in it.
+        let cuts = [30, 24, 23, 22, 21, 19];
+        for first in cuts.map(|back| limit - back) {
+            let queue = Queue {
+                records: 11,
+                statuses: BTreeMap::from([("a".repeat(first), 1), ("b".repeat(limit), 10)]),
+            };
+            let plain = summary(&queue, &shared(&[]), &Paint::plain());
+            assert_eq!(plain.chars().count(), limit + 1, "{first}");
+            assert!(plain.ends_with('…'));
+            let colour = summary(&queue, &shared(&[]), &painted());
+            assert!(colour.contains('\x1b'), "{first}: painted");
+            assert!(whole_sgr(&colour), "{first}: {colour:?}");
+            assert_eq!(crate::text::first_line(colour.as_bytes()), plain, "{first}");
+        }
+    }
+
+    /// A line names 20 statuses at most, and `…` only when there are
+    /// more.
+    #[test]
+    fn a_line_names_twenty_statuses_then_an_ellipsis() {
+        let queue = |n: usize| Queue {
+            records: n,
+            statuses: (0..n).map(|k| (format!("s{k:02}"), 1)).collect(),
+        };
+        let twenty = summary(&queue(20), &shared(&[]), &Paint::plain());
+        assert!(twenty.ends_with(", 1 s19"), "{twenty}");
+        let more = summary(&queue(21), &shared(&[]), &Paint::plain());
+        assert!(more.ends_with(", 1 s19, …"), "{more}");
     }
 
     fn with_key(name: &str, url: &str, key: &str) -> Instance {

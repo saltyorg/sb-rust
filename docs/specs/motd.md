@@ -801,7 +801,10 @@ never reach stdout, stderr or the run log.
     (`AdjustPerPage`), so above 100 records it asks again for records it
     has and sb-go counted them twice; sb keeps pages of 100. A page of
     more than 100 records counts 100, and a line names at most 20
-    statuses (then `…`), cut to sb-config's 2000 characters.
+    statuses (then `…`), cut to sb-config's 2000 characters. *Amended
+    2026-12-15:* the characters counted are the ones shown, and the
+    counts are coloured after the cut, so the line reads the same with
+    colour and without, and no colour code is cut or left open.
 29. **The banner file is read up to 1 MiB, without blocking** (M46).
     Any file reads as in sb-go's `os.ReadFile` (`/dev/null` is an empty
     banner), but a larger one, or a pipe whose writer hasn't written yet,
