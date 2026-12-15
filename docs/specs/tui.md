@@ -328,13 +328,15 @@ fallback); the viewer itself has no save or print (decision 24).
   drop, the panic hook, the forced exit's restore sequence). A paste
   comes as one `Event::Paste`: a screen with a text box open (the
   picker's filter, the viewer's search, the fact editor's boxes and
-  search) puts it in whole through ratatui-textarea's `insert_str`, a
-  one-line box with its line ends as spaces, a last line end dropped,
-  and control characters other than a tab dropped (typing can't enter
-  them, the screen wouldn't show them, and they would reach a fact
-  file); with no box open a paste does nothing. So a pasted newline
-  never stages a value or ends a line, and the text after it is never
-  taken as keys (the maintainer, 2026-11-16, after M55).
+  search, the restore form's fields) puts it in whole through
+  ratatui-textarea's `insert_str` (in the restore form, a paste into a
+  password the form filled in starts both password fields afresh, as a
+  typed key does), a one-line box with its line ends as spaces, a last
+  line end dropped, and control characters other than a tab dropped
+  (typing can't enter them, the screen wouldn't show them, and they
+  would reach a fact file); with no box open a paste does nothing. So a
+  pasted newline never stages a value or ends a line, and the text after
+  it is never taken as keys (the maintainer, 2026-11-16, after M55).
 - **The event loop** is ratatui's async recipe
   (https://ratatui.rs/recipes/apps/terminal-and-event-handler/): a task
   reads crossterm's `EventStream` in `tokio::select!` and sends events on

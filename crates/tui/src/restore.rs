@@ -563,6 +563,26 @@ impl Screen {
         Flow::Redraw
     }
 
+    /// A paste in the form (bracketed paste, [`crate::paste`]): one line
+    /// into the focused field, through ratatui-textarea's `insert_str`
+    /// (<https://docs.rs/ratatui-textarea/0.9.5/ratatui_textarea/struct.TextArea.html#method.insert_str>).
+    /// A filled password field's first edit empties both, as a typed key's does.
+    /// The paste's copies are cleared on drop; the line-end handling's own
+    /// intermediate strings are not, the fields' known limit.
+    fn paste(&mut self, text: &str) -> Flow {
+        let line = Zeroizing::new(crate::paste::one_line(text));
+        if line.is_empty() {
+            return Flow::Unchanged;
+        }
+        if self.focus > 0 && self.given.is_some() {
+            self.given = None;
+            self.fields[1] = field(true);
+            self.fields[2] = field(true);
+        }
+        self.fields[self.focus].insert_str(line.as_str());
+        Flow::Redraw
+    }
+
     /// The run ended: the viewer, on the first restored file (else the
     /// first), the menu focused.
     fn review(&mut self) {
@@ -1227,6 +1247,9 @@ impl App for Screen {
                 Mode::Review => self.review_key(key),
             },
             Input::Mouse(mouse) => self.mouse(mouse),
+            Input::Paste(text) if self.mode == Mode::Form && !self.overlay.is_open() => {
+                self.paste(&Zeroizing::new(text))
+            }
             _ => Flow::Unchanged,
         }
     }

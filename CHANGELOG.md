@@ -18,6 +18,9 @@ are tagged `X.Y.Z-rc.N`.
 - `sb setup` clones Saltbox from `https://github.com/saltyorg/Saltbox.git`,
   the repository's own name. GitHub redirected the lowercase name, so
   existing checkouts keep working unchanged.
+- **The restore form takes a paste.** A user name or password pasted
+  into `sb restore`'s form, from a password manager for one, left the
+  field empty.
 - **`sb docker ps` shows Podman's `stopped` containers** the way it
   shows `exited` ones. Under Podman, one stopped container failed the
   whole list.

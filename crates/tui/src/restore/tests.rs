@@ -741,6 +741,60 @@ fn editing_a_given_password_starts_it_afresh() {
     );
 }
 
+fn paste(h: &mut Harness, text: &str) -> Flow {
+    h.screen.input(Input::Paste(text.into()))
+}
+
+/// A paste goes into the focused field as one line, its line end
+/// dropped, and the form submits it as typed text would be.
+#[test]
+fn a_paste_fills_the_focused_field() {
+    let mut h = harness(Prefill::default());
+    assert_eq!(paste(&mut h, "someone\n"), Flow::Redraw);
+    assert_eq!(h.screen.fields[0].lines(), ["someone"]);
+    key(&mut h, KeyCode::Tab);
+    paste(&mut h, "pass\r\nword\r\n");
+    key(&mut h, KeyCode::Tab);
+    paste(&mut h, "pass word");
+    key(&mut h, KeyCode::Enter);
+    let answers = h.answers.try_recv().expect("answers sent");
+    assert_eq!(answers.user.as_str(), "someone");
+    assert_eq!(answers.password.as_slice(), b"pass word");
+    // Past the form, a paste does nothing.
+    assert_eq!(paste(&mut h, "more"), Flow::Unchanged);
+}
+
+/// A paste into a filled password field empties both first, as a typed
+/// key does; an empty paste edits nothing; behind the keys overlay a
+/// paste does nothing.
+#[test]
+fn a_paste_into_a_given_password_starts_it_afresh() {
+    let mut h = harness(Prefill {
+        user: None,
+        password: Some(Zeroizing::new(b"from-file".to_vec())),
+    });
+    paste(&mut h, "someone");
+    key(&mut h, KeyCode::Tab);
+    assert_eq!(paste(&mut h, "\n"), Flow::Unchanged);
+    std::assert_matches!(h.screen.given, Some(_));
+    paste(&mut h, "new");
+    std::assert_matches!(h.screen.given, None);
+    assert_eq!(h.screen.fields[1].lines(), ["new"]);
+    assert_eq!(h.screen.fields[2].lines().join(""), "");
+    key(&mut h, KeyCode::F(1));
+    assert!(h.screen.overlay.is_open());
+    assert_eq!(paste(&mut h, "x"), Flow::Unchanged);
+    assert_eq!(h.screen.fields[1].lines(), ["new"]);
+    key(&mut h, KeyCode::Esc);
+    key(&mut h, KeyCode::Tab);
+    paste(&mut h, "new");
+    key(&mut h, KeyCode::Enter);
+    assert_eq!(
+        h.answers.try_recv().expect("sent").password.as_slice(),
+        b"new"
+    );
+}
+
 /// The footer names the keys, and no secret key; a reason's own full stop
 /// isn't doubled.
 #[test]
