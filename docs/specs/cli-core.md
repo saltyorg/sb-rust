@@ -828,7 +828,10 @@ boundaries that callers match on.
   `<server_appdata_path>` with `openat2` (no symlinks, no mount crossing),
   non-blocking and without taking a controlling terminal, and only a
   regular file is read: a planted link, FIFO or device can't hang or
-  redirect a root run.
+  redirect a root run. `read_small_no_link` reads another small file the
+  same way, refusing a link at its path (`O_NOFOLLOW`), for files root
+  reads from a folder another user owns (python-env's manifest and pin
+  files). *Amended 2026-12-16.*
 - `SB_COLOR_PROFILE` beats the theme file's `color_profile` (ADR-002);
   empty means unset, and an unknown value warns and falls back to the
   file's profile, else truecolor. An empty `SB_CONFIG` is unset too.

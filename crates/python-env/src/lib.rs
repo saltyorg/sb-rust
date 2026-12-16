@@ -298,6 +298,18 @@ pub(crate) async fn captured(cmd: &Cmd, token: &CancellationToken) -> Result<Str
     Ok(format!("{}{}", ran.stdout, ran.stderr))
 }
 
+/// `path`'s text, `None` when it is missing: a regular file of at most
+/// 1 MiB, opened without blocking and never through a link at `path`
+/// (cli-core's `read_small_no_link`), as for the manifest and the pin
+/// files, which live in folders the Saltbox user owns. cli-core's refusal
+/// comes back as an `InvalidData` error with its text.
+pub(crate) fn read_small(path: &Path) -> std::io::Result<Option<String>> {
+    sb_cli_core::config::read_small_no_link(path).map_err(|err| match err {
+        sb_cli_core::config::ConfigError::Read(cause) => cause,
+        refused => std::io::Error::new(std::io::ErrorKind::InvalidData, refused),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

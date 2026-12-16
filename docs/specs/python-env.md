@@ -91,6 +91,11 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
   trimming. Otherwise: `<path> must contain one exact major.minor.patch
   version, got "<v>"`. A read failure: `read <Python|uv> version from
   <path>: <cause>`. A file that doesn't exist is no failure (below).
+  Each pin file, and a generation's manifest (step 4), is read as a
+  regular file of at most 1 MiB in UTF-8, opened without blocking and
+  never through a link at its path (cli-core's `read_small_no_link`);
+  anything else is a read failure with cli-core's words (difference
+  26).
 - `.uv-version` is a minimum, compared with `semver`. If sb's pinned uv
   (`cli-core::UV_VERSION`, passed in by `sb`) is older: `saltbox requires
   uv <min> or newer, but this sb release provides <v>; run sb self-update`.
@@ -748,6 +753,13 @@ moved), so `ops` callers and the tests can read them.
     read failed. sb removes them, the object store's and the other
     repository-local ones and the tracing ones, as sb-repo does for every
     git it runs (sb-exec's `without_git_overrides`).
+26. **The pin files and the manifest are small regular files**
+    (2026-12-16): sb-go read them with `os.ReadFile`, following a link
+    and reading a FIFO or a device until it ended, as root, from folders
+    the Saltbox user owns (a link to `/dev/zero` would fill memory). sb
+    refuses a link at the path, a file that isn't regular and one over
+    1 MiB, with the read error. Saltbox keeps `.python-version` and
+    `.uv-version` as plain files, and sb writes the manifest.
 
 ### Scope
 

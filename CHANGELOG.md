@@ -92,6 +92,10 @@ are tagged `X.Y.Z-rc.N`.
   take an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object
   directory or `GIT_TRACE*` setting, which could point them at another
   repository or add lines to their output.
+- **The Ansible environment's pin files** (`.python-version`,
+  `.uv-version`) and its manifest are read only as plain files of at
+  most 1 MiB: a link, a FIFO or a device there is an error instead of
+  being read until it ends.
 
 ## [1.0.0] - 2026-12-15
 

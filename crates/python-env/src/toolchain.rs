@@ -148,18 +148,20 @@ fn exact(value: &str) -> bool {
 
 /// The exact version in the pin file at `path` (sb-go's
 /// `readOptionalExactVersion`), trimmed; `None` when there is no file.
+/// Read as a small regular file, never through a link
+/// ([`crate::read_small`]): the checkout is the Saltbox user's.
 ///
 /// # Errors
 ///
 /// [`ToolchainError::Read`] or [`ToolchainError::Malformed`].
 pub fn read_pin(path: &Path, name: &'static str) -> Result<Option<String>, ToolchainError> {
-    let text = match std::fs::read_to_string(path) {
-        Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(None),
-        read => read.map_err(|cause| ToolchainError::Read {
-            name,
-            path: path.to_path_buf(),
-            cause,
-        })?,
+    let read = crate::read_small(path).map_err(|cause| ToolchainError::Read {
+        name,
+        path: path.to_path_buf(),
+        cause,
+    })?;
+    let Some(text) = read else {
+        return Ok(None);
     };
     let value = text.trim();
     if exact(value) {
@@ -679,6 +681,49 @@ mod tests {
             .await
             .expect("pins");
         assert_eq!(pins.commit, crate::testing::COMMIT);
+    }
+
+    /// A pin file that is a link (here to a device) is refused, never
+    /// opened; one that is a FIFO is refused at once, never read; one
+    /// over 1 MiB isn't read whole. On a thread of its own, so a read
+    /// that blocks fails the test instead of hanging it.
+    #[test]
+    fn a_pin_that_isnt_a_small_regular_file_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cases = [
+            ("link", "is reached through a symbolic link"),
+            ("fifo", "isn't a regular file"),
+            ("big", "is bigger than 1048576 bytes"),
+        ];
+        for (case, said) in cases {
+            let path = dir.path().join(case);
+            match case {
+                "link" => std::os::unix::fs::symlink("/dev/zero", &path).expect("link"),
+                "fifo" => rustix::fs::mknodat(
+                    rustix::fs::CWD,
+                    &path,
+                    rustix::fs::FileType::Fifo,
+                    rustix::fs::Mode::from_raw_mode(0o600),
+                    0,
+                )
+                .expect("mkfifo"),
+                _ => std::fs::write(&path, vec![b' '; (1 << 20) + 1]).expect("big"),
+            }
+            let (sent, received) = std::sync::mpsc::channel();
+            let reading = path.clone();
+            let _reader = std::thread::spawn(move || {
+                let _ = sent.send(read_pin(&reading, "Python"));
+            });
+            let read = received
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("the read ended without blocking");
+            let err = read.expect_err(case);
+            assert!(
+                matches!(&err, ToolchainError::Read { path: read, .. } if *read == path),
+                "{case}: {err:?}"
+            );
+            assert!(err.to_string().contains(said), "{case}: {err}");
+        }
     }
 
     #[test]

@@ -90,20 +90,24 @@ impl Stored {
 }
 
 /// The manifest in `generation` (sb-go's `readManifest`): `None` when a
-/// field is missing.
+/// field is missing. Read as a small regular file, never through a link
+/// ([`crate::read_small`]): the generation is the Saltbox user's.
 ///
 /// # Errors
 ///
-/// [`ManifestError`] when it can't be read or isn't JSON of the right
-/// shape.
+/// [`ManifestError`] when it can't be read (a missing one's cause is
+/// `NotFound`), isn't a regular file of at most 1 MiB in UTF-8, or isn't
+/// JSON of the right shape.
 pub fn read(generation: &Path) -> Result<Option<Manifest>, ManifestError> {
     let path = generation.join(FILE);
-    let text = std::fs::read(&path).map_err(|cause| ManifestError::Read {
-        path: path.clone(),
-        cause,
-    })?;
+    let text = crate::read_small(&path)
+        .and_then(|text| text.ok_or_else(|| io::ErrorKind::NotFound.into()))
+        .map_err(|cause| ManifestError::Read {
+            path: path.clone(),
+            cause,
+        })?;
     let stored: Stored =
-        serde_json::from_slice(&text).map_err(|cause| ManifestError::Parse { path, cause })?;
+        serde_json::from_str(&text).map_err(|cause| ManifestError::Parse { path, cause })?;
     Ok(stored.complete())
 }
 
@@ -158,6 +162,55 @@ pub fn write(generation: &Path, manifest: &Manifest) -> Result<(), WriteError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `read` run on a thread of its own, so a read that blocks fails the
+    /// test instead of hanging it.
+    fn read_within_seconds(generation: &Path) -> Result<Option<Manifest>, ManifestError> {
+        let (sent, received) = std::sync::mpsc::channel();
+        let generation = generation.to_path_buf();
+        let _reader = std::thread::spawn(move || {
+            let _ = sent.send(read(&generation));
+        });
+        received
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the read ended without blocking")
+    }
+
+    /// A manifest that is a link (here to a device) is refused, never
+    /// opened; one that is a FIFO is refused at once, never read; one
+    /// over 1 MiB isn't read whole.
+    #[test]
+    fn a_manifest_that_isnt_a_small_regular_file_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cases = [
+            ("link", "is reached through a symbolic link"),
+            ("fifo", "isn't a regular file"),
+            ("big", "is bigger than 1048576 bytes"),
+        ];
+        for (case, said) in cases {
+            let generation = dir.path().join(case);
+            std::fs::create_dir(&generation).expect("generation");
+            let path = generation.join(FILE);
+            match case {
+                "link" => std::os::unix::fs::symlink("/dev/zero", &path).expect("link"),
+                "fifo" => rustix::fs::mknodat(
+                    rustix::fs::CWD,
+                    &path,
+                    rustix::fs::FileType::Fifo,
+                    rustix::fs::Mode::from_raw_mode(0o600),
+                    0,
+                )
+                .expect("mkfifo"),
+                _ => std::fs::write(&path, vec![b' '; (1 << 20) + 1]).expect("big"),
+            }
+            let err = read_within_seconds(&generation).expect_err(case);
+            assert!(
+                matches!(&err, ManifestError::Read { path: read, .. } if *read == path),
+                "{case}: {err:?}"
+            );
+            assert!(err.to_string().contains(said), "{case}: {err}");
+        }
+    }
 
     /// sb-go's `TestManifestRoundTrip` values, as its `json.MarshalIndent`
     /// writes them (two-space indent, a final newline).

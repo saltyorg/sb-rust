@@ -160,6 +160,24 @@ pub fn read_small(path: &Path) -> Result<Option<String>, ConfigError> {
     read_opened(open_plain(path), Some(MAX_FILE_BYTES))
 }
 
+/// `path`'s text as [`read_small`] reads it, but a link at `path` itself
+/// is refused, never opened (`O_NOFOLLOW`): for a file sb writes or a
+/// checkout keeps as a plain file, in a folder another user owns, which
+/// root reads (python-env's manifest and pin files). A link above `path`
+/// is followed.
+///
+/// # Errors
+///
+/// As [`read_small`]; [`ConfigError::Refused`] for a link at `path`.
+pub fn read_small_no_link(path: &Path) -> Result<Option<String>, ConfigError> {
+    let flags = read_flags() | rustix::fs::OFlags::NOFOLLOW;
+    match rustix::fs::open(path, flags, rustix::fs::Mode::empty()) {
+        // open(2) answers `ELOOP` for a link with `O_NOFOLLOW`.
+        Err(rustix::io::Errno::LOOP) => Err(ConfigError::Refused),
+        opened => read_opened(opened, Some(MAX_FILE_BYTES)),
+    }
+}
+
 /// The inventory's text (localhost.yml), as [`read_small`] reads a file
 /// but of any length: the inventory is as long as its owner makes it
 /// (hardening plan decision 41), and Ansible reads it whole. Its writer
@@ -1148,6 +1166,48 @@ mod tests {
             within_seconds(move || appdata_path(&fifo)),
             PathBuf::from("/opt")
         );
+    }
+
+    /// `read_small_no_link` reads a small regular file, has nothing for a
+    /// missing one, and refuses a link (here to a device, never opened),
+    /// a FIFO (at once) and a file over the cap.
+    #[test]
+    fn a_read_with_no_link_refuses_a_link_and_a_fifo() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let plain = file(dir.path(), "plain", "3.12.7\n");
+        assert_eq!(
+            read_small_no_link(&plain).expect("read").as_deref(),
+            Some("3.12.7\n")
+        );
+        assert!(
+            read_small_no_link(&dir.path().join("missing"))
+                .expect("none")
+                .is_none()
+        );
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink("/dev/zero", &link).expect("link");
+        assert!(matches!(
+            within_seconds(move || read_small_no_link(&link)),
+            Err(ConfigError::Refused)
+        ));
+        let fifo = dir.path().join("fifo");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .expect("mkfifo");
+        assert!(matches!(
+            within_seconds(move || read_small_no_link(&fifo)),
+            Err(ConfigError::NotAFile)
+        ));
+        let big = file(dir.path(), "big", &" ".repeat(MAX_FILE_BYTES + 1));
+        assert!(matches!(
+            read_small_no_link(&big),
+            Err(ConfigError::TooBig(MAX_FILE_BYTES))
+        ));
     }
 
     /// Content toml does echo back (a quoted key's escapes) is escaped, and
