@@ -351,6 +351,7 @@ mod tests {
         *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
         gate.1.notify_all();
         hook.join().expect("hook");
+        let attached_end = attached_status.ok_or("not killed while the log was stuck");
         let attached_status =
             attached_status.unwrap_or_else(|| attached_child.wait().expect("wait"));
         drop(registered);
@@ -360,6 +361,7 @@ mod tests {
         drop(group);
         assert_eq!(attached_status.signal(), Some(9), "{attached_status:?}");
         assert_eq!(grouped_status.signal(), Some(9), "{grouped_status:?}");
+        assert!(attached_end.is_ok(), "attached: {attached_end:?}");
         assert!(grouped_end.is_ok(), "the group: {grouped_end:?}");
     }
 }

@@ -665,20 +665,20 @@ fn the_count_before_decoding_stops_at_the_depth_limit() {
     let two_kinds =
         "      - any:\n".to_string() + &"          - role: a\n".repeat(40) + "        role: a\n";
     assert_eq!(code(&two_kinds), "ANN-C003");
-    // Three `not`s, then an `any` at depth 4: its 40 members are
-    // counted.
+    // Two `not`s, then an `any` at depth 3: its 40 members sit at depth 4
+    // and are counted.
+    let at_three = "      - not:\n          not:\n            any:\n".to_string()
+        + &"              - role: a\n".repeat(40);
+    assert_eq!(
+        invalid(&at_three),
+        "conditions: has 43 conditions; at most 32"
+    );
+    // Three `not`s, then an `any` at depth 4: its members sit at depth 5
+    // (past MAX_DEPTH) and aren't counted, so decoding reports ANN-C006.
     let at_four = "      - not:\n          not:\n            not:\n              any:\n"
         .to_string()
         + &"                - role: a\n".repeat(40);
-    assert_eq!(
-        invalid(&at_four),
-        "conditions: has 44 conditions; at most 32"
-    );
-    // Depth 5: the `any` there is too deep, and its members aren't counted.
-    let at_five =
-        "      - not:\n          not:\n            not:\n              not:\n                any:\n"
-            .to_string() + &"                  - role: a\n".repeat(40);
-    assert_eq!(code(&at_five), "ANN-C006");
+    assert_eq!(code(&at_four), "ANN-C006");
 }
 
 #[test]

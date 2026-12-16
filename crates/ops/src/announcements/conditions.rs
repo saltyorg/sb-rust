@@ -401,7 +401,7 @@ fn tally(node: &MarkedYamlOwned, depth: usize) -> usize {
 
 /// One condition at `depth` and every one inside it, as [`tally`] counts.
 fn tally_one(node: &MarkedYamlOwned, depth: usize) -> usize {
-    if depth > MAX_DEPTH {
+    if depth >= MAX_DEPTH {
         return 1;
     }
     let YamlDataOwned::Mapping(map) = &untagged(node).data else {

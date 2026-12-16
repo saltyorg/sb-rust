@@ -365,7 +365,6 @@ fn output(failure: &sb_toilet::Failure) -> String {
 /// drawn rather than read as an option (Difference 45); a failure still
 /// names the command as sb-go ran it, without the `--`.
 fn title(banner: &Banner, tools: &Tools, colour: bool, warnings: &mut Vec<String>) -> String {
-    let args = vec!["-f".to_owned(), banner.font.clone(), banner.title.clone()];
     let run = ["-f", banner.font.as_str(), "--", banner.title.as_str()];
     let drawn = match sb_toilet::run(&run, b"", &tools.fonts) {
         Ok(out) => String::from_utf8_lossy(&out).into_owned(),
@@ -377,6 +376,7 @@ fn title(banner: &Banner, tools: &Tools, colour: bool, warnings: &mut Vec<String
                     dir.display()
                 ));
             } else {
+                let args = ["-f".to_owned(), banner.font.clone(), banner.title.clone()];
                 let message = format!(
                     "{} exited with code {}",
                     shown("toilet", &args),

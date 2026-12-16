@@ -329,14 +329,12 @@ fn value(queue: &Queue, arr: Arr, shared: &Shared) -> serde_json::Value {
             .entry(shared.remote(&first_line(status.as_bytes())))
             .or_default() += n;
     }
-    let mut statuses: serde_json::Map<String, serde_json::Value> = counts
+    // `counts` is a `BTreeMap` keyed by the safe text, so the JSON object's
+    // keys are already in sorted order (motd spec, `--json`).
+    let statuses: serde_json::Map<String, serde_json::Value> = counts
         .into_iter()
         .map(|(status, n)| (status, n.into()))
         .collect();
-    // The app's own texts as keys, sorted as shown (motd spec, `--json`):
-    // made safe, they may sort otherwise than the queue's map did
-    // (<https://docs.rs/serde_json/1.0.154/serde_json/struct.Map.html#method.sort_keys>).
-    statuses.sort_keys();
     serde_json::json!({ "app": arr.key, "items": queue.records, "statuses": statuses })
 }
 

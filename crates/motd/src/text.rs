@@ -39,7 +39,7 @@ pub(crate) fn capped(text: &str) -> String {
 /// `true` painted with `paint` after the cut: the line shows the same
 /// characters with colour as without, and no escape is cut in two or left
 /// open. Why not console's `truncate_str`, which cuts painted text
-/// (<https://docs.rs/console/0.16.6/console/fn.truncate_str.html>): it
+/// (<https://docs.rs/console/0.16.8/console/fn.truncate_str.html>): it
 /// counts terminal columns and fits its tail inside the width, where the
 /// limit counts characters and `…` goes after them.
 #[must_use]
@@ -50,11 +50,11 @@ pub(crate) fn capped_painted(parts: &[(&str, bool)], paint: impl Fn(&str) -> Str
         let cut = text.char_indices().nth(left).map(|(at, _)| at);
         let kept = &text[..cut.unwrap_or(text.len())];
         if !kept.is_empty() {
-            out.push_str(&if painted {
-                paint(kept)
+            if painted {
+                out.push_str(&paint(kept));
             } else {
-                kept.to_string()
-            });
+                out.push_str(kept);
+            }
         }
         if cut.is_some() {
             out.push('…');

@@ -632,15 +632,19 @@ fn parent_folder(folder: &Path) -> std::io::Result<OwnedFd> {
 /// a link. One made by someone else meanwhile (`EEXIST`) is opened with
 /// its mode kept, as a parent found there is: root doesn't widen it.
 fn made_parent(parent: &OwnedFd, name: &std::ffi::OsStr) -> std::io::Result<OwnedFd> {
-    let dir = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
     let made = match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(0o755)) {
         Ok(()) => true,
         Err(Errno::EXIST) => false,
         Err(errno) => return Err(errno.into()),
     };
     let fd = rustix::fs::openat(parent, name, dir, Mode::empty())?;
-    if made {
-        // The process's umask may have taken bits off 0755.
+    if made && rustix::fs::fstat(&fd)?.st_uid == rustix::process::geteuid().as_raw() {
+        // The process's umask may have taken bits off 0755; only widen a
+        // directory this user still owns (not one swapped in meanwhile).
         rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o755))?;
     }
     Ok(fd)
