@@ -460,7 +460,7 @@ impl Walk {
     fn new(root: &Path, max_open: usize) -> Self {
         Walk {
             started: false,
-            root_path: root.to_path_buf(),
+            root_path: root.components().collect(),
             root_dir: None,
             stack: Vec::new(),
             pending: None,
@@ -978,7 +978,7 @@ mod tests {
         }
         let gone = root.join("a");
         let mut seen = Vec::new();
-        // Removing `a` when it's changed, before walkdir opens it: its
+        // Removing `a` when it's changed, before Walk opens it: its
         // listing fails with ENOENT.
         let changed = ensure_tree(root, OTHER, &mut |entry: &Entry<'_>, _| {
             let path = entry.path.as_path();
@@ -1601,5 +1601,25 @@ mod tests {
             )],
             "{walked:#?}"
         );
+    }
+
+    /// A root symlink passed with a trailing slash is still treated as a
+    /// symlink, never dereferenced into its target directory.
+    #[test]
+    fn a_root_symlink_with_trailing_slash_is_not_followed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("target");
+        fs::create_dir(&target).expect("target");
+        fs::write(target.join("inside"), "x").expect("inside");
+        let link = dir.path().join("link");
+        symlink(&target, &link).expect("link");
+        let with_slash = PathBuf::from(format!("{}/", link.display()));
+        let mut walk = Walk::new(&with_slash, MAX_OPEN);
+        let first = walk.next().expect("root").expect("ok");
+        assert_eq!(
+            FileType::from_raw_mode(first.stat.st_mode),
+            FileType::Symlink
+        );
+        assert!(walk.next().is_none(), "must not descend into target");
     }
 }

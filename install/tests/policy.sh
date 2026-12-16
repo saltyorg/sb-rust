@@ -378,6 +378,13 @@ for tool in curl wget; do
   stub_fetch "$d" '{"tag_name":"v1.0.0","na' "$(release_json v1.0.1)" "$broke"
   [[ $(latest_in "$d" "$tool" false) == 0 ]] || fail "tag-partial-stable-$tool: $(cat "$d/stderr")"
   [[ $(cat "$d/stdout") == "v1.0.1 $(digest_of stable-v1.0.1)" ]] || fail "tag-partial-stable-$tool: got '$(cat "$d/stdout")'"
+  # Stable: a JSON array from the proxy for /releases/latest (first item
+  # missing digest, second item having one) is rejected so GitHub is asked.
+  d=$(world "tag-array-stable-$tool" 24.04)
+  stub_fetch "$d" "[{\"tag_name\":\"v1.0.0\",\"assets\":[]},$(release_json v1.0.0)]" "$(release_json v1.0.2)"
+  [[ $(latest_in "$d" "$tool" false) == 0 ]] || fail "tag-array-stable-$tool: $(cat "$d/stderr")"
+  [[ $(cat "$d/stdout") == "v1.0.2 $(digest_of stable-v1.0.2)" ]] || fail "tag-array-stable-$tool: got '$(cat "$d/stdout")'"
+  grep -Fq "SVM proxy unavailable" "$d/stderr" || fail "tag-array-stable-$tool: $(cat "$d/stderr")"
   # Both cut off after a tag: no tag, exit 1.
   d=$(world "tag-partial-both-$tool" 24.04)
   stub_fetch "$d" '[{"tag_name":"1.0.0"},' '[{"tag_name":"1.0.0"},{"tag_name":"1.1.0-rc.3"},' "$broke" "$broke"

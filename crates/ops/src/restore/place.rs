@@ -12,7 +12,7 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, Write as _};
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags};
 
@@ -67,16 +67,22 @@ pub fn place(root: &Path, file: &str, plaintext: &[u8]) -> io::Result<()> {
             format!("not a restore file: {file}"),
         ));
     }
-    if fs::symlink_metadata(root).is_err_and(|err| err.kind() == io::ErrorKind::NotFound) {
+    let root: PathBuf = root.components().collect();
+    if let Some(parent) = root.parent()
+        && !parent.as_os_str().is_empty()
+    {
         DirBuilder::new()
             .recursive(true)
             .mode(ROOT_MODE)
-            .create(root)?;
-        // The umask may have narrowed it.
-        fs::set_permissions(root, Permissions::from_mode(ROOT_MODE))?;
+            .create(parent)?;
     }
+    let created = match DirBuilder::new().mode(ROOT_MODE).create(&root) {
+        Ok(()) => true,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(err) => return Err(err),
+    };
     let dir = rustix::fs::open(
-        root,
+        &root,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
@@ -90,6 +96,11 @@ pub fn place(root: &Path, file: &str, plaintext: &[u8]) -> io::Result<()> {
             ),
         )
     })?;
+    if created {
+        // The umask may have narrowed it; fchmod on the opened descriptor
+        // never follows a link.
+        rustix::fs::fchmod(&dir, Mode::from_raw_mode(ROOT_MODE))?;
+    }
     let mut staged = Staged::create(dir.as_fd())?;
     staged.file.write_all(plaintext)?;
     staged.file.sync_all()?;
@@ -269,6 +280,27 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    /// A root that is a link (even with a trailing slash) is refused:
+    /// nothing is written through it, and its target's mode stays untouched.
+    #[test]
+    fn a_root_that_is_a_link_with_trailing_slash_is_refused() {
+        let parent = tempfile::tempdir().expect("parent");
+        let elsewhere = parent.path().join("elsewhere");
+        fs::create_dir(&elsewhere).expect("elsewhere");
+        fs::set_permissions(&elsewhere, Permissions::from_mode(0o700)).expect("chmod");
+        let link = parent.path().join("saltbox");
+        symlink(&elsewhere, &link).expect("link");
+        let with_slash = PathBuf::from(format!("{}/", link.display()));
+        let err = place(&with_slash, "settings.yml", b"x").expect_err("refused");
+        assert!(
+            err.to_string()
+                .starts_with(&format!("open {} (never through a link): ", link.display())),
+            "{err}"
+        );
+        assert_eq!(mode(&elsewhere), 0o700);
+        assert_eq!(names(&elsewhere), Vec::<String>::new());
     }
 
     /// A rename that fails (a directory at the name) leaves no temporary

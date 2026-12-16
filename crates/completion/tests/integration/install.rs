@@ -792,7 +792,6 @@ fn a_directory_the_cleanup_cant_list_fails() {
 /// case, which the unit tests of `read_candidate` cover.
 #[test]
 fn the_cleanup_reads_only_small_regular_files() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     let outside = tempfile::tempdir().expect("outside");
     let target = outside.path().join("linked.bash");

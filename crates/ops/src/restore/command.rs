@@ -487,7 +487,7 @@ async fn fetch(
 /// the run's span), as release's and python-env's file work: PBKDF2, AES
 /// and the synced writes would otherwise hold up the current-thread
 /// runtime that draws the screen
-/// (<https://docs.rs/tokio/1.54.1/tokio/task/fn.spawn_blocking.html>).
+/// (<https://docs.rs/tokio/1.54.2/tokio/task/fn.spawn_blocking.html>).
 /// The password goes over in a copy cleared on drop.
 async fn settle(body: Vec<u8>, password: &[u8], root: &Path, file: &'static str) -> Outcome {
     let (password, root) = (Zeroizing::new(password.to_vec()), root.to_path_buf());
@@ -496,7 +496,7 @@ async fn settle(body: Vec<u8>, password: &[u8], root: &Path, file: &'static str)
         // A panic in the work is resumed here, as `JoinError::into_panic`'s
         // example does and release's copy (sb's runtime never cancels a
         // blocking task it awaits)
-        // (<https://docs.rs/tokio/1.54.1/tokio/task/struct.JoinError.html#method.into_panic>).
+        // (<https://docs.rs/tokio/1.54.2/tokio/task/struct.JoinError.html#method.into_panic>).
         .unwrap_or_else(|err| std::panic::resume_unwind(err.into_panic()))
 }
 

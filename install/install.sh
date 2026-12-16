@@ -248,7 +248,7 @@ fetch() {
 # taken; a tag of other characters than a version's (a line break, a
 # space) is dropped, so a line is always one release. An answer that
 # isn't JSON (an error page) fails, quietly.
-releases_from_json() { # asset
+releases_from_json() { # asset kind
   python3 -I -c '
 import json
 import re
@@ -258,7 +258,16 @@ try:
     data = json.load(sys.stdin)
 except (ValueError, RecursionError):
     sys.exit(1)
-for release in data if isinstance(data, list) else [data]:
+kind = sys.argv[2]
+if kind == "object":
+    if not isinstance(data, dict):
+        sys.exit(1)
+    releases = [data]
+elif kind == "list":
+    releases = data if isinstance(data, list) else [data]
+else:
+    sys.exit(1)
+for release in releases:
     if not isinstance(release, dict):
         continue
     tag = release.get("tag_name")
@@ -273,14 +282,14 @@ for release in data if isinstance(data, list) else [data]:
                 digest = found
             break
     print(tag, digest)
-' "$1"
+' "$1" "$2"
 }
 
 # The tag and the asset's digest of the release object on stdin, if its
 # tag is a version.
 release_from_json() {
   local tag digest
-  releases_from_json "$(asset_name)" | while read -r tag digest; do
+  releases_from_json "$(asset_name)" object | while read -r tag digest; do
     if [[ ${tag} =~ ${TAG_PATTERN} ]]; then
       printf '%s %s\n' "${tag}" "${digest}"
     fi
@@ -296,7 +305,7 @@ release_from_json() {
 # Tags that aren't versions are dropped.
 highest_release() {
   local tag digest
-  releases_from_json "$(asset_name)" | while read -r tag digest; do
+  releases_from_json "$(asset_name)" list | while read -r tag digest; do
     if [[ ${tag} =~ ${TAG_PATTERN} ]]; then
       printf '%s %s %s\n' "$(printf '%s' "${tag#v}" | sed 's/-/~/')" "${tag}" "${digest}"
     fi
@@ -478,12 +487,6 @@ verify_binary() {
   log_success "Binary verification passed (version: ${actual_version}, channel: ${channel})"
 }
 
-# The binary into INSTALL_PATH, root's and 0755, by a rename in its
-# directory (never into a directory at that path: `mv -T`), synced: a
-# running sb is never written over, and no half-copied file is ever at
-# the path. It is staged under a name mktemp makes, never a predictable
-# one something could already be at. An interrupted run leaves no staged
-# file (cleanup).
 # Whether version `$1` sorts below `$2`, prereleases below their release
 # (`-` sorts as `~`, as highest_release orders them).
 version_lower() {
@@ -519,6 +522,12 @@ refuse_older_than_installed() {
   exit 1
 }
 
+# The binary into INSTALL_PATH, root's and 0755, by a rename in its
+# directory (never into a directory at that path: `mv -T`), synced: a
+# running sb is never written over, and no half-copied file is ever at
+# the path. It is staged under a name mktemp makes, never a predictable
+# one something could already be at. An interrupted run leaves no staged
+# file (cleanup).
 install_binary() {
   local binary_path="$1"
   if ! STAGED=$(mktemp "${INSTALL_PATH}.install.XXXXXX"); then

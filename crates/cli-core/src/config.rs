@@ -132,7 +132,7 @@ fn read_opened_bytes(
             // or the cap.
             let sized = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
             bytes.reserve_exact(sized.min(cap).saturating_add(1));
-            file.take(cap as u64 + 1)
+            file.take((cap as u64).saturating_add(1))
                 .read_to_end(&mut bytes)
                 .map_err(ConfigError::Read)?;
             if bytes.len() > cap {
@@ -1476,5 +1476,16 @@ mod tests {
         std::assert_matches!(read_inventory(&inventory).expect("read"), Some(_));
         std::assert_matches!(read_small(&inventory), Err(_));
         assert_eq!(appdata_path(&inventory), PathBuf::from("/data"));
+    }
+
+    /// A `usize::MAX` cap saturates rather than overflowing `cap as u64 + 1`.
+    #[test]
+    fn read_bytes_nofollow_accepts_usize_max_cap() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = file(dir.path(), "small.txt", "hello");
+        assert_eq!(
+            read_bytes_nofollow(&path, usize::MAX).expect("read"),
+            Some(b"hello".to_vec())
+        );
     }
 }
