@@ -1,5 +1,5 @@
 #!/bin/sh
-# The run lock's stand-in ansible-playbook (crates/sb/tests/run_lock.rs):
+# The run lock's stand-in ansible-playbook (crates/sb/tests/seam_e2e/run_lock.rs):
 # records that it ran (its pid in `ran.<name>`), and what it found as it
 # started (`started.<name>`: whether Saltbox's backup lock was there, and
 # which holding playbooks had ended), then, as RUN_LOCK_MODE

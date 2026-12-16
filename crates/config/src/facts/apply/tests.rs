@@ -684,3 +684,66 @@ fn a_planted_temp_name_fails_the_save_and_writes_nothing_through_it() {
     assert!(std::fs::symlink_metadata(&planted).unwrap().is_symlink());
     assert_eq!(read(&root, "role"), "[x]\nk = v\n");
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: 32,
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// Write-then-reopen invariant: any valid fact `Set` accepted by
+    /// `Session::save` must reopen cleanly through `Session::open` with the
+    /// exact saved value and leave zero temp files behind (ADR-040).
+    #[test]
+    fn accepted_fact_edits_always_reopen_within_the_read_limit(
+        value in proptest::collection::vec(
+            proptest::sample::select(vec![
+                'a', 'b', '0', ' ', '-', '_', '.', ':', '/', '=', '#', ';', 'é',
+            ]),
+            0..120,
+        ),
+    ) {
+        let (_dir, root) = temp_root();
+        fixture(&root, "app", "[default]\nkey = init\n");
+        let mut session = Session::open(&root).expect("open");
+        let raw: String = value.into_iter().collect();
+        let trimmed = raw.trim().to_owned();
+        let outcomes = session.save(&[set("app", "default", "key", &trimmed)], &mut Hooks::default());
+        proptest::prop_assert!(temp_files(&root).is_empty(), "leftover temp files");
+        proptest::prop_assert!(
+            matches!(outcomes.get("app"), Some(RoleOutcome::Applied)),
+            "valid value should save: {:?}",
+            outcomes
+        );
+        drop(session);
+        let reopened = Session::open(&root).expect("saved fact must reopen");
+        let got = reopened.roles["app"]
+            .role
+            .instances
+            .iter()
+            .find(|i| i.name == "default")
+            .and_then(|i| i.facts.iter().find(|f| f.key == "key"))
+            .map(|f| f.value.as_str());
+        proptest::prop_assert_eq!(got, Some(trimmed.as_str()));
+    }
+}
+
+/// An edit that would exceed `MAX_FILE_BYTES` fails with `SaveError::TooBig`
+/// and leaves zero temp files behind.
+#[test]
+fn oversized_fact_edit_fails_without_temp_files() {
+    let (_dir, root) = temp_root();
+    fixture(&root, "app", "[default]\nkey = init\n");
+    let mut session = Session::open(&root).expect("open");
+    let val = "x".repeat(sb_cli_core::config::MAX_FILE_BYTES + 64);
+    let outcomes = session.save(&[set("app", "default", "key", &val)], &mut Hooks::default());
+    assert!(temp_files(&root).is_empty(), "leftover temp files");
+    assert!(
+        matches!(
+            outcomes.get("app"),
+            Some(RoleOutcome::Failed(SaveError::TooBig))
+        ),
+        "oversized value should fail save with TooBig: {outcomes:?}"
+    );
+}

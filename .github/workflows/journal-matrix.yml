@@ -74,9 +74,11 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install && rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # cross at its CONSTRAINTS.md Tools pin; the runner has Docker.
-      - name: cross
-        run: cargo install --locked cross --version 0.2.5
+      # cross at its CONSTRAINTS.md Tools pin, prebuilt; the runner has Docker.
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cross@0.2.5
+          fallback: none
       # The example as sb ships (ADR-020): glibc, built through cross in
       # build/Dockerfile's ubuntu:22.04 image, so it runs on every
       # supported release's container.

@@ -152,7 +152,7 @@ pub fn sb() -> std::process::Command {
 
 /// The environment every sb test run gets, for `cmd` (sb itself, or a
 /// program that starts it: `script`, `unshare`, `setpriv`); tests that
-/// want other values set them after. `tests/isolation.rs` checks that
+/// want other values set them after. `tests/release_e2e/isolation.rs` checks that
 /// every test starting sb by its path calls this.
 ///
 /// Left as the test process has them, on purpose: `HOME`, the locale and

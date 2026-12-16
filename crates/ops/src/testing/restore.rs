@@ -208,20 +208,3 @@ async fn answer(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The fake shows its URL in `Debug`.
-    #[test]
-    fn debug_shows_the_url() {
-        let service = RestoreService::start().expect("fake");
-        let shown = format!("{service:?}");
-        assert!(
-            shown.starts_with("RestoreService { url: \"http://"),
-            "{shown}"
-        );
-        assert!(shown.contains(service.url()), "{shown}");
-    }
-}

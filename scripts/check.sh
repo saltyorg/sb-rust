@@ -225,12 +225,18 @@ RUNTIME_RELEASES=(22.04 24.04 26.04)
 #   recorded in the test-hardening plan).
 # - hangup_changed: the same, for a file under crates/ or scripts/ (sb, or
 #   the gate that runs hangup's systemd test, at full).
-# - containers_changed: a container suite changed (a crate's test script,
-#   crates/*/tests/*.sh, or under install/tests/), or release.yml's
-#   `containers` job that runs them (its block of lines), so the job's
-#   rehearsal runs at full (scripts/ci-rehearsal.sh --containers). Not
-#   for a clean tree: it isn't part of every full, it runs before each
-#   release tag (the maintainer, 2026-11-27).
+# - containers_changed: a container suite that release.yml's `containers`
+#   job actually runs changed (`crates/completion/tests/shells*.sh`,
+#   `crates/journal/tests/*.sh`, `install/tests/*`, or `install/install.sh`),
+#   or release.yml's `containers` job block changed, so the job's rehearsal
+#   runs at full (scripts/ci-rehearsal.sh --containers). Not for a clean
+#   tree: it isn't part of every full, it runs before each release tag
+#   (the maintainer, 2026-11-27; narrowed in ADR-040).
+# - install_changed: a file under install/ changed, or nothing changed at
+#   all (runs install/tests/policy.sh in fast).
+# - rehearsal_tests_changed: a file under scripts/ci-rehearsal* or .github/
+#   changed, or nothing changed at all (runs scripts/ci-rehearsal/test_job.py
+#   in fast).
 mapfile -d '' -t changed_files < <(
   # --no-renames: a file moved into docs/ is listed under its old path
   # too, so a moved test fixture or script isn't taken for a document.
@@ -244,6 +250,8 @@ github_changed=0
 rehearsal_changed=0
 hangup_changed=0
 containers_changed=0
+install_changed=0
+rehearsal_tests_changed=0
 # release.yml's `containers` job in TEXT (the workflow file): its lines,
 # from its key to the next job's, two spaces in.
 containers_job() {
@@ -255,6 +263,8 @@ if ((${#changed_files[@]} == 0)); then
   github_changed=1
   rehearsal_changed=1
   hangup_changed=1
+  install_changed=1
+  rehearsal_tests_changed=1
 else
   documents_only=1
   for f in "${changed_files[@]}"; do
@@ -264,9 +274,11 @@ else
     esac
     case $f in scripts/*) scripts_changed=1 ;; esac
     case $f in scripts/* | .github/*) release_changed=1 ;; esac
-    case $f in .github/*) github_changed=1 ;; esac
+    case $f in .github/* | scripts/workflow-schemas.test.sh) github_changed=1 ;; esac
+    case $f in install/*) install_changed=1 ;; esac
+    case $f in scripts/ci-rehearsal* | .github/*) rehearsal_tests_changed=1 ;; esac
     case $f in crates/* | scripts/*) hangup_changed=1 ;; esac
-    case $f in crates/*/tests/*.sh | install/tests/*) containers_changed=1 ;; esac
+    case $f in crates/completion/tests/shells*.sh | crates/journal/tests/*.sh | install/tests/* | install/install.sh) containers_changed=1 ;; esac
     if [[ $f == .github/workflows/release.yml ]] &&
       [[ $(containers_job "$(git show "$base:$f" 2>/dev/null)") != "$(containers_job "$(cat "$f" 2>/dev/null)")" ]]; then
       containers_changed=1
@@ -286,44 +298,49 @@ skip() { printf 'skipped: %s\n' "$1"; }
 need() { command -v "$1" >/dev/null || { echo "check: $1 not installed (see CONSTRAINTS.md)" >&2; exit 2; }; }
 
 # tool_version NAME: the installed version of a Tools table tool, read
-# without side effects.
-# - The cargo tools, from `cargo install --list` when cargo installed
-#   them: it prints `NAME vX.Y.Z:` for a crates.io release and
-#   `NAME vX.Y.Z (source):` for a git or path build. Only a release
-#   counts, so a build from elsewhere fails the exact rule, and the tool
-#   isn't run. The limit: cargo's record is trusted, so another binary of
-#   the same name earlier on PATH isn't seen.
-# - The same tools when cargo has no record of them (CI's install-action
-#   unpacks the release binaries and writes none), from the second word of
-#   their own `--version`'s first line, run as check.sh runs them:
-#   "cargo-llvm-cov X.Y.Z" (`cargo llvm-cov --version`), likewise
-#   cargo-mutants, cargo-nextest and cargo-deny, and "hyperfine X.Y.Z".
-#   Each prints and exits, writing no file and starting nothing (checked
-#   with strace at the Tools table's versions). cross is never
-#   run for it (`cross --version` syncs a toolchain), so without cargo's
-#   record it can't be read.
+# without side effects from the actual binary on PATH (ADR-040).
+# - Cargo tools (`cargo-llvm-cov`, `cargo-mutants`, `cargo-nextest`,
+#   `cargo-deny`, `hyperfine`): read from the binary's own `--version` first,
+#   so a binary updated on PATH is never shadowed by a stale
+#   `cargo install --list` record; fall back to `cargo install --list` only
+#   when `--version` gives nothing.
+# - `cross`: run with `rustc`'s sysroot on PATH and without `rustup` when
+#   `rustup` is installed, so `cross --version` prints its version without
+#   syncing a toolchain; fall back to `cross --version` or
+#   `cargo install --list`.
 # - gitleaks, from `gitleaks version`, whole: its release build
-#   (scripts/install-gitleaks.sh) prints the bare version; a
-#   `go install` build prints "version is set by build process", no
-#   version, and is refused.
+#   (scripts/install-gitleaks.sh) prints the bare version; a `go install`
+#   build prints "version is set by build process", no version, and is refused.
 # - The rest, from the first version number `--version` prints on stdout
-#   (a warning on stderr can hold a number too):
-#   "diff-cover X.Y.Z", "vX.Y.Z" (node), "script from util-linux X.Y.Z",
-#   "check-jsonschema, version X.Y.Z", "zizmor X.Y.Z",
-#   "Docker version X.Y.Z, build ..." (the client's; no daemon is asked).
+#   (a warning on stderr can hold a number too).
 tool_version() {
-  local out=''
+  local out='' record=''
   case $1 in
-  cargo-llvm-cov | cargo-mutants | cargo-nextest | cargo-deny | hyperfine | cross)
-    # The package's own line, `NAME v...:`; its binaries are indented.
-    local record
-    record=$(cargo install --list | awk -v t="$1" '$1 == t && /:$/') || record=''
-    if [[ -n $record ]]; then
+  cargo-llvm-cov | cargo-mutants | cargo-nextest | cargo-deny)
+    out=$(cargo "${1#cargo-}" --version 2>/dev/null | awk 'NR == 1 { print $2 }') || out=''
+    if [[ -z $out ]]; then
+      record=$(cargo install --list 2>/dev/null | awk -v t="$1" '$1 == t && /:$/') || record=''
       out=$(sed -n "s/^$1 v\([^ :]*\):\$/\1/p" <<<"$record")
-    elif [[ $1 == hyperfine ]]; then
-      out=$(hyperfine --version 2>/dev/null | awk 'NR == 1 { print $2 }') || out=''
-    elif [[ $1 != cross ]]; then
-      out=$(cargo "${1#cargo-}" --version 2>/dev/null | awk 'NR == 1 { print $2 }') || out=''
+    fi
+    ;;
+  hyperfine)
+    out=$(hyperfine --version 2>/dev/null | awk 'NR == 1 { print $2 }') || out=''
+    if [[ -z $out ]]; then
+      record=$(cargo install --list 2>/dev/null | awk -v t="$1" '$1 == t && /:$/') || record=''
+      out=$(sed -n "s/^$1 v\([^ :]*\):\$/\1/p" <<<"$record")
+    fi
+    ;;
+  cross)
+    local cross_bin rustc_path
+    cross_bin=$(command -v cross 2>/dev/null) || cross_bin=''
+    if [[ -n $cross_bin ]] && command -v rustup >/dev/null 2>&1 && rustc_path=$(rustup which rustc 2>/dev/null); then
+      out=$(env PATH="$(dirname "$rustc_path"):/usr/bin:/bin" "$cross_bin" --version 2>/dev/null | awk 'NR == 1 && $1 == "cross" { print $2 }') || out=''
+    elif [[ -n $cross_bin ]]; then
+      out=$("$cross_bin" --version 2>/dev/null | awk 'NR == 1 && $1 == "cross" { print $2 }') || out=''
+    fi
+    if [[ -z $out ]]; then
+      record=$(cargo install --list 2>/dev/null | awk -v t="$1" '$1 == t && /:$/') || record=''
+      out=$(sed -n "s/^$1 v\([^ :]*\):\$/\1/p" <<<"$record")
     fi
     ;;
   gitleaks) out=$(gitleaks version 2>/dev/null | sed -nE '1s/^v?([0-9]+(\.[0-9]+)*)$/\1/p') || out='' ;;
@@ -411,32 +428,16 @@ crate_check() {
 }
 
 # sb's normal build (no dev-dependencies, as a release or production build
-# resolves it) never has a crate's `testing` feature: those let a test
-# point sb at a fake, sb-release's at a fake GitHub with its own trust
-# root, and a root-run updater must never be redirectable (release spec,
-# M26's security review). cargo tree's `-e features` lists each enabled
-# feature as `<crate> feature "<name>"`
-# (https://doc.rust-lang.org/cargo/commands/cargo-tree.html#tree-options).
-# Why not deny.toml's `[bans] features`: cargo-deny's graph includes
-# dev-dependencies, where sb's tests turn `testing` on by design.
-testing_feature_check() {
+# resolves it) never has a crate's `testing` feature (release spec, M26's
+# security review) and turns on rustls's `prefer-post-quantum` (ADR-027's
+# amendment). Checked from one `cargo tree` invocation.
+normal_feature_checks() {
   local tree
   tree=$(cargo tree -p sb -e normal,features --locked --quiet --prefix none) || return 1
   if grep -E '^sb-[a-z-]+ feature "testing"' <<<"$tree"; then
     echo "check: sb's normal build enables a testing feature (above)" >&2
     return 1
   fi
-}
-
-# sb's normal build turns on rustls's `prefer-post-quantum` (ADR-027's
-# amendment): X25519MLKEM768 first, with its key share. sb's
-# tests/key_exchange.rs checks the effect, but in a test build, whose
-# features include the dev-dependencies': one that turned rustls's
-# default features on would keep it green with the shipping crates'
-# lines gone. This reads the graph a release build resolves.
-post_quantum_feature_check() {
-  local tree
-  tree=$(cargo tree -p sb -e normal,features --locked --quiet --prefix none) || return 1
   if ! grep -qx 'rustls feature "prefer-post-quantum"' <<<"$tree"; then
     echo "check: sb's normal build lacks rustls's prefer-post-quantum feature" >&2
     return 1
@@ -519,6 +520,35 @@ fast() {
   else
     skip "nothing under scripts/ changed since $base"
   fi
+  step "install script policy tests (install/tests/policy.sh)"
+  if ((install_changed)) && [[ $arch != x86_64 ]]; then
+    skip "install/install.sh is x86_64-only (this host is $arch)"
+  elif ((install_changed)) && [[ -x install/tests/policy.sh ]]; then
+    need file
+    in_sandbox install/tests/policy.sh
+  elif ((install_changed)); then
+    skip "install/tests/policy.sh not present"
+  else
+    skip "nothing under install/ changed since $base"
+  fi
+  step "CI rehearsal job-runner unit tests (scripts/ci-rehearsal/test_job.py)"
+  if ((rehearsal_tests_changed)) && [[ -f scripts/ci-rehearsal/test_job.py ]]; then
+    local py=''
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+      py=python3
+    elif [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -c 'import yaml' 2>/dev/null; then
+      py=/usr/bin/python3
+    fi
+    if [[ -n $py ]]; then
+      in_sandbox "$py" -m unittest discover --start-directory scripts/ci-rehearsal -q
+    else
+      skip "python3 lacks PyYAML (python3-yaml)"
+    fi
+  elif ((rehearsal_tests_changed)); then
+    skip "scripts/ci-rehearsal/test_job.py not present"
+  else
+    skip "nothing under scripts/ci-rehearsal* or .github/ changed since $base"
+  fi
   # The workflows and their actions (CONSTRAINTS.md, Workflows), which
   # only GitHub can run: check-jsonschema against the GitHub workflow and
   # action schemas it ships (no network, no settings file:
@@ -546,29 +576,34 @@ fast() {
     gitleaks stdin --redact --no-banner --log-level error
 }
 
-# Mutation scope (ADR-012). A crate listed here has its mutants judged by
-# its own tests plus those of the crates named: the workspace crates whose
-# tests reach it. Every other crate's mutants are judged by every crate's
-# tests, since the end-to-end tests in `sb` cover the library crates
-# (cargo-mutants otherwise runs only the mutated package's tests). A
-# narrower scope can't turn a missed mutant into a caught one; it can only
-# lower the score, apart from a timeout or a broken build outside its tests
-# (ADR-012). Add a crate here when its tests start reaching a listed one.
+# Mutation scope (ADR-012, extended to every workspace crate in ADR-040).
+# Each crate's mutants are judged by its own tests plus the listed crates'
+# tests: its transitive reverse dependents (or narrower ADR-012/ADR-035 set
+# where only a subset reaches it). A narrower scope can't turn a missed
+# mutant into a caught one; it can only lower the score, apart from a
+# timeout or a broken build outside its tests (ADR-012).
 declare -A MUTATION_TESTERS=()
-# sb-journal: judged by its own tests and sb-host's, the one crate that
-# wraps it (sb-journal plan, Task 10), and sb's, whose end-to-end tests
-# read crafted journals through the log viewer (tui spec, "Gate
-# bookkeeping").
-MUTATION_TESTERS[sb-journal]="sb-host sb"
-# sb-tui: its own tests and sb's end-to-end screens (tui spec).
-MUTATION_TESTERS[sb-tui]="sb"
-# sb-toilet and sb-boxes, the banner's ports (ADR-035): their own golden
-# and unit tests, and sb-motd's banner tests, the one crate that calls
-# them. Each port is thousands of mutants of new code, and every crate's
-# tests per mutant would take days; sb's end-to-end banner runs go through
-# the same motd code its tests cover.
-MUTATION_TESTERS[sb-toilet]="sb-motd"
+MUTATION_TESTERS[sb]=""
+MUTATION_TESTERS[sb-ansible]="sb sb-completion sb-ops"
+# sb-toilet and sb-boxes (ADR-035): their own tests and sb-motd's banner tests.
 MUTATION_TESTERS[sb-boxes]="sb-motd"
+MUTATION_TESTERS[sb-cli-core]="sb sb-ansible sb-completion sb-config sb-docker sb-exec sb-host sb-motd sb-ops sb-python-env sb-release sb-repo sb-term-ui sb-tui"
+MUTATION_TESTERS[sb-completion]="sb sb-ops"
+MUTATION_TESTERS[sb-config]="sb sb-completion sb-motd sb-ops sb-tui"
+MUTATION_TESTERS[sb-docker]="sb sb-motd sb-ops sb-tui"
+MUTATION_TESTERS[sb-exec]="sb sb-ansible sb-completion sb-docker sb-host sb-motd sb-ops sb-python-env sb-release sb-repo sb-tui"
+MUTATION_TESTERS[sb-host]="sb sb-ansible sb-completion sb-motd sb-ops sb-python-env sb-repo sb-tui"
+# sb-journal (ADR-012): judged by its own tests, sb-host's, sb-tui's
+# journal adapter tests, and sb's end-to-end log viewer tests.
+MUTATION_TESTERS[sb-journal]="sb-host sb-tui sb"
+MUTATION_TESTERS[sb-motd]="sb"
+MUTATION_TESTERS[sb-ops]="sb"
+MUTATION_TESTERS[sb-python-env]="sb sb-ops"
+MUTATION_TESTERS[sb-release]="sb sb-ops sb-python-env"
+MUTATION_TESTERS[sb-repo]="sb sb-ansible sb-completion sb-ops"
+MUTATION_TESTERS[sb-term-ui]="sb sb-ansible sb-completion sb-config sb-docker sb-exec sb-host sb-motd sb-ops sb-python-env sb-release sb-repo sb-tui"
+MUTATION_TESTERS[sb-toilet]="sb-motd"
+MUTATION_TESTERS[sb-tui]="sb sb-ops"
 
 # The temp directory of the mutation pass under way, swept on exit too.
 mutation_tmp=
@@ -1442,12 +1477,14 @@ mutation_pass() {
 
 mutation_check() {
   step "mutation score on changed code >= ${MUTATION_MIN}%"
-  need cargo-mutants
-  need cargo-nextest
   local c t key testers=() outcomes=()
   # A key or tester that names no crate would silently change the scope.
   for key in "${!MUTATION_TESTERS[@]}"; do
-    read -ra testers <<<"${MUTATION_TESTERS[$key]}"
+    if [[ -n ${MUTATION_TESTERS[$key]} ]]; then
+      read -ra testers <<<"${MUTATION_TESTERS[$key]}"
+    else
+      testers=()
+    fi
     for t in "$key" "${testers[@]}"; do
       if [[ " ${crates[*]} " != *" $t "* ]]; then
         echo "check: MUTATION_TESTERS names $t, which is not a crate" >&2
@@ -1474,6 +1511,8 @@ mutation_check() {
     fi
     return
   fi
+  need cargo-mutants
+  need cargo-nextest
   # A mutant can make sb relaunch itself through sudo; as root with
   # passwordless sudo that once looped into thousands of processes. A
   # refusing sudo first on PATH keeps every mutant away from the real one.
@@ -1496,7 +1535,11 @@ mutation_check() {
     [[ -n ${MUTATION_TESTERS[$c]+x} ]] || continue
     n=$((n + 1))
     local tests=(--test-package "$c")
-    read -ra testers <<<"${MUTATION_TESTERS[$c]}"
+    if [[ -n ${MUTATION_TESTERS[$c]} ]]; then
+      read -ra testers <<<"${MUTATION_TESTERS[$c]}"
+    else
+      testers=()
+    fi
     for t in "${testers[@]}"; do tests+=(--test-package "$t"); done
     mutation_pass "$n" -p "$c" "${tests[@]}"
   done
@@ -1550,7 +1593,6 @@ task() {
   need setsid
   need cargo-llvm-cov
   need cargo-nextest
-  need diff-cover
   # Each test run in a process group of its own, ended with check.sh
   # (in_group).
   # Every test run in the sandbox (sandbox_argv), which hides systemd: the
@@ -1558,12 +1600,27 @@ task() {
   if [[ $(id -u) == 0 ]]; then
     echo "in the sandbox; hangup's a_session_scope_stop_takes_the_grace skips (no systemd): check.sh full runs it in crates/sb/tests/hangup-systemd.sh's container"
   fi
+  # Exclude test fakes (`testing.rs`, `testing/`) and test/demo helper
+  # binaries from lcov.info so coverage measures production code (ADR-040).
   tests_in_sandbox cargo llvm-cov nextest --locked --profile release-tests "${pkg_args[@]}" \
+    --ignore-filename-regex '(/testing(\.rs|/)|/src/bin/(exec-demo|demo|pty_child)\.rs$)' \
     --lcov --output-path target/lcov.info
   # libtest has no per-test end, so the doc tests end, whole, at
-  # TEST_RUN_LIMIT_S (bounded_tests).
+  # TEST_RUN_LIMIT_S (bounded_tests). Only compile and run crates that
+  # actually contain Rust doc-test fences (ADR-040).
   step "tests (doc tests)"
-  bounded_tests "tests (doc tests)" cargo test --locked --quiet --doc "${pkg_args[@]}"
+  local doc_pkg_args=() c dir
+  for c in "${crates[@]}"; do
+    dir="crates/${c#sb-}/src"
+    if [[ -d $dir ]] && grep -rqE '^[[:space:]]*//[!/][[:space:]]*```([[:space:]]*$|rust|no_run|should_panic|compile_fail|ignore|standalone_crate|edition[0-9]{4}|,)' "$dir"; then
+      doc_pkg_args+=(-p "$c")
+    fi
+  done
+  if ((${#doc_pkg_args[@]})); then
+    bounded_tests "tests (doc tests)" cargo test --locked --quiet --doc "${doc_pkg_args[@]}"
+  else
+    skip "no crates contain doc tests"
+  fi
   step "changed-line coverage >= ${COVERAGE_MIN}% (diff-cover)"
   # New files are untracked until committed; without --include-untracked
   # they would not count as changed lines. With nothing changed there is
@@ -1571,6 +1628,7 @@ task() {
   if ((${#changed_files[@]} == 0)); then
     skip "no changed lines since $base"
   else
+    need diff-cover
     diff-cover target/lcov.info --compare-branch="$base" --include-untracked \
       --fail-under="$COVERAGE_MIN"
   fi
@@ -1688,33 +1746,24 @@ full() {
     skip "only docs/ and tasks/ changed since $base"
     return
   fi
-  # sb's tests that need no test seam, once more on the release build of
-  # sb that task's startup step built ($CARGO_TARGET_DIR/release/sb),
-  # through SB_TEST_BINARY (crates/sb/tests/common, `sb()`): the test
-  # build has the `testing` feature's seams and a release build, as
-  # shipped, none, so a test that passes only through a seam can't pass
-  # here. Those binaries are help, errors, version, colour, docker (its
-  # parse errors, and its ps against the fake Engine API, which a real
-  # DOCKER_HOST reaches), run_log and theme_config; every other sb test
-  # binary reaches a variable only the test build reads (the run lock's
-  # SB_TEST_RUN_LOCK_DIR, SB_TEST_PYTHON_ENV_ROOT, SB_TEST_COMPLETION_ROOT,
-  # SB_TEST_MACHINE, SB_RELEASE_TEST_BASES, SB_BENCH_TEST_NETWORK) or a
-  # setter of the test build's. In the test steps' sandbox, with task's
-  # release-tests build of every crate (the same packages, so the same
-  # features and no second build), filtered to those binaries.
+  # sb's seam-free tests (`release_e2e`, ADR-040), once more on the release
+  # build of sb that task's startup step built ($CARGO_TARGET_DIR/release/sb),
+  # through SB_TEST_BINARY (crates/sb/tests/common, `sb()`): the test build
+  # has the `testing` feature's seams and a release build, as shipped, none,
+  # so every seam-free suite (help, errors, version, colour, docker, logs,
+  # motd, validate-config, json_contract, run_log, theme_config, entropy,
+  # etc.) runs against the real shipped binary here.
   step "sb's tests that need no seam, on the release binary (SB_TEST_BINARY)"
   tests_in_sandbox env SB_TEST_BINARY="$CARGO_TARGET_DIR/release/sb" cargo nextest run --locked \
     --cargo-profile release-tests --profile release-tests "${pkg_args[@]}" \
-    -E 'binary_id(sb::help) | binary_id(sb::errors) | binary_id(sb::version) | binary_id(sb::colour) | binary_id(sb::docker) | binary_id(sb::run_log) | binary_id(sb::theme_config)'
+    -E 'binary_id(sb::release_e2e)'
   step "project coverage (crates/): lines >= ${PROJECT_LINES_MIN}%, functions >= ${PROJECT_FUNCTIONS_MIN}%, less ${PROJECT_COVERAGE_TOLERANCE_MAX} points"
   project_coverage
   step "dependencies and architecture (cargo-deny, shipped graph)"
   need cargo-deny
   cargo deny --locked --manifest-path crates/sb/Cargo.toml check
-  step "sb's normal build has no testing feature"
-  testing_feature_check
-  step "sb's normal build offers post-quantum key exchange first"
-  post_quantum_feature_check
+  step "sb's normal build has no testing feature and offers post-quantum key exchange first"
+  normal_feature_checks
   # The ratchet's ceiling: today's size plus its tolerance (ADR-025).
   local size_ratchet=$((SIZE_RATCHET_MAX_BYTES + SIZE_RATCHET_MAX_BYTES * SIZE_TOLERANCE_MAX_PCT / 100))
   step "binary size <= ${size_ratchet} bytes (the ratchet's ${SIZE_RATCHET_MAX_BYTES} plus ${SIZE_TOLERANCE_MAX_PCT}%) and <= ${SIZE_MAX_BYTES} (production glibc, built on ubuntu:${RUNTIME_RELEASES[0]} through cross)"
@@ -1866,7 +1915,7 @@ full() {
   elif [[ $arch != x86_64 ]]; then
     containers_skip="the rehearsal runs on an x86_64 host, and this host is $arch"
   elif ((containers_changed == 0)); then
-    containers_skip="no container suite (crates/*/tests/*.sh, install/tests/) or release.yml's containers job changed since $base"
+    containers_skip="no container suite (crates/completion/tests/shells*.sh, crates/journal/tests/*.sh, install/tests/, install/install.sh) or release.yml's containers job changed since $base"
   fi
   # Each rehearsal's containers run outside this script's cgroup, so each
   # run caps them at shares of this one's CPU quota and memory
@@ -1952,12 +2001,19 @@ full() {
   if ((unrun)); then exit 2; fi
 }
 
-# The tools each stage runs: fast's, then task's, then full's (cross and
-# Docker only where the production build runs).
+# The tools each stage actually runs (ADR-040): fast's, then task's (skipping
+# diff-cover and cargo-mutants when they will not run), then full's (cross
+# and Docker only where the production build runs).
 tools=(node gitleaks)
-if [[ $stage != fast ]]; then tools+=(script cargo-llvm-cov diff-cover cargo-mutants cargo-nextest hyperfine); fi
-if [[ $stage == full ]]; then tools+=(cargo-deny); fi
-if [[ $stage == full && $arch == x86_64 ]]; then tools+=(cross docker); fi
+if [[ $stage != fast ]] && ((documents_only == 0)); then
+  tools+=(script cargo-llvm-cov cargo-nextest hyperfine)
+  if ((${#changed_files[@]} > 0)); then
+    tools+=(diff-cover)
+    if [[ ${SB_GATE_MUTATION:-on} != off ]]; then tools+=(cargo-mutants); fi
+  fi
+fi
+if [[ $stage == full ]] && ((documents_only == 0)); then tools+=(cargo-deny); fi
+if [[ $stage == full && $arch == x86_64 ]] && ((documents_only == 0)); then tools+=(cross docker); fi
 check_tools "${tools[@]}"
 # The sandbox's tools (util-linux, iproute2), as root (sandbox_argv): every
 # test run goes through it, the floor guard's own tests in fast too, and

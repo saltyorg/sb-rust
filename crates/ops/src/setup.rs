@@ -199,16 +199,7 @@ pub async fn plan(
     // <https://docs.rs/shlex/2.0.1/shlex/fn.try_quote.html>), so the line
     // can be pasted as it is.
     if repo.unborn(&shutdown.token()).await? {
-        let git = root.join(".git");
-        let shown = git.to_string_lossy();
-        // A path holds no NUL, the only thing shlex refuses.
-        let quoted = shlex::try_quote(&shown).unwrap_or(std::borrow::Cow::Borrowed(&shown));
-        anyhow::bail!(
-            "Saltbox: {git} is a git repository with no commit yet, as a setup that stopped \
-             before its checkout leaves it; sb removes nothing: move it aside to a backup (mv \
-             {quoted} {quoted}.bak-$(date +%Y%m%d%H%M%S)) and run sb setup --force again",
-            git = git.display()
-        );
+        anyhow::bail!("{}", unborn_refusal(root));
     }
     let current = repo.current_branch(&shutdown.token()).await?;
     let branch::Resolved {
@@ -432,3 +423,20 @@ async fn saltbox_repo(step: &mut Step, setup: &Setup<'_>, plan: &Plan) -> anyhow
         .await
         .context("error copying default configuration files")
 }
+
+/// Refusal text for a Saltbox root whose `.git` has no commit yet.
+fn unborn_refusal(root: &Path) -> String {
+    let git = root.join(".git");
+    let shown = git.to_string_lossy();
+    // A path holds no NUL, the only thing shlex refuses.
+    let quoted = shlex::try_quote(&shown).unwrap_or(std::borrow::Cow::Borrowed(&shown));
+    format!(
+        "Saltbox: {git} is a git repository with no commit yet, as a setup that stopped \
+         before its checkout leaves it; sb removes nothing: move it aside to a backup (mv \
+         {quoted} {quoted}.bak-$(date +%Y%m%d%H%M%S)) and run sb setup --force again",
+        git = git.display()
+    )
+}
+
+#[cfg(test)]
+mod tests;

@@ -18,7 +18,7 @@ jitterentropy-library 3.6.3), rustls 0.23.46; Linux 5.15, 6.8 and 7.0
   hyperfine wall times, in containers without a network, against local
   fakes of the services sb talks to.
 - Built aarch64 the same way, and ran it under QEMU user-mode.
-- Both tests in `crates/sb/tests/entropy.rs` fail with the setting
+- Both tests in `crates/sb/tests/release_e2e/entropy.rs` fail with the setting
   overridden to `0` and pass with it.
 
 ## The setting
@@ -151,7 +151,7 @@ Why it doesn't matter for sb:
 
 ## How it is checked
 
-`crates/sb/tests/entropy.rs` has two tests, run in every gate run's
+`crates/sb/tests/release_e2e/entropy.rs` has two tests, run in every gate run's
 test builds (the coverage run and the release-build run). A renamed
 variable would build fine and fail both.
 - **At run time:** `aws_lc_rs::try_fips_cpu_jitter_entropy()` returns
@@ -234,7 +234,7 @@ the first ClientHello to the last ServerHello fell from 3.5 to 1.9 ms
 - **Unchanged:** the certificate checks (an untrusted issuer, a wrong
   name, an expired certificate all refused as before).
 
-**Checked by** `crates/sb/tests/key_exchange.rs`: the provider reqwest
+**Checked by** `crates/sb/tests/release_e2e/key_exchange.rs`: the provider reqwest
 builds its clients on (no process default is installed) lists
 X25519MLKEM768 first and offers X25519. `scripts/check.sh full` also
 reads sb's normal dependency graph for rustls's `prefer-post-quantum`,

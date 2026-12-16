@@ -1541,27 +1541,37 @@ mod tests {
     }
 
     /// The ruled layout, as the maintainer chose it (ops decision 43):
-    /// plain and coloured at 80 and 120 columns, and the offline run's;
-    /// the plain forms are the example's text but for the rate columns,
-    /// 14 wide where the example's were 13 (decision 43, amended).
+    /// plain and coloured at 80 columns, and the offline run's (120 columns
+    /// is identical and asserted below).
     #[test]
     fn the_report_is_the_ruled_layout() {
-        for width in [80, 120] {
-            insta::assert_snapshot!(
-                format!("ruled-plain-{width}"),
-                example(true, Theme::plain(), false, width)
-            );
-            insta::assert_snapshot!(
-                format!("ruled-colour-{width}"),
-                example(true, truecolor(), true, width).replace('\x1b', "␛")
-            );
-            insta::assert_snapshot!(
-                format!("ruled-offline-plain-{width}"),
-                example(false, Theme::plain(), false, width)
-            );
-            insta::assert_snapshot!(
-                format!("ruled-offline-colour-{width}"),
-                example(false, truecolor(), true, width).replace('\x1b', "␛")
+        let cases = [
+            (
+                "ruled-plain-80",
+                example(true, Theme::plain(), false, 80),
+                example(true, Theme::plain(), false, 120),
+            ),
+            (
+                "ruled-colour-80",
+                example(true, truecolor(), true, 80).replace('\x1b', "␛"),
+                example(true, truecolor(), true, 120).replace('\x1b', "␛"),
+            ),
+            (
+                "ruled-offline-plain-80",
+                example(false, Theme::plain(), false, 80),
+                example(false, Theme::plain(), false, 120),
+            ),
+            (
+                "ruled-offline-colour-80",
+                example(false, truecolor(), true, 80).replace('\x1b', "␛"),
+                example(false, truecolor(), true, 120).replace('\x1b', "␛"),
+            ),
+        ];
+        for (name, narrow, wide) in cases {
+            insta::assert_snapshot!(name, narrow);
+            assert_eq!(
+                wide, narrow,
+                "{name}: 120-column output should match 80-column"
             );
         }
     }
@@ -1778,17 +1788,22 @@ mod tests {
             ),
             ("disk-1-interrupted", Live::Disk(vec![Some(800.0)]), true),
         ];
-        for width in [80, 120] {
-            for (name, live, interrupted) in &states {
-                insta::assert_snapshot!(
-                    format!("live-{name}-{width}"),
-                    live.text(
-                        &frame(width, *interrupted),
-                        &Theme::plain(),
-                        example_layout(width)
-                    )
-                );
-            }
+        for (name, live, interrupted) in &states {
+            let narrow = live.text(
+                &frame(80, *interrupted),
+                &Theme::plain(),
+                example_layout(80),
+            );
+            let wide = live.text(
+                &frame(120, *interrupted),
+                &Theme::plain(),
+                example_layout(120),
+            );
+            insta::assert_snapshot!(format!("live-{name}-80"), narrow);
+            assert_eq!(
+                wide, narrow,
+                "live-{name}: 120-column output should match 80-column"
+            );
         }
         assert_eq!(
             Live::Nothing.text(&frame(80, false), &Theme::plain(), Layout::default()),

@@ -68,8 +68,9 @@ bollard = "=0.22.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 # The fake Engine API for tests only (sb-docker's `testing` feature).
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1", "json"] }
-# axum's testing pattern for the fake's own tests (`ServiceExt::oneshot`).
-tower = { version = "0.5.3", default-features = false, features = ["util"] }
+# Property-based and stateful tests for parsers, quoting, limits and state
+# machines (ADR-040; tests only, minimal `std` feature).
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # The test fakes' handler panics, caught as an answer naming the panic
 # (sb-docker's `testing`); a copy beside the 0.6 reqwest brings.
 tower-http = { version = "0.7.0", default-features = false, features = ["catch-panic"] }

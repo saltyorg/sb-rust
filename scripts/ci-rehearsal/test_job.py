@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import job
 
 CI = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+RELEASE = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release.yml"
 
 
 class Expressions(unittest.TestCase):
@@ -153,8 +154,42 @@ class Workflow(unittest.TestCase):
                 "github": {"base_ref": "", "token": job.NO_TOKEN},
                 "runner": {"os": "Linux"},
                 "env": {},
+                "steps": {"released": {"outputs": {"released": "no"}}},
             }
             for step in task["steps"]:
+                with self.subTest(
+                    label=label, step=step.get("name") or step.get("uses")
+                ):
+                    self.assertTrue(("run" in step) != ("uses" in step))
+                    if "uses" in step:
+                        _, _, ref = job.uses_parts(step["uses"])
+                        self.assertRegex(ref, r"^[0-9a-f]{40}$")
+                    else:
+                        job.shell_argv(step.get("shell") or shell, Path("/x.sh"))
+                    job.interpolate(step.get("name", ""), ctx)
+                    for value in (step.get("env") or {}).values():
+                        job.interpolate(value, ctx)
+                    job.condition(step.get("if"), ctx, "failure")
+
+    def test_release_yml_containers_steps_are_ones_the_rehearsal_runs(self) -> None:
+        # release.yml's containers job is rehearsed by ci-rehearsal.sh --containers:
+        # job_of and every runner/step must remain readable by job.py.
+        data = job.load(RELEASE)
+        containers = job.job_of(data, "containers")
+        shell = ((data.get("defaults") or {}).get("run") or {}).get("shell")
+        for label, combo in job.runners(data, "containers"):
+            ctx = {
+                "matrix": combo,
+                "github": {
+                    "base_ref": "",
+                    "ref_name": "0.0.0-rehearsal",
+                    "token": job.NO_TOKEN,
+                },
+                "runner": {"os": "Linux"},
+                "env": {},
+                "steps": {"released": {"outputs": {"released": "no"}}},
+            }
+            for step in containers["steps"]:
                 with self.subTest(
                     label=label, step=step.get("name") or step.get("uses")
                 ):

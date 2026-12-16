@@ -153,6 +153,7 @@ insta.workspace = true
 # The announcement gate's run-log records, read back (as sb-config's
 # facts_log test).
 tracing-subscriber.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

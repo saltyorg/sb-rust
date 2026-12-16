@@ -83,5 +83,5 @@ leak-timeout = { period = "500ms", result = "fail" }
 journal-follow = { max-threads = 2 }
 
 [[profile.default.overrides]]
-filter = '(package(sb) & binary(logs) & !test(/^logs_containers::/)) | (package(sb-tui) & test(/^source::journal::tests::/))'
+filter = '(package(sb) & binary(release_e2e) & test(/^logs::/)) | (package(sb-tui) & test(/^source::journal::tests::/))'
 test-group = 'journal-follow'

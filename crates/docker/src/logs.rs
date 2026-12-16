@@ -1926,4 +1926,96 @@ mod tests {
             .expect("older");
         assert_eq!(shown(&before.lines), shown(&all[..all.len() - 4]));
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: 64,
+            failure_persistence: None,
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+
+        /// Arbitrary interleaved stdout/stderr/tty chunks (including split
+        /// chunks without trailing `\n` and repeated timestamps) produce
+        /// strictly unique, per-timestamp sequential `(time_ns, ordinal)`
+        /// positions, and `cut_times` flags every boundary timestamp or
+        /// incomplete-stream transition (ADR-040).
+        #[test]
+        fn lines_and_cut_times_preserve_unique_positions_under_interleaving(
+            entries in proptest::collection::vec(
+                (0_u8..4_u8, 0_u8..3_u8, proptest::bool::ANY, 1_usize..40_usize),
+                2..40,
+            ),
+            tail_n in 1_usize..20_usize,
+        ) {
+            let mut lines = Lines::default();
+            let mut all = Vec::new();
+            let mut ts = 1_760_000_000_i64;
+            for (delta_bucket, stream_kind, terminated, len) in entries {
+                // Bucket 0 repeats the exact same timestamp (modeling >16 KiB
+                // split parts or same-ns writes); 1..3 advance it.
+                ts += i64::from(delta_bucket);
+                let stamp = Timestamp::from_second(ts).expect("ts").to_string();
+                let body = "x".repeat(len);
+                let suffix = if terminated { "\n" } else { "" };
+                let msg = format!("{stamp} {body}{suffix}").into_bytes();
+                let out = match stream_kind {
+                    0 => LogOutput::StdOut { message: msg.into() },
+                    1 => LogOutput::StdErr { message: msg.into() },
+                    _ => LogOutput::Console { message: msg.into() },
+                };
+                all.extend(lines.push(out));
+            }
+            all.extend(lines.finish());
+
+            // Every assigned (time_ns, ordinal) is globally unique and ordinals
+            // within each timestamp increment sequentially from 0.
+            let mut next_ordinal: std::collections::BTreeMap<i128, u32> =
+                std::collections::BTreeMap::new();
+            for line in &all {
+                let expected_ord = next_ordinal.entry(line.position.time_ns).or_insert(0);
+                proptest::prop_assert_eq!(
+                    line.position.ordinal,
+                    *expected_ord,
+                    "non-sequential ordinal for {:?} in {:?}",
+                    line.position,
+                    all
+                );
+                *expected_ord += 1;
+            }
+
+            // Tail cut invariants: all counts start at 0, shared boundary
+            // timestamps are always cut, and a clean newline-terminated cut
+            // with strictly newer timestamps produces an empty cut map.
+            let split = all.len().saturating_sub(tail_n);
+            let (before, page) = all.split_at(split);
+            let cuts = cut_times(before, page);
+            proptest::prop_assert!(cuts.values().all(|&count| count == 0));
+
+            let max_before_ts = before.iter().map(|l| l.position.time_ns).max();
+            let all_strictly_newer = max_before_ts
+                .is_none_or(|max_ts| page.iter().all(|l| l.position.time_ns > max_ts));
+            let mut all_streams_clean = true;
+            for line in page {
+                if before.iter().any(|b| b.position.time_ns == line.position.time_ns) {
+                    proptest::prop_assert!(cuts.contains_key(&line.position.time_ns));
+                }
+            }
+            for stream in [LogStream::Stdout, LogStream::Stderr, LogStream::Tty] {
+                if let Some(first) = page.iter().find(|l| l.stream == stream) {
+                    let prev_ended_line = before
+                        .iter()
+                        .rev()
+                        .find(|l| l.stream == stream)
+                        .is_some_and(|l| l.bytes.last() == Some(&b'\n'));
+                    if !prev_ended_line {
+                        all_streams_clean = false;
+                        proptest::prop_assert!(cuts.contains_key(&first.position.time_ns));
+                    }
+                }
+            }
+            if all_strictly_newer && all_streams_clean {
+                proptest::prop_assert!(cuts.is_empty(), "unexpected cuts: {:?}", cuts);
+            }
+        }
+    }
 }

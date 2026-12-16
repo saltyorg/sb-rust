@@ -82,17 +82,8 @@ jobs:
       # (https://github.com/taiki-e/install-action/blob/v2.91.1/README.md, "Inputs").
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152,cargo-deny@0.22.3,hyperfine@2.0.0,zizmor@1.33.1,uv@0.13.15
+          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152,hyperfine@2.0.0,zizmor@1.33.1,uv@0.13.15
           fallback: none
-      # cargo-mutants from crates.io on every runner, as its own docs
-      # install it (https://mutants.rs/installation.html), each crate
-      # checked against the index's checksum, its dependencies at its own
-      # Cargo.lock. Its 27.1.0 release has one Linux build, x86_64 glibc
-      # (https://github.com/taiki-e/install-action/blob/v2.91.1/manifests/cargo-mutants.json),
-      # which needs glibc 2.39 and doesn't start on 22.04's 2.35; there is
-      # no aarch64 one at all.
-      - name: cargo-mutants
-        run: cargo install --locked cargo-mutants --version 27.1.0
       # Python 3.12, which scripts/install-diff-cover.sh and
       # scripts/install-check-jsonschema.sh make diff-cover's and
       # check-jsonschema's environments on, the same on every Ubuntu release.
@@ -155,6 +146,23 @@ jobs:
           sudo --preserve-env=PATH,HOME,CARGO_HOME,RUSTUP_HOME,SB_TEST_ROOT,SB_GATE_MUTATION,GITHUB_ACTIONS \
             env "PATH=$PATH" \
             scripts/check.sh task "$base"
+      # sb-go's build.yml checks, on the untagged release binary check.sh
+      # task already built (target/release/sb): `version --json` has a valid
+      # uv_version, and with no SB_VERSION self-update is disabled. Skipped
+      # when docs-only changes skipped building target/release/sb.
+      - name: Untagged release binary checks
+        if: matrix.runner == 'ubuntu-26.04'
+        run: |
+          if [[ ! -x target/release/sb ]]; then
+            echo "target/release/sb not built (docs-only change); skipping untagged checks"
+            exit 0
+          fi
+          target/release/sb version --json | tee "$RUNNER_TEMP/version.json"
+          jq -e '.uv_version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")' "$RUNNER_TEMP/version.json"
+          jq -e '.channel == "none"' "$RUNNER_TEMP/version.json"
+          out=$(sudo SB_LOG_DIR="$RUNNER_TEMP/sb-log" target/release/sb self-update 2>&1)
+          printf '%s\n' "$out"
+          grep -Fq "Self-update is disabled in this build" <<<"$out"
       # The root run leaves root-owned files where rust-cache's post step,
       # as the runner user, saves from.
       - name: Hand the build back to the runner user
@@ -194,30 +202,3 @@ jobs:
         run: |
           : "${GH_TOKEN:?no token: zizmor would skip its online audits}"
           zizmor --persona=auditor --no-progress .github/
-
-  # sb-go's build.yml checks, on a build made the way releases are but
-  # untagged: `version --json` has a valid uv_version, and with no
-  # SB_VERSION self-update is disabled.
-  untagged:
-    name: untagged build
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain
-        run: rustup toolchain install && rustup show active-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build without SB_VERSION
-        run: cargo build --locked --release -p sb
-      - name: uv_version is a version
-        run: |
-          target/release/sb version --json | tee version.json
-          jq -e '.uv_version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")' version.json
-          jq -e '.channel == "none"' version.json
-      - name: Self-update is disabled
-        run: |
-          out=$(sudo SB_LOG_DIR="$RUNNER_TEMP/sb-log" target/release/sb self-update 2>&1)
-          printf '%s\n' "$out"
-          grep -Fq "Self-update is disabled in this build" <<<"$out"

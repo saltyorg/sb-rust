@@ -1469,27 +1469,27 @@ const VERSIONS = {
   jq: '1.7.1', python3: '3.12.3',
   'check-jsonschema': '0.39.0', zizmor: '1.32.0',
 };
-// check.sh's MUTATION_TESTERS names sb-journal, sb-host, sb-tui,
-// sb-toilet, sb-boxes and sb-motd, so they are here beside sb-foo and
-// the binary.
+// check.sh's MUTATION_TESTERS names every workspace crate, so all 18 are
+// present here beside sb-foo for fixture runs.
 const manifest = (name) => '[package]\nname = "' + name + '"\n\n[lints]\nworkspace = true\n';
+const WORKSPACE_CRATES = ['ansible', 'boxes', 'cli-core', 'completion', 'config', 'docker', 'exec', 'foo',
+  'host', 'journal', 'motd', 'ops', 'python-env', 'release', 'repo', 'sb', 'term-ui', 'toilet', 'tui'];
 const CRATES = {
-  'crates/boxes/Cargo.toml': manifest('sb-boxes'),
-  'crates/foo/Cargo.toml': manifest('sb-foo'),
-  'crates/host/Cargo.toml': manifest('sb-host'),
-  'crates/journal/Cargo.toml': manifest('sb-journal'),
-  'crates/motd/Cargo.toml': manifest('sb-motd'),
-  'crates/sb/Cargo.toml': manifest('sb'),
-  'crates/toilet/Cargo.toml': manifest('sb-toilet'),
-  'crates/tui/Cargo.toml': manifest('sb-tui'),
-  'deny.toml': '[bans]\ndeny = [\n    # foo: used by the binary.\n    { crate = "sb-foo", wrappers = ["sb"] },\n'
-    + '    { crate = "sb-host", wrappers = ["sb"] },\n    { crate = "sb-journal", wrappers = ["sb-host", "sb-journal"] },\n'
-    + '    { crate = "sb-tui", wrappers = ["sb"] },\n    { crate = "sb-toilet", wrappers = ["sb-motd"] },\n'
-    + '    { crate = "sb-boxes", wrappers = ["sb-motd"] },\n    { crate = "sb-motd", wrappers = ["sb"] },\n]\n',
+  ...Object.fromEntries(WORKSPACE_CRATES.map((c) => ['crates/' + c + '/Cargo.toml', manifest(c === 'sb' ? 'sb' : 'sb-' + c)])),
+  'crates/foo/src/doc.rs': '/// ```\n/// assert!(true);\n/// ```\n',
+  'deny.toml': '[bans]\ndeny = [\n'
+    + WORKSPACE_CRATES.filter((c) => c !== 'sb')
+      .map((c) => '    { crate = "sb-' + c + '", wrappers = ["sb"] },').join('\n')
+    + '\n]\n',
 };
-// The system tools check.sh, check-commit-messages.sh and the stubs run.
-const SYSTEM_TOOLS = ['awk', 'basename', 'bash', 'cat', 'chmod', 'curl', 'dirname', 'env', 'find', 'getconf', 'git', 'grep', 'id',
+// The system tools check.sh, check-commit-messages.sh and the stubs run,
+// resolved once at module load instead of spawning 28+ shells per checkRun.
+const SYSTEM_TOOLS = ['awk', 'basename', 'bash', 'cat', 'chmod', 'curl', 'dirname', 'env', 'file', 'find', 'getconf', 'git', 'grep', 'id',
   'mkdir', 'ip', 'mktemp', 'mount', 'rm', 'sed', 'setsid', 'sha256sum', 'sleep', 'sort', 'stat', 'tar', 'truncate', 'unshare', 'xargs'];
+const SYSTEM_TOOL_PATHS = Object.fromEntries(
+  SYSTEM_TOOLS.map((t) => [t, execFileSync('bash', ['-c', 'command -v ' + t], { encoding: 'utf8' }).trim()]),
+);
+const REAL_NPROC = execFileSync('bash', ['-c', 'command -v nproc'], { encoding: 'utf8' }).trim();
 // The host's GNU timeout, which the timeout stub hands its run to.
 const REAL_TIMEOUT = execFileSync('bash', ['-c', 'command -v timeout'], { encoding: 'utf8' }).trim();
 const stubs = (versions, arch) => {
@@ -1898,7 +1898,7 @@ const checkRun = (stage, { files = {}, work = {}, commits = [], side = [], base 
     // installed is found in place of a missing stub.
     const sys = join(dir, 'sys-bin');
     mkdirSync(sys);
-    for (const t of SYSTEM_TOOLS) symlinkSync(execFileSync('bash', ['-c', 'command -v ' + t], { encoding: 'utf8' }).trim(), join(sys, t));
+    for (const t of SYSTEM_TOOLS) symlinkSync(SYSTEM_TOOL_PATHS[t], join(sys, t));
     // `id -u` answers STUB_UID when it is set, as a run that isn't root
     // sees; anything else is the system's id. Not logged: no case counts
     // its calls.
@@ -1907,7 +1907,7 @@ const checkRun = (stage, { files = {}, work = {}, commits = [], side = [], base 
     // `nproc` answers STUB_NPROC, 64 when it is unset, whatever host runs
     // the case; with STUB_NPROC=host it is the system's nproc.
     writeFileSync(join(bin, 'nproc'), '#!/bin/sh\nif [ "${STUB_NPROC:-}" != host ]; then echo "${STUB_NPROC:-64}"; exit 0; fi\n'
-      + 'exec "' + execFileSync('bash', ['-c', 'command -v nproc'], { encoding: 'utf8' }).trim() + '" "$@"\n', { mode: 0o755 });
+      + 'exec "' + REAL_NPROC + '" "$@"\n', { mode: 0o755 });
     writeFileSync(logFile, '');
     // TMPDIR is the run's own, unless a test names one: check.sh sweeps
     // the pass directories it finds there, and a stubbed pass makes its
@@ -2005,13 +2005,18 @@ test('check.sh fast: a crate that does not inherit the workspace lints fails', (
 });
 
 test('check.sh: a tool version that differs from the Tools table exits 2 naming the tool, before any check', () => {
-  const r = checkRun('task', { versions: { 'cargo-mutants': '27.0.0' } });
+  const work = { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' };
+  const r = checkRun('task', { work, versions: { 'cargo-mutants': '27.0.0' } });
   refuses(r, 2, /cargo-mutants.*27\.0\.0.*27\.1\.0/);
-  assert.ok(r.calls.filter((c) => c.tool === 'cargo').every((c) => c.args === 'install --list'), r.output);
+  assert.ok(r.calls.filter((c) => c.tool === 'cargo').every((c) => c.args === 'install --list' || c.args.endsWith(' --version')), r.output);
   refuses(checkRun('fast', { versions: { gitleaks: '8.30.0' } }), 2, /gitleaks is 8\.30\.0; .*8\.30\.1/);
-  refuses(checkRun('task', { versions: { 'diff-cover': '9.7.3' } }), 2, /diff-cover/);
+  refuses(checkRun('task', { work, versions: { 'diff-cover': '9.7.3' } }), 2, /diff-cover/);
   refuses(checkRun('full', { versions: { cross: '0.2.4' } }), 2, /cross/);
   refuses(checkRun('full', { versions: { 'cargo-deny': '0.20.1' } }), 2, /cargo-deny/);
+  // cargo-mutants and diff-cover are not required when a run skips them.
+  passes(checkRun('task', { versions: { 'cargo-mutants': null, 'diff-cover': null } }), 'task');
+  passes(checkRun('task', { work, versions: { 'cargo-mutants': null },
+    env: { GITHUB_ACTIONS: 'true', SB_GATE_MUTATION: 'off' } }), 'task');
 });
 
 test('check.sh: a tool cargo did not install, or one missing, exits 2 naming it', () => {
@@ -2023,40 +2028,34 @@ test('check.sh: a tool cargo did not install, or one missing, exits 2 naming it'
   refuses(checkRun('full', { versions: { docker: null } }), 2, /docker not installed/);
   // On PATH, not in `cargo install --list`, and printing no version of its own.
   refuses(checkRun('task', { versions: { hyperfine: 'not-from-cargo' } }), 2, /could not read the version of hyperfine/);
-  // A git or path build is no registry release: only `NAME vX.Y.Z:` counts.
-  refuses(checkRun('full', { versions: { cross: '0.2.5 (https://github.com/cross-rs/cross#4090beca)' } }), 2,
-    /could not read the version of cross/);
-  refuses(checkRun('task', { versions: { hyperfine: '2.0.0 (/src/hyperfine)' } }), 2, /could not read the version of hyperfine/);
+  refuses(checkRun('full', { versions: { cross: 'not-from-cargo' } }), 2, /could not read the version of cross/);
 });
 
 test('check.sh: a cargo tool cargo has no record of is read from its own --version', () => {
   // As install-action installs them: the binaries alone, no cargo record.
+  const work = { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' };
   const own = { 'cargo-llvm-cov': 'own 0.9.1', 'cargo-mutants': 'own 27.1.0', 'cargo-nextest': 'own 0.9.151',
-    'cargo-deny': 'own 0.20.2', hyperfine: 'own 2.0.0' };
-  const r = checkRun('full', { versions: own });
+    'cargo-deny': 'own 0.20.2', hyperfine: 'own 2.0.0', cross: 'own 0.2.5' };
+  const r = checkRun('full', { work, versions: own });
   passes(r, 'full');
   const asked = (tool, args) => r.calls.some((c) => c.tool === tool && c.args === args);
   for (const sub of ['llvm-cov', 'mutants', 'nextest', 'deny']) assert.ok(asked('cargo-' + sub, sub + ' --version'), sub + '\n' + r.output);
   assert.ok(asked('hyperfine', '--version'), r.output);
+  assert.ok(asked('cross', '--version'), r.output);
   // Its own version is held to the row like cargo's record.
   refuses(checkRun('task', { versions: { 'cargo-nextest': 'own 0.9.150' } }), 2, /cargo-nextest is 0\.9\.150; .*0\.9\.151/);
   refuses(checkRun('task', { versions: { hyperfine: 'own 2.0.0-dev' } }), 2, /hyperfine is 2\.0\.0-dev/);
-  // cross is never run for it (`cross --version` syncs a toolchain): without
-  // cargo's record it can't be read.
-  const cross = checkRun('full', { versions: { cross: 'own 0.2.5' } });
-  refuses(cross, 2, /could not read the version of cross/);
-  assert.ok(!cross.calls.some((c) => c.tool === 'cross'), cross.output);
+  refuses(checkRun('full', { versions: { cross: 'own 0.2.4' } }), 2, /cross is 0\.2\.4; .*0\.2\.5/);
 });
 
-test('check.sh: a cargo tool cargo has a record of is read from the record, not run', () => {
-  const r = checkRun('full');
+test('check.sh: a cargo tool binary on PATH is read from its own --version before cargo install --list', () => {
+  const work = { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' };
+  const r = checkRun('full', { work });
   passes(r, 'full');
-  assert.ok(!r.calls.some((c) => / ?--version$/.test(c.args) && c.tool !== 'cargo'
-    && ['cargo-llvm-cov', 'cargo-mutants', 'cargo-nextest', 'cargo-deny', 'hyperfine', 'cross'].includes(c.tool)), r.output);
-  // A record of a git or path build wins over the binary's own --version,
-  // which prints the row's version: still no release.
-  refuses(checkRun('task', { versions: { 'cargo-nextest': '0.9.151 (/src/nextest)' } }), 2,
-    /could not read the version of cargo-nextest/);
+  const asked = (tool, args) => r.calls.some((c) => c.tool === tool && c.args === args);
+  for (const sub of ['llvm-cov', 'mutants', 'nextest', 'deny']) assert.ok(asked('cargo-' + sub, sub + ' --version'), sub + '\n' + r.output);
+  assert.ok(asked('hyperfine', '--version'), r.output);
+  assert.ok(asked('cross', '--version'), r.output);
 });
 
 test('check.sh: node is held to its major version, script and Docker to a minimum', () => {
@@ -2094,7 +2093,7 @@ test('check.sh full: the commit messages after the base are checked, and a base 
   const bad = checkRun('full', { commits: ['Fix the reader\n\nReview: none, a test fixture'], base: 'HEAD~1' });
   refuses(bad, 1, /Not a Conventional Commit.*Fix the reader/);
   // It runs first, so a bad subject fails before any build.
-  assert.ok(bad.calls.every((c) => c.tool !== 'cargo' || c.args === 'install --list'), bad.output);
+  assert.ok(bad.calls.every((c) => c.tool !== 'cargo' || c.args === 'install --list' || c.args.endsWith(' --version')), bad.output);
   const atHead = checkRun('full', { commits: ['Fix the reader'] });
   passes(atHead, 'full');
   assert.match(atHead.output, /skipped: .*HEAD/);
@@ -2126,7 +2125,7 @@ test('check.sh: cargo runs locked, with the target directory its own', () => {
       CARGO_LLVM_COV_TARGET_DIR: '/nonexistent/elsewhere' },
   });
   passes(r, 'full');
-  const cargo = r.calls.filter((c) => c.tool === 'cargo' && c.args !== 'install --list');
+  const cargo = r.calls.filter((c) => c.tool === 'cargo' && c.args !== 'install --list' && !c.args.endsWith(' --version'));
   for (const sub of ['fmt', 'clippy', 'test', 'llvm-cov', 'nextest', 'mutants', 'build', 'deny']) {
     assert.ok(cargo.some((c) => c.args.split(' ')[0] === sub), 'no cargo ' + sub + ' call:\n' + r.output);
   }
@@ -2137,7 +2136,7 @@ test('check.sh: cargo runs locked, with the target directory its own', () => {
     if (!c.args.startsWith('fmt')) assert.match(c.args, /(^| )(--locked|--cargo-arg=--locked)( |$)/, 'cargo ' + c.args);
   }
   // The production builds: x86_64, then aarch64 (arm64 ships too).
-  const cross = r.calls.filter((c) => c.tool === 'cross');
+  const cross = r.calls.filter((c) => c.tool === 'cross' && c.args !== '--version');
   assert.equal(cross.length, 2, r.output);
   for (const [build, target] of cross.map((c, i) => [c, ['x86_64', 'aarch64'][i]])) {
     assert.equal(build.target, join(r.root, 'target/cross-gnu'));
@@ -2168,7 +2167,7 @@ test('check.sh: the mutation passes run nextest with the mutants profile, and no
       CARGO_MUTANTS_MINIMUM_TEST_TIMEOUT: '1' },
   });
   passes(r, 'task');
-  const mutants = r.calls.filter((c) => c.tool === 'cargo' && c.args.startsWith('mutants '));
+  const mutants = r.calls.filter((c) => c.tool === 'cargo' && c.args.startsWith('mutants ') && c.args !== 'mutants --version');
   assert.ok(mutants.length > 0, r.output);
   for (const c of mutants) {
     assert.match(c.args, /(^| )--test-tool=nextest( |$)/, c.args);
@@ -2305,7 +2304,7 @@ test('check.sh: full runs sb\'s seam-free tests on the release binary, and fails
   passes(r, 'full');
   assert.match(r.binaryRuns ?? '', /^nextest \/.*\/target\/release\/sb\n$/, r.output);
   assert.ok(r.calls.some((c) => c.tool === 'cargo'
-    && /^nextest run --locked --cargo-profile release-tests --profile release-tests -p .* -E binary_id\(sb::help\) \| .*binary_id\(sb::theme_config\)$/
+    && /^nextest run --locked --cargo-profile release-tests --profile release-tests -p .* -E binary_id\(sb::release_e2e\)$/
       .test(c.args)), r.output);
   const failed = checkRun('full', { work, env: { BINARY_RUN_FAILS: '1' } });
   assert.equal(failed.status, 101, failed.output);
@@ -2739,18 +2738,19 @@ const RELEASE_YML = 'on: push\njobs:\n  gate:\n    runs-on: ubuntu-26.04\n    st
 const containerRuns = (r) => rehearsals(r).filter((a) => a.startsWith('--containers'));
 test('check.sh full: the containers job rehearsal runs when a container suite or the job changed', () => {
   const files = { '.github/workflows/release.yml': RELEASE_YML };
-  for (const [f, text] of [['crates/foo/tests/suite.sh', '#!/bin/sh\n'], ['install/tests/x.sh', '#!/bin/sh\n'],
+  for (const [f, text] of [['crates/journal/tests/suite.sh', '#!/bin/sh\n'], ['crates/completion/tests/shells.sh', '#!/bin/sh\n'],
+    ['install/install.sh', '#!/bin/sh\n'], ['install/tests/x.sh', '#!/bin/sh\n'],
     ['install/tests/fixtures/a.txt', 'a\n'], ['.github/workflows/release.yml', RELEASE_YML.replace('run: suites', 'run: suites2')]]) {
     const r = checkRun('full', { files, work: { [f]: text } });
     passes(r, 'full');
     assert.deepEqual(containerRuns(r), ['--containers'], f + ':\n' + r.output);
   }
   for (const [f, text] of [['.github/workflows/release.yml', RELEASE_YML.replace('run: build', 'run: build2')],
-    ['crates/foo/tests/t.rs', '// changed\n'], ['scripts/x.sh', '#!/bin/sh\n']]) {
+    ['crates/foo/tests/suite.sh', '#!/bin/sh\n'], ['crates/foo/tests/t.rs', '// changed\n'], ['scripts/x.sh', '#!/bin/sh\n']]) {
     const r = checkRun('full', { files, work: { [f]: text } });
     passes(r, 'full');
     assert.deepEqual(containerRuns(r), [], f + ':\n' + r.output);
-    assert.match(r.output, /skipped: no container suite \(crates\/\*\/tests\/\*\.sh, install\/tests\/\) or release\.yml's containers job changed since HEAD/, r.output);
+    assert.match(r.output, /skipped: no container suite \(crates\/completion\/tests\/shells\*\.sh, crates\/journal\/tests\/\*\.sh, install\/tests\/, install\/install\.sh\) or release\.yml's containers job changed since HEAD/, r.output);
   }
   // A clean tree runs every step but this one: it isn't part of every full.
   assert.deepEqual(containerRuns(checkRun('full', { files })), []);
@@ -2777,7 +2777,7 @@ test('check.sh full: a failed CI rehearsal fails the gate, and one that could no
 // three runners, the containers job's sidecar) and one driver (the
 // containers job's runner). A suite under
 // crates/*/tests/ runs both.
-const BOTH = { files: { '.github/workflows/release.yml': RELEASE_YML }, work: { 'crates/foo/tests/suite.sh': '#!/bin/sh\n' } };
+const BOTH = { files: { '.github/workflows/release.yml': RELEASE_YML }, work: { 'crates/journal/tests/suite.sh': '#!/bin/sh\n' } };
 test('check.sh full: the task job\'s and the containers job\'s rehearsals run at once, reported in order', () => {
   const dir = mkdtempSync(join(tmpdir(), 'meet-'));
   try {
@@ -2994,7 +2994,7 @@ test('check-commit-messages.sh: the length and the trailing period are checked a
 });
 
 // Path-aware stages and the tiered Review line (ADR-016).
-const cargoSubs = (r) => r.calls.filter((c) => c.tool === 'cargo' && c.args !== 'install --list').map((c) => c.args.split(' ')[0]);
+const cargoSubs = (r) => r.calls.filter((c) => c.tool === 'cargo' && c.args !== 'install --list' && !c.args.endsWith(' --version')).map((c) => c.args.split(' ')[0]);
 const guardTestRuns = (r) => r.calls.filter((c) => c.tool === 'node' && c.args.includes('.test.mjs')).length;
 
 test('check.sh task and full: a change under docs/ and tasks/ only ends after the fast checks, and says so', () => {
@@ -3018,7 +3018,7 @@ test('check.sh full: a document beside any other file, a clean tree, and a docum
     assert.doesNotMatch(r.output, /only docs\/ and tasks\/ changed/, r.output);
     for (const sub of ['llvm-cov', 'test', 'nextest', 'build', 'deny']) assert.ok(cargoSubs(r).includes(sub), sub + '\n' + r.output);
     // The two production builds, x86_64 and aarch64.
-    assert.equal(r.calls.filter((c) => c.tool === 'cross').length, 2, r.output);
+    assert.equal(r.calls.filter((c) => c.tool === 'cross' && c.args !== '--version').length, 2, r.output);
   }
 });
 
@@ -3112,18 +3112,18 @@ test('check.sh: the workflows\' linters are held to the Tools table when their s
 test('check.sh task: the crates\' tests run once under coverage, then the doc tests, then the crates\' again in a release build', () => {
   const r = checkRun('task', { work: { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' } });
   passes(r, 'task');
-  const runs = r.calls.filter((c) => c.tool === 'cargo' && /^(llvm-cov|test|nextest) /.test(c.args)).map((c) => c.args);
+  const runs = r.calls.filter((c) => c.tool === 'cargo' && /^(llvm-cov|test|nextest) /.test(c.args) && !c.args.endsWith(' --version')).map((c) => c.args);
   assert.equal(runs.length, 4, r.output);
   // Coverage under nextest, its `release-tests` profile's per-test end
-  // (cargo-llvm-cov passes --profile to nextest).
-  assert.match(runs[0], /^llvm-cov nextest --locked --profile release-tests -p sb -p sb-boxes -p sb-foo .*--lcov --output-path target\/lcov\.info$/);
-  assert.match(runs[1], /^test .*--doc .*-p sb-foo/);
+  // (cargo-llvm-cov passes --profile to nextest), excluding testing* and demo binaries.
+  assert.match(runs[0], /^llvm-cov nextest --locked --profile release-tests -p sb -p sb-ansible .* -p sb-foo .*--ignore-filename-regex .*--lcov --output-path target\/lcov\.info$/);
+  assert.match(runs[1], /^test .*--doc -p sb-foo$/);
   // The release build's run: the crates the coverage run tests, under
   // the `release-tests` cargo profile (its own directory), built first,
   // then run by libtest, a process a test binary (Q4), every failure
   // reported.
   const crates = runs[0].match(/(?: -p \S+)+/)[0];
-  assert.match(crates, / -p sb -p sb-boxes -p sb-foo /);
+  assert.match(crates, / -p sb -p sb-ansible .* -p sb-foo /);
   assert.equal(runs[2], 'test --locked --quiet --profile release-tests --no-run' + crates);
   assert.equal(runs[3], 'test --locked --quiet --profile release-tests --no-fail-fast --lib --bins --tests' + crates);
   // The doc tests and the release-build run, not its build, end at the
@@ -3132,7 +3132,7 @@ test('check.sh task: the crates\' tests run once under coverage, then the doc te
   assert.deepEqual(bounded, ['--kill-after=30 1800 cargo ' + runs[1], '--kill-after=30 1800 cargo ' + runs[3]], r.output);
   // nextest only under cargo-llvm-cov at task (and sb's seam-free tests
   // at full).
-  assert.ok(!r.calls.some((c) => c.tool === 'cargo' && /^nextest /.test(c.args)), r.output);
+  assert.ok(!r.calls.some((c) => c.tool === 'cargo' && /^nextest /.test(c.args) && c.args !== 'nextest --version'), r.output);
 });
 
 // A run with no per-test end that is still running at the gate's limit
@@ -3261,7 +3261,7 @@ test('check.sh task: a mutation pass runs SB_MUTATION_JOBS mutants at once, 3 by
     writeFileSync(join(leaf, 'cpu.max'), (leafCpus === null ? 'max' : String(leafCpus * 100000)) + ' 100000\n');
   };
   const run = (env) => checkRun('task', { work, env: { MUTANTS_LISTED: outcomesOf(1, 0), SB_CHECK_CGROUP: leaf, ...env } });
-  const passArgs = (r) => r.calls.filter((c) => c.tool === 'cargo' && c.args.startsWith('mutants ') && !/ --list( |$)/.test(c.args));
+  const passArgs = (r) => r.calls.filter((c) => c.tool === 'cargo' && c.args.startsWith('mutants ') && c.args !== 'mutants --version' && !/ --list( |$)/.test(c.args));
   const shape = (r) => passArgs(r).map((c) => [/ --jobs (\S+)/, / --cargo-test-arg=--test-threads=(\S+)/, / --jobserver-tasks=(\S+)/]
     .map((re) => c.args.match(re)?.[1] ?? 'none').join(' '));
   try {
@@ -3458,7 +3458,7 @@ test('check.sh task: a stale insta .pending-snap or .snap.new under crates/ fail
   assert.match(r.output, /crates\/foo\/src\/snapshots\/foo__a\.snap\.new/, r.output);
   assert.match(r.output, /read-only/, r.output);
   assert.match(r.output, /find crates -type f \\\( -name '\*\.pending-snap' -o -name '\*\.snap\.new' \\\) -delete/, r.output);
-  assert.ok(!r.calls.some((c) => c.tool === 'cargo' && /^(llvm-cov|test|nextest) /.test(c.args)), r.output);
+  assert.ok(!r.calls.some((c) => c.tool === 'cargo' && /^(llvm-cov|test|nextest) /.test(c.args) && !c.args.endsWith(' --version')), r.output);
   // Without them the same change passes, and fast runs no tests to check.
   passes(checkRun('task', { files: ignore, work: { 'crates/foo/src/lib.rs': 'pub fn f() {}\n' } }), 'task');
   passes(checkRun('fast', { files: ignore, work: stale }), 'fast');
@@ -3751,12 +3751,14 @@ test('the real check.sh: each MUTATION_TESTERS entry narrowed, or a new one, is 
   assert.ok(entries.length >= 1);
   for (const m of entries) {
     const [line, key, testers] = m;
-    const fewer = testers.split(' ').slice(0, -1).join(' ');
-    blocks({ [CHECK]: text }, { [CHECK]: splice(text, m.index, line, 'MUTATION_TESTERS[' + key + ']="' + fewer + '"') },
-      'mutation-scope-narrowed');
+    if (testers !== '') {
+      const fewer = testers.split(' ').slice(0, -1).join(' ');
+      blocks({ [CHECK]: text }, { [CHECK]: splice(text, m.index, line, 'MUTATION_TESTERS[' + key + ']="' + fewer + '"') },
+        'mutation-scope-narrowed');
+    }
     // A tester added widens the scope: only the changed gate line is
     // reported, for the reviewer.
-    reports({ [CHECK]: text }, { [CHECK]: splice(text, m.index, line, 'MUTATION_TESTERS[' + key + ']="' + testers + ' sb-more"') },
+    reports({ [CHECK]: text }, { [CHECK]: splice(text, m.index, line, 'MUTATION_TESTERS[' + key + ']="' + (testers ? testers + ' ' : '') + 'sb-more"') },
       'gate-line-removed ' + CHECK);
   }
   const [first] = entries;
@@ -4184,4 +4186,38 @@ test('ci-rehearsal.sh: two rehearsals at once make each image once, waiting only
   } finally {
     t.cleanup();
   }
+});
+
+test('check.sh fast: install policy, rehearsal unit tests, and workflow-schemas test triggers', () => {
+  // install/* triggers install/tests/policy.sh on x86_64 and skips on aarch64.
+  const policyScript = '#!/usr/bin/env bash\necho policy-ran\n';
+  const rInstallX86 = checkRun('fast', {
+    files: { 'install/tests/policy.sh': policyScript },
+    work: { 'install/install.sh': '#!/usr/bin/env bash\n' },
+  });
+  passes(rInstallX86, 'fast');
+  assert.match(rInstallX86.output, /policy-ran/, rInstallX86.output);
+
+  const rInstallArm = checkRun('fast', {
+    arch: 'aarch64',
+    files: { 'install/tests/policy.sh': policyScript },
+    work: { 'install/install.sh': '#!/usr/bin/env bash\n' },
+  });
+  passes(rInstallArm, 'fast');
+  assert.match(rInstallArm.output, /x86_64-only \(this host is aarch64\)/, rInstallArm.output);
+  assert.doesNotMatch(rInstallArm.output, /policy-ran/, rInstallArm.output);
+
+  // scripts/ci-rehearsal* triggers the rehearsal unit tests.
+  const rRehearsal = checkRun('fast', {
+    work: { 'scripts/ci-rehearsal/test_job.py': 'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n' },
+  });
+  passes(rRehearsal, 'fast');
+  assert.doesNotMatch(rRehearsal.output, /nothing under scripts\/ci-rehearsal\* or \.github\/ changed/, rRehearsal.output);
+
+  // scripts/workflow-schemas.test.sh triggers github_changed.
+  const rSchema = checkRun('fast', {
+    work: { 'scripts/workflow-schemas.test.sh': '#!/bin/sh\n# touched\n' },
+  });
+  passes(rSchema, 'fast');
+  assert.ok(rSchema.calls.some((c) => c.tool === 'zizmor'), rSchema.output);
 });

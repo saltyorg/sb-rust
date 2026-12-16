@@ -3720,3 +3720,123 @@ fn home_away_from_more_than_the_caps_matches_keeps_the_cap() {
         h.header()
     );
 }
+
+#[derive(Clone, Debug)]
+enum ViewerAction {
+    Home,
+    End,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    ToggleFollow,
+    Search,
+    NextMatch,
+    PrevMatch,
+    ClearSearch,
+    DeliverTail { count: u64, more: bool },
+    DeliverFollowed { count: u64 },
+    DeliverOlder { count: u64, more: bool },
+}
+
+fn viewer_action_strategy() -> impl proptest::strategy::Strategy<Value = ViewerAction> {
+    use proptest::prelude::*;
+    prop_oneof![
+        Just(ViewerAction::Home),
+        Just(ViewerAction::End),
+        Just(ViewerAction::Up),
+        Just(ViewerAction::Down),
+        Just(ViewerAction::PageUp),
+        Just(ViewerAction::PageDown),
+        Just(ViewerAction::ToggleFollow),
+        Just(ViewerAction::Search),
+        Just(ViewerAction::NextMatch),
+        Just(ViewerAction::PrevMatch),
+        Just(ViewerAction::ClearSearch),
+        (1_u64..12_u64, any::<bool>())
+            .prop_map(|(count, more)| ViewerAction::DeliverTail { count, more }),
+        (1_u64..6_u64).prop_map(|count| ViewerAction::DeliverFollowed { count }),
+        (1_u64..8_u64, any::<bool>())
+            .prop_map(|(count, more)| ViewerAction::DeliverOlder { count, more }),
+    ]
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: 48,
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// Random sequences of navigation, follow, search and source delivery
+    /// events keep buffer caps, match caps and rendering invariants intact
+    /// after every step (ADR-040).
+    #[test]
+    fn stateful_viewer_actions_preserve_bounds_and_never_panic(
+        actions in proptest::collection::vec(viewer_action_strategy(), 1..40),
+    ) {
+        let limits = Limits {
+            entries: 32,
+            bytes: 4096,
+        };
+        let mut h = open(80, 10, limits);
+        let mut next_seq: u64 = 100;
+        let mut oldest_seq: u64 = 100;
+
+        for action in actions {
+            match action {
+                ViewerAction::Home => { h.key(KeyCode::Home); }
+                ViewerAction::End => { h.key(KeyCode::End); }
+                ViewerAction::Up => { h.key(KeyCode::Up); }
+                ViewerAction::Down => { h.key(KeyCode::Down); }
+                ViewerAction::PageUp => { h.key(KeyCode::PageUp); }
+                ViewerAction::PageDown => { h.key(KeyCode::PageDown); }
+                ViewerAction::ToggleFollow => { h.key(KeyCode::Char('f')); }
+                ViewerAction::Search => { h.search("m"); }
+                ViewerAction::NextMatch => { h.key(KeyCode::Char('n')); }
+                ViewerAction::PrevMatch => { h.key(KeyCode::Char('N')); }
+                ViewerAction::ClearSearch => { h.key(KeyCode::Esc); }
+                ViewerAction::DeliverTail { count, more } => {
+                    let start = next_seq;
+                    next_seq += count;
+                    oldest_seq = start;
+                    h.send(tail(start..next_seq, more));
+                }
+                ViewerAction::DeliverFollowed { count } => {
+                    let start = next_seq;
+                    next_seq += count;
+                    let batch: Vec<_> = (start..next_seq).map(|i| line(i, &format!("m{i}"))).collect();
+                    h.send(Event::Followed(batch));
+                }
+                ViewerAction::DeliverOlder { count, more } => {
+                    if oldest_seq >= count {
+                        let end = oldest_seq;
+                        oldest_seq -= count;
+                        h.send(older(oldest_seq..end, more));
+                    }
+                }
+            }
+            // Buffer limits always hold.
+            proptest::prop_assert!(
+                h.viewer.entries.len() <= limits.entries,
+                "entries {} exceeded limit {}",
+                h.viewer.entries.len(),
+                limits.entries
+            );
+            proptest::prop_assert!(
+                h.viewer.bytes <= limits.bytes,
+                "bytes {} exceeded limit {}",
+                h.viewer.bytes,
+                limits.bytes
+            );
+            // Whole-search match count stays capped.
+            if let Some(whole) = &h.viewer.whole {
+                proptest::prop_assert!(
+                    whole.total() <= crate::source::MATCHES + limits.entries,
+                    "unbounded search matches: {}",
+                    whole.total()
+                );
+            }
+        }
+    }
+}

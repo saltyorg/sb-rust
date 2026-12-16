@@ -120,6 +120,7 @@ jobs:
   # containers', so the job's own release doesn't matter to them.
   gate:
     name: "gate (check.sh full)"
+    needs: [plan]
     runs-on: ubuntu-26.04
     timeout-minutes: 240
     steps:
@@ -137,23 +138,16 @@ jobs:
       # unchecked (ci.yml; https://github.com/taiki-e/install-action/blob/v2.91.1/README.md, "Inputs").
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-llvm-cov@0.9.4,cargo-mutants@27.1.0,cargo-nextest@0.9.152,cargo-deny@0.22.3,hyperfine@2.0.0,zizmor@1.33.1,uv@0.13.15
+          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152,cargo-deny@0.22.3,cross@0.2.5,hyperfine@2.0.0,zizmor@1.33.1,uv@0.13.15
           fallback: none
-      # cross from crates.io, each crate checked against the index's
-      # checksum, its dependencies at its own Cargo.lock: check.sh reads
-      # cross's version from cargo's record only (running `cross --version`
-      # syncs a toolchain), and install-action writes none.
-      - name: cross
-        run: cargo install --locked cross --version 0.2.5
-      # diff-cover's and check-jsonschema's Python (ci.yml); setup-python
-      # caches nothing unless its `cache` input is set.
+      # check-jsonschema's Python (ci.yml); setup-python caches nothing
+      # unless its `cache` input is set.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: gitleaks, diff-cover and check-jsonschema
+      - name: gitleaks and check-jsonschema
         run: |
           scripts/install-gitleaks.sh "$RUNNER_TEMP/bin"
-          scripts/install-diff-cover.sh "$RUNNER_TEMP/diff-cover" "$RUNNER_TEMP/bin"
           scripts/install-check-jsonschema.sh "$RUNNER_TEMP/check-jsonschema" "$RUNNER_TEMP/bin"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
           rustup component add llvm-tools
@@ -170,6 +164,7 @@ jobs:
   # ran above).
   gate-arm64:
     name: "gate-arm64 / ${{ matrix.runner }}"
+    needs: [plan]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
@@ -188,21 +183,16 @@ jobs:
           package-manager-cache: false
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152,cargo-deny@0.22.3,hyperfine@2.0.0,zizmor@1.33.1,uv@0.13.15
+          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152,hyperfine@2.0.0,zizmor@1.33.1,uv@0.13.15
           fallback: none
-      # No aarch64 Linux build of cargo-mutants to install (ci.yml): built
-      # from crates.io at its Cargo.lock.
-      - name: cargo-mutants
-        run: cargo install --locked cargo-mutants --version 27.1.0
-      # diff-cover's and check-jsonschema's Python (ci.yml); setup-python
-      # caches nothing unless its `cache` input is set.
+      # check-jsonschema's Python (ci.yml); setup-python caches nothing
+      # unless its `cache` input is set.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: gitleaks, diff-cover and check-jsonschema
+      - name: gitleaks and check-jsonschema
         run: |
           scripts/install-gitleaks.sh "$RUNNER_TEMP/bin"
-          scripts/install-diff-cover.sh "$RUNNER_TEMP/diff-cover" "$RUNNER_TEMP/bin"
           scripts/install-check-jsonschema.sh "$RUNNER_TEMP/check-jsonschema" "$RUNNER_TEMP/bin"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
           rustup component add llvm-tools
@@ -210,7 +200,7 @@ jobs:
       - name: check.sh task
         env:
           SB_TEST_ROOT: "1"
-        run: sudo --preserve-env=PATH,HOME,CARGO_HOME,RUSTUP_HOME,SB_TEST_ROOT env "PATH=$PATH" scripts/check.sh task
+        run: sudo --preserve-env=PATH,HOME,CARGO_HOME,RUSTUP_HOME,GITHUB_ACTIONS,SB_TEST_ROOT env "PATH=$PATH" scripts/check.sh task
 
   # The suites CONSTRAINTS.md and the specs run by hand at each checkpoint:
   # the completion shells, the journal matrix and the install-script
@@ -222,6 +212,8 @@ jobs:
   # check.sh's production build make it, so it needs 22.04's glibc at most
   # and runs in every release's container. A build on the runner would
   # need the runner's glibc (26.04's 2.43), which 22.04's lacks.
+  # Rehearsed standalone by scripts/ci-rehearsal.sh --containers (job.py
+  # refuses `needs` on a rehearsed job), so no `needs: [plan]` here.
   containers:
     name: container suites
     runs-on: ubuntu-26.04

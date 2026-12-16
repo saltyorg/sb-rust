@@ -89,6 +89,7 @@ tempfile.workspace = true
 tracing.workspace = true
 # The refresh's run-log test reads tracing's records back (as sb-exec's).
 tracing-subscriber.workspace = true
+proptest.workspace = true
 
 # The PTY tests' child (tests/term.rs): never in a build of sb, which
 # takes sb-tui's library alone.

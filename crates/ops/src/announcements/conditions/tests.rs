@@ -1946,3 +1946,49 @@ fn a_variable_names_no_role() {
         vec![("conditions[0].any[1].role".to_string(), "sonarr")]
     );
 }
+
+static PLACEHOLDER_RE: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^\{[a-z_]+(?::[^}]*)?\}$").expect("regex"));
+
+fn placeholder_input_strategy() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::prelude::*;
+    prop_oneof![
+        // Structured valid placeholders without argument.
+        "[a-z_]{1,12}".prop_map(|name| format!("{{{name}}}")),
+        // Structured valid placeholders with arbitrary non-`}` argument.
+        ("[a-z_]{1,12}", "[^}]{0,12}").prop_map(|(name, arg)| format!("{{{name}:{arg}}}")),
+        // Malformed / near-miss brace inputs (uppercase, digits, extra braces, empty).
+        "[a-zA-Z0-9_:{}\\-/ ]{0,16}".prop_map(|inner| format!("{{{inner}}}")),
+        // Arbitrary character strings including non-ASCII.
+        proptest::collection::vec(
+            proptest::sample::select(vec![
+                '{', '}', ':', 'a', 'z', '_', 'A', '0', '-', '/', ' ', '日',
+            ]),
+            0..24,
+        )
+        .prop_map(|chars| chars.into_iter().collect()),
+    ]
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// `placeholder` matches the documented grammar `^\{[a-z_]+(?::[^}]*)?\}$`
+    /// across valid placeholders, near-miss brace inputs, and arbitrary strings
+    /// including non-ASCII bytes (ADR-040).
+    #[test]
+    fn placeholder_matches_spec_grammar_for_arbitrary_strings(
+        input in placeholder_input_strategy(),
+    ) {
+        let expected = PLACEHOLDER_RE.is_match(&input);
+        let got = super::placeholder(&input);
+        proptest::prop_assert_eq!(got.is_some(), expected, "input={:?} got={:?}", input, got);
+        if let Some(inner) = got {
+            proptest::prop_assert_eq!(inner, &input[1..input.len() - 1]);
+        }
+    }
+}

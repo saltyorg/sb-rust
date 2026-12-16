@@ -2736,7 +2736,7 @@ mod tests {
         );
     }
 
-    /// tests/isolation.rs's list of the commands that need root is every
+    /// `tests/release_e2e/isolation.rs`'s list of the commands that need root is every
     /// command but `version`, `completion` and clap's `help`, and each of
     /// them needs root; `version` and `completion generate` don't. (Its
     /// check that the tests of those commands ask for the root tests reads
@@ -2762,7 +2762,7 @@ mod tests {
             }
             args
         }
-        let text = include_str!("../tests/isolation.rs");
+        let text = include_str!("../tests/release_e2e/isolation.rs");
         let list = &text[text.find("const ROOT_COMMANDS").expect("the list")..];
         let list = &list[list.find("= [").expect("its start")..list.find("];").expect("its end")];
         let listed: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
@@ -2781,7 +2781,7 @@ mod tests {
         root.sort_unstable();
         assert_eq!(
             listed, root,
-            "tests/isolation.rs's ROOT_COMMANDS (sorted) differs from sb's commands that need root"
+            "tests/release_e2e/isolation.rs's ROOT_COMMANDS (sorted) differs from sb's commands that need root"
         );
         let needs = |args: &[String]| {
             let line = std::iter::once("sb".to_string()).chain(args.iter().cloned());
