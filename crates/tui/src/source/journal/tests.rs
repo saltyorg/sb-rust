@@ -420,9 +420,10 @@ async fn a_follow_from_the_tail_receives_appended_entries_once() {
 }
 
 /// A busy follow takes a request between its batches: with one entry a
-/// drain, a stop asked once the first appended entry has come ends the
-/// follow after at most the batch being read then, not after the drain
-/// has read all there is.
+/// drain and four entries waiting when follow starts, a stop queued
+/// behind `Follow(true)` ends the follow right after the first `drain`
+/// batch (`m2` from `follow`, `m3` from `drain`) rather than draining
+/// `m4` and `m5` before taking the stop.
 #[tokio::test]
 async fn a_request_goes_between_a_busy_follows_batches() {
     let file = Growing::new();
@@ -433,21 +434,11 @@ async fn a_request_goes_between_a_busy_follows_batches() {
     };
     let mut v = Viewer::on(file.journal(), every_entry(), settings);
     assert_eq!(v.page(Request::Tail).await.messages, ["m1"]);
-    v.handle.send(Request::Follow(true));
-    v.quiet().await;
     file.grow(6);
-    assert_eq!(v.followed(1).await, ["m2"]);
+    v.handle.send(Request::Follow(true));
     v.handle.send(Request::Follow(false));
-    let mut after = Vec::new();
-    while let Ok(Some(tagged)) =
-        tokio::time::timeout(Duration::from_millis(300), v.events.recv()).await
-    {
-        match tagged.event {
-            Event::Followed(lines) => after.extend(messages(&lines)),
-            other => panic!("not followed lines: {other:?}"),
-        }
-    }
-    assert!(after.len() <= 1, "followed after the stop: {after:?}");
+    assert_eq!(v.followed(2).await, ["m2", "m3"]);
+    v.quiet().await;
 }
 
 /// The handover: entries written between the tail and the follow's start

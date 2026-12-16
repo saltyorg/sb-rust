@@ -3081,7 +3081,7 @@ mod tests {
         );
         assert_eq!(
             lines("\x1b[0;31mred\nnext", true),
-            ["\x1b[0;31mred\x1b[0m", "\x1b[0;31mnext\x1b[0m"]
+            ["\x1b[0;31mred\x1b[0m", "\x1b[31mnext\x1b[0m"]
         );
         assert_eq!(
             lines("\x1b[32mok\x1b[m\nnext", true),
@@ -3113,8 +3113,8 @@ mod tests {
     fn the_codes_carried_stay_few() {
         let text = "\x1b[0;31ma\n".repeat(50) + "end";
         let got = lines(&text, true);
-        assert_eq!(got[1], "\x1b[0;31m\x1b[0;31ma\x1b[0m");
-        assert_eq!(got[50], "\x1b[0;31mend\x1b[0m");
+        assert_eq!(got[1], "\x1b[31m\x1b[0;31ma\x1b[0m");
+        assert_eq!(got[50], "\x1b[31mend\x1b[0m");
         assert_eq!(lines("\x1b[31ma\x1b[32mb\nc", true)[1], "\x1b[32mc\x1b[0m");
         assert_eq!(
             lines("\x1b[38;5;196ma\x1b[38;2;1;2;3mb\nc", true)[1],
@@ -3122,7 +3122,7 @@ mod tests {
         );
         assert_eq!(
             lines("\x1b[1;31ma\x1b[1;31mb\nc", true)[1],
-            "\x1b[1;31mc\x1b[0m"
+            "\x1b[1m\x1b[31mc\x1b[0m"
         );
         assert_eq!(
             lines("\x1b[1m\x1b[31ma\x1b[39mb\nc", true),
@@ -3136,10 +3136,7 @@ mod tests {
             lines("\x1b[2m\x1b[1ma\x1b[22m\nb", true),
             ["\x1b[2m\x1b[1ma\x1b[22m", "b"]
         );
-        assert_eq!(
-            lines("\x1b[1;31ma\x1b[22m\nb", true)[1],
-            "\x1b[1;31m\x1b[22mb\x1b[0m"
-        );
+        assert_eq!(lines("\x1b[1;31ma\x1b[22m\nb", true)[1], "\x1b[31mb\x1b[0m");
     }
 
     /// A failure's lines: each error of the chain on its own, the child's

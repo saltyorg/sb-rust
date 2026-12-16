@@ -108,7 +108,9 @@ impl Saved {
             // charm.land/bubbletea/v2 v2.1.0), which read the keys
             // themselves and leave none for the shell.
             if in_foreground() {
-                let _ = tcsetattr(rustix::stdio::stderr(), OptionalActions::Flush, &original);
+                let _ = rustix::io::retry_on_intr(|| {
+                    tcsetattr(rustix::stdio::stderr(), OptionalActions::Flush, &original)
+                });
             }
         }
     }

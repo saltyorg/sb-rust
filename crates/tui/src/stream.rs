@@ -136,14 +136,20 @@ impl<F: AsFd> Paced<F> {
     /// meet), or the token is cancelled meanwhile. A failed `poll` leaves
     /// the write to block, as before.
     fn wait(&self) -> io::Result<()> {
-        let timeout = Timespec::try_from(STALL_CHECK).map_err(io::Error::other)?;
+        let stall = Timespec::try_from(STALL_CHECK).map_err(io::Error::other)?;
+        let zero = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
         loop {
+            let cancelled = self.token.is_cancelled();
+            let timeout = if cancelled { &zero } else { &stall };
             let mut fds = [PollFd::new(&self.fd, PollFlags::OUT)];
-            match poll(&mut fds, Some(&timeout)) {
+            match poll(&mut fds, Some(timeout)) {
                 Ok(0) | Err(rustix::io::Errno::INTR) => {}
                 Ok(_) | Err(_) => return Ok(()),
             }
-            if self.token.is_cancelled() {
+            if cancelled || self.token.is_cancelled() {
                 return Err(io::Error::other(Cancelled));
             }
         }
@@ -160,7 +166,11 @@ impl<F: AsFd> Write for Paced<F> {
             Some(end) if piece.len() < buf.len() => &piece[..=end],
             _ => piece,
         };
-        written_when_ready(|| self.wait(), || rustix::io::write(&self.fd, piece))
+        written_when_ready(
+            || self.wait(),
+            || rustix::io::write(&self.fd, piece),
+            || self.token.is_cancelled(),
+        )
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -169,14 +179,18 @@ impl<F: AsFd> Write for Paced<F> {
 }
 
 /// `write`'s count once `wait` lets it go, waiting again each time the
-/// descriptor turns out full (`EAGAIN`).
+/// descriptor turns out full (`EAGAIN`) unless already cancelled.
 fn written_when_ready(
     mut wait: impl FnMut() -> io::Result<()>,
     mut write: impl FnMut() -> rustix::io::Result<usize>,
+    mut cancelled: impl FnMut() -> bool,
 ) -> io::Result<usize> {
     loop {
         wait()?;
         match write() {
+            Err(rustix::io::Errno::AGAIN) if cancelled() => {
+                return Err(io::Error::other(Cancelled));
+            }
             Err(rustix::io::Errno::AGAIN) => {}
             written => return Ok(written?),
         }
@@ -367,6 +381,7 @@ mod tests {
                     Ok(7)
                 }
             },
+            || false,
         );
         assert_eq!(written.expect("written"), 7);
         assert_eq!((waits, writes), (3, 3));
@@ -381,9 +396,12 @@ mod tests {
                 }
             },
             || Err(rustix::io::Errno::AGAIN),
+            || false,
         );
         assert!(cancelled(&written.expect_err("cancelled")));
-        let written = written_when_ready(|| Ok(()), || Err(rustix::io::Errno::PIPE));
+        let written = written_when_ready(|| Ok(()), || Err(rustix::io::Errno::AGAIN), || true);
+        assert!(cancelled(&written.expect_err("cancelled on EAGAIN")));
+        let written = written_when_ready(|| Ok(()), || Err(rustix::io::Errno::PIPE), || false);
         let err = written.expect_err("no reader");
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "{err}");
     }
