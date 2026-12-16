@@ -10,10 +10,6 @@ use sb_ops::testing::Host;
 use sb_ops::{configs, locale, prereq};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise).
-use crate::SPAWNS;
-
 /// What a run left: its body's error chain, if any, and the screen.
 struct Ran {
     error: Option<String>,
@@ -29,6 +25,7 @@ async fn in_step(body: impl AsyncFnOnce(&mut Step) -> anyhow::Result<()>) -> Ran
             colour: false,
         },
     };
+    let _guard = crate::RUNNER_LOCK.read().await;
     let shutdown = Shutdown::new();
     let mut runner = Runner::start("sb test", &shutdown, None, options);
     let mut error = None;
@@ -71,7 +68,6 @@ fn mode(path: &std::path::Path) -> u32 {
 
 #[tokio::test]
 async fn prerequisites_run_sb_gos_sequence() {
-    let _spawns = SPAWNS.lock().await;
     let host = Host::new();
     std::fs::write(host.sources_d().join("docker.list"), "deb x y\n").expect("source");
     let (apt, dirs) = (host.apt(), host.dirs());
@@ -124,7 +120,6 @@ async fn prerequisites_run_sb_gos_sequence() {
 
 #[tokio::test]
 async fn a_failing_update_stops_the_prerequisites_with_sb_gos_words() {
-    let _spawns = SPAWNS.lock().await;
     let host = Host::new();
     host.fail("apt-get");
     let (apt, dirs) = (host.apt(), host.dirs());
@@ -148,7 +143,6 @@ async fn a_failing_update_stops_the_prerequisites_with_sb_gos_words() {
 /// unsupported release refused by host's `add_repositories`.
 #[tokio::test]
 async fn an_unsupported_release_stops_at_the_repositories() {
-    let _spawns = SPAWNS.lock().await;
     let host = Host::default();
     host.codename("focal");
     let (apt, dirs) = (host.apt(), host.dirs());
@@ -184,7 +178,6 @@ fn the_real_directories_and_locale_are_sb_gos() {
 /// `locale -a` that can't start lists nothing: the locale is generated.
 #[tokio::test]
 async fn a_locale_listing_that_cant_start_generates() {
-    let _spawns = SPAWNS.lock().await;
     let host = Host::new();
     let mut locale = host.locale();
     locale.locale = host.path("no-such-locale");
@@ -198,7 +191,6 @@ async fn a_locale_listing_that_cant_start_generates() {
 
 #[tokio::test]
 async fn a_missing_locale_is_generated_and_set() {
-    let _spawns = SPAWNS.lock().await;
     let host = Host::new();
     let locale = host.locale();
     let ran = in_step(async |step| locale::configure(step, &locale).await).await;
@@ -224,7 +216,6 @@ async fn a_missing_locale_is_generated_and_set() {
 
 #[tokio::test]
 async fn an_installed_locale_is_not_generated_again() {
-    let _spawns = SPAWNS.lock().await;
     let host = Host::new();
     let _ = host.stand_in("locale", "echo C.utf8; echo en_US.UTF-8");
     let locale = host.locale();
@@ -244,7 +235,6 @@ async fn an_installed_locale_is_not_generated_again() {
 /// gets its warning: never an error.
 #[tokio::test]
 async fn a_failing_update_locale_falls_back_and_warns() {
-    let _spawns = SPAWNS.lock().await;
     let host = Host::new();
     host.fail("update-locale");
     let frontend = host.path("frontend");
@@ -283,7 +273,6 @@ async fn a_failing_update_locale_falls_back_and_warns() {
 /// leaves no warning.
 #[tokio::test]
 async fn a_half_set_file_is_reconfigured() {
-    let _spawns = SPAWNS.lock().await;
     let host = Host::new();
     let file = host.locale_file();
     let _ = host.stand_in(
@@ -309,7 +298,6 @@ async fn a_half_set_file_is_reconfigured() {
 
 #[tokio::test]
 async fn a_failing_generation_or_reconfigure_ends_the_locale() {
-    let _spawns = SPAWNS.lock().await;
     for (failing, words) in [
         ("locale-gen", "error generating locale"),
         ("dpkg-reconfigure", "error reconfiguring locales"),
@@ -334,7 +322,6 @@ async fn a_failing_generation_or_reconfigure_ends_the_locale() {
 /// An unreadable locale file is a warning, then read as empty.
 #[tokio::test]
 async fn an_unreadable_locale_file_is_a_warning() {
-    let _spawns = SPAWNS.lock().await;
     let host = Host::new();
     // A directory in its place: reading it fails with something other
     // than "not found".
@@ -415,10 +402,11 @@ async fn a_link_or_a_special_file_in_a_configs_place_is_refused() {
     assert_eq!(ran.error.as_deref(), Some(special.as_str()));
     // A FIFO in its place is refused the same way, never opened.
     std::fs::remove_dir(&config).expect("rmdir");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&config)
-        .status()
-        .expect("mkfifo");
+    let mut child = sb_cli_core::fork_lock::forking(|| {
+        std::process::Command::new("mkfifo").arg(&config).spawn()
+    })
+    .expect("spawn mkfifo");
+    let made = child.wait().expect("mkfifo");
     assert!(made.success());
     let secured = configs::secure_existing_configs(&root).expect_err("refused");
     assert_eq!(secured.to_string(), special);

@@ -18,12 +18,35 @@ fail() { echo "RESULT: $rel: FAIL: $*"; exit 1; }
 note() { echo "NOTE: $*" | tee -a /out/notes.txt; }
 
 apt-get update -qq >/dev/null
-apt-get install -y -qq bash-completion zsh fish tmux sudo >/out/packages.log 2>&1
+apt-get install -y -qq bash-completion zsh fish tmux sudo git make gawk ca-certificates >/out/packages.log 2>&1
 install -m 0755 /check/sb /usr/local/bin/sb
 {
   echo "bash $(bash -c 'echo $BASH_VERSION')"
   dpkg-query -W -f='${Package} ${Version}\n' bash-completion zsh fish tmux
 } >/out/versions.txt
+
+blesh_pid=""
+cleanup_inside() {
+  if [ -n "$blesh_pid" ] && kill -0 "$blesh_pid" 2>/dev/null; then
+    kill "$blesh_pid" 2>/dev/null || true
+    wait "$blesh_pid" 2>/dev/null || true
+  fi
+}
+trap cleanup_inside EXIT
+
+# Fetch and build ble.sh (pinned commit) in the background while earlier
+# completion tests run, then wait for it right before the ble.sh cases.
+blesh_commit=152942758f567e51fd17bdc7b3783d27b3c476aa
+(
+  mkdir -p /tmp/ble.sh &&
+    git -C /tmp/ble.sh init -q &&
+    git -C /tmp/ble.sh remote add origin https://github.com/akinomyoga/ble.sh.git &&
+    git -C /tmp/ble.sh fetch -q --depth 1 origin "$blesh_commit" &&
+    git -C /tmp/ble.sh checkout -q FETCH_HEAD &&
+    git -C /tmp/ble.sh submodule update -q --depth 1 --init --recursive &&
+    make -C /tmp/ble.sh install PREFIX=/usr/local
+) >/out/blesh.log 2>&1 &
+blesh_pid=$!
 
 # The tag cache sb writes, at the default Saltbox root: Saltbox's tags and
 # Sandbox's (keyed by the default appdata root's sandbox), readable by
@@ -41,17 +64,21 @@ home=$(getent passwd sbuser | cut -d: -f6)
 # fallback shows.
 touch "$home/sofile"
 cat >>"$home/.bashrc" <<'EOF'
-bind -x '"\C-x": printf "%s\n" "$READLINE_LINE" >>~/captured; READLINE_LINE=; READLINE_POINT=0'
+bind -x '"\C-x": printf "%s\n" "$READLINE_LINE" >>"${SB_CAPTURE:-$HOME/captured}"; READLINE_LINE=; READLINE_POINT=0'
 EOF
 cat >"$home/.zshrc" <<'EOF'
-sb_capture() { print -r -- "$BUFFER" >>~/captured; BUFFER=; }
+sb_capture() { print -r -- "$BUFFER" >>"${SB_CAPTURE:-$HOME/captured}"; BUFFER=; }
 zle -N sb_capture
 bindkey '^X' sb_capture
 EOF
 mkdir -p "$home/.config/fish"
 cat >"$home/.config/fish/config.fish" <<'EOF'
 function sb_capture
-    commandline >>~/captured
+    set -l cap "$HOME/captured"
+    if set -q SB_CAPTURE; and test -n "$SB_CAPTURE"
+        set cap "$SB_CAPTURE"
+    end
+    commandline >>"$cap"
     commandline --replace ''
 end
 bind \cx sb_capture
@@ -82,29 +109,102 @@ done
 rm -f "$bash_dir/sb" "$bash_dir/sb.bash"
 
 failures=0
-# drive SHELL LABEL CASE...: a fresh login shell, the cases in order (the
-# first Tab is the shell's first completion of sb: verification item 1).
+# wait_prompt SOCK: wait up to 10 s for the login shell to draw its prompt
+# and settle (2 consecutive identical polls, 50 ms apart) instead of a blind
+# sleep 3.
+wait_prompt() {
+  local sock=$1 prev="" cur stable=0
+  for _ in $(seq 200); do
+    cur=$(tmux -L "$sock" capture-pane -p -t t 2>/dev/null || true)
+    if [[ $cur =~ [^[:space:]] ]]; then
+      if [ "$cur" = "$prev" ]; then
+        stable=$((stable + 1))
+        [ "$stable" -ge 2 ] && return 0
+      else
+        stable=0
+        prev=$cur
+      fi
+    fi
+    sleep 0.05
+  done
+}
+
+# wait_pane_settle SOCK PREV MAX_POLLS STEP: wait until pane settles for 2
+# consecutive polls after changing from PREV (or after MAX_POLLS if unchanged).
+wait_after_input() {
+  local sock=$1 prev=$2 cur changed=0 stable=0
+  for _ in $(seq 40); do
+    sleep 0.02
+    cur=$(tmux -L "$sock" capture-pane -p -t t 2>/dev/null || true)
+    if [ "$cur" != "$prev" ]; then
+      changed=1
+      prev=$cur
+      stable=0
+    elif [ "$changed" -eq 1 ]; then
+      stable=$((stable + 1))
+      [ "$stable" -ge 2 ] && break
+    fi
+  done
+}
+
+wait_after_tab() {
+  local sock=$1 before=$2 expect_change=$3 first_tab=$4 cur prev=$before changed=0 stable=0 max_polls
+  if [ "$expect_change" -eq 1 ]; then
+    max_polls=100 # up to 3 s for expected completion to appear and settle
+  elif [ "$first_tab" -eq 1 ]; then
+    max_polls=20  # 0.60 s on first Tab when completion may lazy-load
+  else
+    max_polls=12  # 0.36 s for no-change cases (>10x sb's ~15 ms completion)
+  fi
+  for _ in $(seq "$max_polls"); do
+    sleep 0.03
+    cur=$(tmux -L "$sock" capture-pane -p -t t 2>/dev/null || true)
+    if [ "$cur" != "$prev" ]; then
+      changed=1
+      prev=$cur
+      stable=0
+    elif [ "$changed" -eq 1 ]; then
+      stable=$((stable + 1))
+      [ "$stable" -ge 2 ] && return 0
+    fi
+  done
+}
+
+# drive SHELL LABEL CASE...: a fresh login shell on its own tmux socket, the
+# cases in order (the first Tab is the shell's first completion of sb:
+# verification item 1).
 drive() {
   local shell=$1 label=$2
   shift 2
-  local n=0 i got want input
-  rm -f "$home/captured"
-  tmux kill-server 2>/dev/null || true
-  tmux new-session -d -s t -x 200 -y 50 "su - sbuser -s $shell"
-  sleep 3
+  local shell_name n=0 i got want input trimmed_input sock="sb-${label}" cap before expect_change first_tab
+  shell_name=$(basename "$shell")
+  cap="$home/captured-${shell_name}"
+  rm -f "$cap"
+  tmux -L "$sock" kill-server 2>/dev/null || true
+  tmux -L "$sock" new-session -d -s t -x 200 -y 50 \
+    "SB_CAPTURE='$cap' su -w SB_CAPTURE - sbuser -s $shell"
+  wait_prompt "$sock"
   for ((i = 0; i < $#; i += 2)); do
     input=${*:i+1:1}
     want=${*:i+2:1}
-    tmux send-keys -t t -l "$input"
-    tmux send-keys -t t Tab
-    sleep 1.5
-    tmux send-keys -t t C-x
+    trimmed_input=${input%"${input##*[![:space:]]}"}
+    before=$(tmux -L "$sock" capture-pane -p -t t 2>/dev/null || true)
+    tmux -L "$sock" send-keys -t t -l "$input"
+    wait_after_input "$sock" "$before"
+    before=$(tmux -L "$sock" capture-pane -p -t t 2>/dev/null || true)
+    tmux -L "$sock" send-keys -t t Tab
+    expect_change=0
+    [ "$want" = "$trimmed_input" ] || expect_change=1
+    first_tab=0
+    [ "$i" -eq 0 ] && first_tab=1
+    wait_after_tab "$sock" "$before" "$expect_change" "$first_tab"
+    tmux -L "$sock" send-keys -t t C-x
     n=$((n + 1))
-    for _ in $(seq 50); do
-      [ "$(wc -l <"$home/captured" 2>/dev/null || echo 0)" -ge "$n" ] && break
-      sleep 0.1
+    for _ in $(seq 200); do
+      [ "$(wc -l <"$cap" 2>/dev/null || echo 0)" -ge "$n" ] && break
+      sleep 0.02
     done
-    got=$(sed -n "${n}p" "$home/captured" 2>/dev/null | sed 's/[[:space:]]*$//')
+    got=$(sed -n "${n}p" "$cap" 2>/dev/null | sed 's/[[:space:]]*$//')
     if [ "$got" = "$want" ]; then
       echo "PASS: $label: [$input] -> [$got]"
     else
@@ -112,8 +212,40 @@ drive() {
       failures=$((failures + 1))
     fi
   done
-  tmux capture-pane -t t -p >"/out/screen-$label.txt"
-  tmux kill-server 2>/dev/null || true
+  tmux -L "$sock" capture-pane -t t -p >"/out/screen-$label.txt"
+  tmux -L "$sock" kill-server 2>/dev/null || true
+  rm -f "$cap"
+}
+
+# drive_shells PREFIX CASE...: runs bash, zsh, and fish concurrently (each on
+# its own tmux socket and capture file), replays their PASS/FAIL lines in
+# bash, zsh, fish order, and accumulates failures.
+drive_shells() {
+  local prefix=$1
+  shift
+  local shells=(/bin/bash /usr/bin/zsh /usr/bin/fish)
+  local pids=() logs=() fails=() s name log ffile
+  for s in "${shells[@]}"; do
+    name=$(basename "$s")
+    log="/tmp/drive-${prefix}-${name}.log"
+    ffile="/tmp/drive-${prefix}-${name}.fail"
+    logs+=("$log")
+    fails+=("$ffile")
+    (
+      failures=0
+      drive "$s" "${prefix}-${name}" "$@"
+      echo "$failures" >"$ffile"
+    ) >"$log" 2>&1 &
+    pids+=("$!")
+  done
+  for i in "${!pids[@]}"; do
+    wait "${pids[$i]}" || failures=$((failures + 1))
+    cat "${logs[$i]}"
+    if [ -f "${fails[$i]}" ]; then
+      failures=$((failures + $(cat "${fails[$i]}")))
+    fi
+    rm -f "${logs[$i]}" "${fails[$i]}"
+  done
 }
 
 
@@ -158,9 +290,7 @@ printf '# sb-go completion bash retired-sb\ncomplete -F _retired retired-sb\n' >
 printf '#compdef retired-sb\n# sb-go completion zsh retired-sb\n' >"$zsh_dir/_retired-sb"
 printf '# sb-go completion fish retired-sb\ncomplete -c retired-sb\n' >"$fish_dir/retired-sb.fish"
 sha256sum "$bash_dir/sb.bash" "$zsh_dir/_sb" "$fish_dir/sb.fish" >/out/sb-go.sha256
-for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
-  drive "$shell" "sb-go-$(basename "$shell")" "sb vers" "sb version-from-standin"
-done
+drive_shells "sb-go" "sb vers" "sb version-from-standin"
 install -m 0755 /check/sb /usr/local/bin/sb
 sb completion install >/out/install.txt 2>&1 || fail "completion install: $(cat /out/install.txt)"
 for old in /etc/bash_completion.d/sb /usr/share/zsh/vendor-completions/_sb; do
@@ -181,9 +311,7 @@ for file in "$bash_dir/sb.bash" "$zsh_dir/_sb" "$fish_dir/sb.fish"; do
 done
 grep -q "_clap_complete_sb sb\$" "$bash_dir/sb.bash" || fail "sb.bash doesn't register sb"
 note "completion install over sb-go: $(wc -l </out/install.txt) lines, sb-go's files replaced"
-for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
-  drive "$shell" "replaced-$(basename "$shell")" "sb vers" "sb version"
-done
+drive_shells "replaced" "sb vers" "sb version"
 [ ! -s /tmp/standin-misuse ] || fail "the stand-in ran other than for completion: $(cat /tmp/standin-misuse)"
 
 # A second name, `invented-sb` (invented; no Saltbox host has one), a
@@ -250,15 +378,35 @@ quoted() {
   fi
 }
 
+main_pids=()
+main_logs=()
+main_fails=()
 for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
   name=$(basename "$shell")
-  mapfile -t open < <(quoted "$name")
-  drive "$shell" "$name" "${cases[@]}" "${open[@]}"
-  # A fresh shell whose first Tab is a tag (item 1 for zsh's autoload).
-  drive "$shell" "$name-first-tag" "sb install so" "sb install sonarr"
-  # The second name's own file, its first Tab included (item 2).
-  drive "$shell" "$name-invented" "invented-sb vers" "invented-sb version" \
-    "invented-sb install plex,so" "invented-sb install plex,sonarr"
+  log="/tmp/drive-main-${name}.log"
+  ffile="/tmp/drive-main-${name}.fail"
+  main_logs+=("$log")
+  main_fails+=("$ffile")
+  (
+    failures=0
+    mapfile -t open < <(quoted "$name")
+    drive "$shell" "$name" "${cases[@]}" "${open[@]}"
+    # A fresh shell whose first Tab is a tag (item 1 for zsh's autoload).
+    drive "$shell" "$name-first-tag" "sb install so" "sb install sonarr"
+    # The second name's own file, its first Tab included (item 2).
+    drive "$shell" "$name-invented" "invented-sb vers" "invented-sb version" \
+      "invented-sb install plex,so" "invented-sb install plex,sonarr"
+    echo "$failures" >"$ffile"
+  ) >"$log" 2>&1 &
+  main_pids+=("$!")
+done
+for i in "${!main_pids[@]}"; do
+  wait "${main_pids[$i]}" || failures=$((failures + 1))
+  cat "${main_logs[$i]}"
+  if [ -f "${main_fails[$i]}" ]; then
+    failures=$((failures + $(cat "${main_fails[$i]}")))
+  fi
+  rm -f "${main_logs[$i]}" "${main_fails[$i]}"
 done
 
 # zsh's dump rebuilt after a completion (clap #6566): in one login shell,
@@ -277,23 +425,36 @@ wait_for() {
 captured_lines() { [ "$(wc -l <"$home/captured" 2>/dev/null || echo 0)" -ge "$1" ]; }
 
 zsh_dump_rebuild() {
+  local sock="sb-zsh-dump" before
   rm -f "$home/captured" "$home/mapping" "$home"/.zcompdump*
-  tmux kill-server 2>/dev/null || true
-  tmux new-session -d -s t -x 200 -y 50 "su - sbuser -s /usr/bin/zsh"
-  sleep 3
-  tmux send-keys -t t -l "sb vers"; tmux send-keys -t t Tab; sleep 1.5; tmux send-keys -t t C-x
+  tmux -L "$sock" kill-server 2>/dev/null || true
+  tmux -L "$sock" new-session -d -s t -x 200 -y 50 "su - sbuser -s /usr/bin/zsh"
+  wait_prompt "$sock"
+  before=$(tmux -L "$sock" capture-pane -p -t t 2>/dev/null || true)
+  tmux -L "$sock" send-keys -t t -l "sb vers"
+  wait_after_input "$sock" "$before"
+  before=$(tmux -L "$sock" capture-pane -p -t t 2>/dev/null || true)
+  tmux -L "$sock" send-keys -t t Tab
+  wait_after_tab "$sock" "$before" 1 1
+  tmux -L "$sock" send-keys -t t C-x
   wait_for captured_lines 1 || true
   # shellcheck disable=SC2016 # zsh expands it, in the user's shell
-  tmux send-keys -t t -l 'rm -f ~/.zcompdump*; compinit; print -r -- "${_comps[sb]}" >~/mapping; exit'
-  tmux send-keys -t t Enter
+  tmux -L "$sock" send-keys -t t -l 'rm -f ~/.zcompdump*; compinit; print -r -- "${_comps[sb]}" >~/mapping; exit'
+  tmux -L "$sock" send-keys -t t Enter
   wait_for test -s "$home/mapping" || true
-  tmux kill-server 2>/dev/null || true
-  tmux new-session -d -s t -x 200 -y 50 "su - sbuser -s /usr/bin/zsh"
-  sleep 3
-  tmux send-keys -t t -l "sb vers"; tmux send-keys -t t Tab; sleep 1.5; tmux send-keys -t t C-x
+  tmux -L "$sock" kill-server 2>/dev/null || true
+  tmux -L "$sock" new-session -d -s t -x 200 -y 50 "su - sbuser -s /usr/bin/zsh"
+  wait_prompt "$sock"
+  before=$(tmux -L "$sock" capture-pane -p -t t 2>/dev/null || true)
+  tmux -L "$sock" send-keys -t t -l "sb vers"
+  wait_after_input "$sock" "$before"
+  before=$(tmux -L "$sock" capture-pane -p -t t 2>/dev/null || true)
+  tmux -L "$sock" send-keys -t t Tab
+  wait_after_tab "$sock" "$before" 1 1
+  tmux -L "$sock" send-keys -t t C-x
   wait_for captured_lines 2 || true
-  tmux capture-pane -t t -p >/out/screen-zsh-dump.txt
-  tmux kill-server 2>/dev/null || true
+  tmux -L "$sock" capture-pane -t t -p >/out/screen-zsh-dump.txt
+  tmux -L "$sock" kill-server 2>/dev/null || true
   local mapping got
   mapping=$(cat "$home/mapping" 2>/dev/null) || true
   got=$(sed 's/[[:space:]]*$//' "$home/captured" 2>/dev/null | tr '\n' '|') || true
@@ -435,15 +596,8 @@ check root-no-flags bash -c '! grep -qF -- "--color" "/out/screen-bash-root.txt"
 listing dash 80 '' no 'sb -' Tab Tab
 check dash has '--color'
 # ble.sh calls completion with COMP_TYPE 9: names, never a description in
-# the line (cobra's rule put them there).
-# Pinned: the commit the bash-descriptions research measured, so a ble.sh
-# change can't turn these cases either way.
-blesh_commit=152942758f567e51fd17bdc7b3783d27b3c476aa
-apt-get install -y -qq git make gawk ca-certificates >>/out/packages.log 2>&1
-if git clone -q https://github.com/akinomyoga/ble.sh.git /tmp/ble.sh >/out/blesh.log 2>&1 &&
-  git -C /tmp/ble.sh checkout -q "$blesh_commit" >>/out/blesh.log 2>&1 &&
-  git -C /tmp/ble.sh submodule update -q --init --recursive >>/out/blesh.log 2>&1 &&
-  make -C /tmp/ble.sh install PREFIX=/usr/local >>/out/blesh.log 2>&1; then
+# the line (cobra's rule put them there). Wait for the background build.
+if wait "$blesh_pid"; then
   note "ble.sh $(git -C /tmp/ble.sh rev-parse --short HEAD)"
   listing blesh 80 '' yes 'sb docker s' Tab Tab Tab
   check blesh no_paren_line
@@ -474,11 +628,32 @@ for kind in missing corrupt empty shared; do
       printf '{"/srv/git/saltbox": {"commit": "a", "tags": ["tagone", "tagtwo"]}}' >/srv/git/saltbox/cache.json
       want="sb install tag" ;;
   esac
+  # The first case leaves ~/captured-<shell>, so bash's file fallback has two
+  # names and inserts none.
+  cache_pids=()
+  cache_logs=()
+  cache_fails=()
   for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
-    # The first case leaves ~/captured, so bash's file fallback has two
-    # names and inserts none.
-    drive "$shell" "$(basename "$shell")-cache-$kind" "sb vers" "sb version" \
-      "sb install " "$want"
+    name=$(basename "$shell")
+    log="/tmp/drive-cache-${kind}-${name}.log"
+    ffile="/tmp/drive-cache-${kind}-${name}.fail"
+    cache_logs+=("$log")
+    cache_fails+=("$ffile")
+    (
+      failures=0
+      drive "$shell" "${name}-cache-${kind}" "sb vers" "sb version" \
+        "sb install " "$want"
+      echo "$failures" >"$ffile"
+    ) >"$log" 2>&1 &
+    cache_pids+=("$!")
+  done
+  for i in "${!cache_pids[@]}"; do
+    wait "${cache_pids[$i]}" || failures=$((failures + 1))
+    cat "${cache_logs[$i]}"
+    if [ -f "${cache_fails[$i]}" ]; then
+      failures=$((failures + $(cat "${cache_fails[$i]}")))
+    fi
+    rm -f "${cache_logs[$i]}" "${cache_fails[$i]}"
   done
 done
 install -m 0644 /out/cache.json /srv/git/saltbox/cache.json
@@ -496,27 +671,38 @@ for kind in missing noexec failing; do
       printf '#!/bin/sh\necho "Error: something broke"\necho "stderr: broken" >&2\nexit 1\n' >/usr/local/bin/invented-sb
       chmod 0755 /usr/local/bin/invented-sb ;;
   esac
+  comp_pids=()
+  comp_logs=()
+  comp_fails=()
   for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
     label=$(basename "$shell")-completer-$kind
-    # fish completes file names for a command it can't run, as for any
-    # unknown command (silently), so `so` there would give sofile; a word
-    # no file starts with shows only that no candidate came. For the
-    # failing completer, `so` is in its stdout's "something" (fish matches
-    # substrings), so a used reply would show.
+    log="/tmp/drive-${label}.log"
+    ffile="/tmp/drive-${label}.fail"
+    comp_logs+=("$log")
+    comp_fails+=("$ffile")
     word=pl
     [ "$kind" != failing ] || word=so
-    # An empty word: the failing completer's stdout ("Error: ...") was a
-    # zsh candidate before sb's zsh stub checked the status (decision 14).
-    drive "$shell" "$label" "invented-sb up" "invented-sb up" "invented-sb install $word" \
-      "invented-sb install $word" "invented-sb install " "invented-sb install"
-    # Each shell's wording: bash's and zsh's (any case), fish's, the
-    # completer's own.
-    if grep -Eiq 'no such file|permission denied|unknown command|not executable|stderr: broken|error' "/out/screen-$label.txt"; then
-      echo "FAIL: $label: the screen shows the completer's failure: $(tr '\n' '|' <"/out/screen-$label.txt")"
-      failures=$((failures + 1))
-    else
-      echo "PASS: $label: nothing on the screen"
+    (
+      failures=0
+      drive "$shell" "$label" "invented-sb up" "invented-sb up" "invented-sb install $word" \
+        "invented-sb install $word" "invented-sb install " "invented-sb install"
+      if grep -Eiq 'no such file|permission denied|unknown command|not executable|stderr: broken|error' "/out/screen-$label.txt"; then
+        echo "FAIL: $label: the screen shows the completer's failure: $(tr '\n' '|' <"/out/screen-$label.txt")"
+        failures=$((failures + 1))
+      else
+        echo "PASS: $label: nothing on the screen"
+      fi
+      echo "$failures" >"$ffile"
+    ) >"$log" 2>&1 &
+    comp_pids+=("$!")
+  done
+  for i in "${!comp_pids[@]}"; do
+    wait "${comp_pids[$i]}" || failures=$((failures + 1))
+    cat "${comp_logs[$i]}"
+    if [ -f "${comp_fails[$i]}" ]; then
+      failures=$((failures + $(cat "${comp_fails[$i]}")))
     fi
+    rm -f "${comp_logs[$i]}" "${comp_fails[$i]}"
   done
 done
 ln -sf sb /usr/local/bin/invented-sb
@@ -623,10 +809,8 @@ EOF
   fi
   kept sb3-narrow
   own sb3-narrow sb3 /usr/local/bin/sb3
-  for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
-    drive "$shell" "names-$(basename "$shell")" "sb2 vers" "sb2 version" \
-      "sb3 vers" "sb3 version" "sb vers" "sb version-from-standin"
-  done
+  drive_shells "names" "sb2 vers" "sb2 version" \
+    "sb3 vers" "sb3 version" "sb vers" "sb version-from-standin"
 
   # clap's documented way, a stub printed by SB_COMPLETE and sourced in
   # the user's rc file: sb2 completes, sb stays the stand-in's. sb2's and
@@ -642,10 +826,8 @@ EOF
   echo 'source <(SB_COMPLETE=zsh sb2)' >>"$home/.zshrc"
   echo 'SB_COMPLETE=fish sb2 | source' >>"$home/.config/fish/config.fish"
   rm -f "${home:?}"/.zcompdump*
-  for shell in /bin/bash /usr/bin/zsh /usr/bin/fish; do
-    drive "$shell" "names-sourced-$(basename "$shell")" "sb2 vers" "sb2 version" \
-      "sb vers" "sb version-from-standin"
-  done
+  drive_shells "names-sourced" "sb2 vers" "sb2 version" \
+    "sb vers" "sb version-from-standin"
   cp "$home/.bashrc.names" "$home/.bashrc"
   cp "$home/.zshrc.names" "$home/.zshrc"
   cp "$home/config.fish.names" "$home/.config/fish/config.fish"

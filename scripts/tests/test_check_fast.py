@@ -588,8 +588,8 @@ class CheckFastTest(GuardTestCase):
             non_root.output, r"not root: the tests run without the sandbox"
         )
         self.assertEqual(
-            non_root.root_tests,
-            "llvm-cov unset\ndoc unset\nbuild unset\nrelease unset\n",
+            sorted((non_root.root_tests or "").splitlines()),
+            sorted(["llvm-cov unset", "doc unset", "build unset", "release unset"]),
             non_root.output,
         )
         self.assertIn(
@@ -612,7 +612,9 @@ class CheckFastTest(GuardTestCase):
             self.assert_passes(res, "task")
             self.assertRegex(res.output, pat)
             self.assertEqual(
-                res.root_tests, "llvm-cov 1\ndoc 1\nbuild 1\nrelease 1\n", res.output
+                sorted((res.root_tests or "").splitlines()),
+                sorted(["llvm-cov 1", "doc 1", "build 1", "release 1"]),
+                res.output,
             )
 
     def test_install_policy_rehearsal_unit_and_workflow_schema_triggers(self) -> None:

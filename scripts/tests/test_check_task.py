@@ -180,29 +180,34 @@ class CheckTaskTest(GuardTestCase):
             and not c.args.endswith(" --version")
         ]
         self.assertEqual(len(runs), 4, res.output)
+        cov_runs = [r for r in runs if r.startswith("llvm-cov ")]
+        rel_runs = [r for r in runs if not r.startswith("llvm-cov ")]
+        self.assertEqual(len(cov_runs), 1, res.output)
+        self.assertEqual(len(rel_runs), 3, res.output)
         self.assertRegex(
-            runs[0],
+            cov_runs[0],
             r"^llvm-cov nextest --locked --profile release-tests -p sb -p sb-ansible .* -p sb-foo .*--ignore-filename-regex .*--lcov --output-path target/lcov\.info$",
         )
-        self.assertRegex(runs[1], r"^test .*--doc -p sb-foo$")
-        crates_m = re.search(r"(?: -p \S+)+", runs[0])
+        self.assertRegex(rel_runs[0], r"^test .*--doc -p sb-foo$")
+        crates_m = re.search(r"(?: -p \S+)+", cov_runs[0])
         if crates_m is None:
-            self.fail(f"missing -p flags in {runs[0]!r}")
+            self.fail(f"missing -p flags in {cov_runs[0]!r}")
         crates = crates_m.group(0)
         self.assertRegex(crates, r" -p sb -p sb-ansible .* -p sb-foo ")
         self.assertEqual(
-            runs[2], f"test --locked --quiet --profile release-tests --no-run{crates}"
+            rel_runs[1],
+            f"test --locked --quiet --profile release-tests --no-run{crates}",
         )
         self.assertEqual(
-            runs[3],
+            rel_runs[2],
             f"test --locked --quiet --profile release-tests --no-fail-fast --lib --bins --tests{crates}",
         )
         bounded = [c.args for c in res.calls if c.tool == "timeout"]
         self.assertEqual(
             bounded,
             [
-                f"--kill-after=30 1800 cargo {runs[1]}",
-                f"--kill-after=30 1800 cargo {runs[3]}",
+                f"--kill-after=30 1800 cargo {rel_runs[0]}",
+                f"--kill-after=30 1800 cargo {rel_runs[2]}",
             ],
             res.output,
         )
@@ -319,8 +324,8 @@ class CheckTaskTest(GuardTestCase):
                 for ln in probe.read_text(encoding="utf-8").strip().splitlines()
             ]
             self.assertEqual(
-                [m[0] for m in masks],
-                ["llvm-cov", "doc", "build", "release"],
+                sorted(m[0] for m in masks),
+                sorted(["llvm-cov", "doc", "build", "release"]),
                 str(masks),
             )
             for sub, mask in masks:
@@ -384,11 +389,15 @@ class CheckTaskTest(GuardTestCase):
                 },
             )
             self.assert_passes(res, "task")
-            expected = "".join(
-                f"{run} empty empty none unset unset unset\n"
+            expected_lines = sorted(
+                f"{run} empty empty none unset unset unset"
                 for run in ("llvm-cov", "doc", "build", "release", "mutants")
             )
-            self.assertEqual(probe.read_text(encoding="utf-8"), expected, res.output)
+            self.assertEqual(
+                sorted(probe.read_text(encoding="utf-8").splitlines()),
+                expected_lines,
+                res.output,
+            )
 
         res_diff = check_run(
             "task",
@@ -554,10 +563,10 @@ class CheckTaskTest(GuardTestCase):
             quota(None, None)
             by_default = run_mut({"CARGO_MUTANTS_JOBS": "9", "STUB_NPROC": "48"})
             self.assert_passes(by_default, "task")
-            self.assertEqual(shape(by_default), ["3 16 16"], by_default.output)
+            self.assertEqual(shape(by_default), ["8 6 6"], by_default.output)
 
             quota(24, 36)
-            self.assertEqual(shape(run_mut({"STUB_NPROC": "48"})), ["3 8 8"])
+            self.assertEqual(shape(run_mut({"STUB_NPROC": "48"})), ["4 6 6"])
             quota(36, 12)
             self.assertEqual(shape(run_mut({"STUB_NPROC": "48"})), ["3 4 4"])
 

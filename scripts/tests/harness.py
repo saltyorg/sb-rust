@@ -830,6 +830,9 @@ def check_run(
 
         repo_files: dict[str, str | None] = {
             "scripts/check.sh": (SCRIPTS_DIR / "check.sh").read_text(encoding="utf-8"),
+            "scripts/sandbox-exec.py": (SCRIPTS_DIR / "sandbox-exec.py").read_text(
+                encoding="utf-8"
+            ),
             "build/qemu.Dockerfile": (
                 REPO_ROOT / "build" / "qemu.Dockerfile"
             ).read_text(encoding="utf-8"),

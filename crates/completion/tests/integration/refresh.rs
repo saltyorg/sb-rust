@@ -11,10 +11,6 @@ use std::path::{Path, PathBuf};
 use sb_completion::install::Paths;
 use sb_term_ui::{Labels, Options, Runner, Target};
 
-/// Tests that write a stand-in shell and run it hold this from writing it
-/// until its run is over (ETXTBSY otherwise; as sb-host's `SPAWNS`).
-use crate::SPAWNS;
-
 fn write(path: &Path, text: &str, mode: u32) {
     std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
     // An executable is written by a child: ETXTBSY otherwise
@@ -92,7 +88,6 @@ fn refreshed(paths: &Paths, executable: &std::io::Result<PathBuf>) -> Ran {
 /// written; nothing left of the details once they succeeded.
 #[test]
 fn each_shell_gets_a_step() {
-    let _spawns = SPAWNS.lock();
     // zsh's clean fpath holds the root's site-functions (the stand-in is
     // at <root>/usr/bin/zsh).
     let (dir, sb) =
@@ -132,7 +127,6 @@ fn each_shell_gets_a_step() {
 /// caller's step; the other shells still run, and the caller succeeds.
 #[test]
 fn a_failed_shell_is_a_warning() {
-    let _spawns = SPAWNS.lock();
     let (dir, sb) = root("echo broken >&2; exit 3");
     let ran = refreshed(&Paths::under(dir.path()), &Ok(sb));
     assert!(ran.ok, "the caller failed: {}", ran.screen);

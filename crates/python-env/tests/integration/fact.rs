@@ -13,11 +13,6 @@ use sb_python_env::{Env, reconcile_runtime};
 use sb_release::Arch;
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise); the install writes and
-/// runs its staged fact.
-use crate::SPAWNS;
-
 /// What a run left: its body's error chain, the outcome and the screen.
 struct Ran {
     error: Option<String>,
@@ -99,7 +94,6 @@ const LATEST: &str = "/api/repos/saltyorg/ansible-facts/releases/latest";
 /// line, after one metadata request (through GitHub: the proxy is down).
 #[tokio::test]
 async fn the_releases_fact_is_up_to_date() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let body = fact_binary("1.4.0");
     tree.serve_fact(arch(), FACT_TAG, &body);
@@ -125,7 +119,6 @@ async fn the_releases_fact_is_up_to_date() {
 /// the download as the only further request (success criterion 6).
 #[tokio::test]
 async fn a_tampered_fact_at_the_released_version_is_reinstalled() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let body = fact_binary("1.4.0");
     tree.serve_fact(arch(), FACT_TAG, &body);
@@ -160,7 +153,6 @@ async fn a_tampered_fact_at_the_released_version_is_reinstalled() {
 /// new one is 0755 and nothing staged is left.
 #[tokio::test]
 async fn an_older_fact_is_updated() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let body = fact_binary("1.4.0");
     tree.serve_fact(arch(), FACT_TAG, &body);
@@ -196,7 +188,6 @@ async fn an_older_fact_is_updated() {
 /// A newer local fact is kept (decision 2).
 #[tokio::test]
 async fn a_newer_fact_is_kept() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.serve_fact(arch(), FACT_TAG, &fact_binary("1.4.0"));
     tree.fact_script("echo 1.5.0");
@@ -214,7 +205,6 @@ async fn a_newer_fact_is_kept() {
 /// No fact: installed, with sb-go's lines.
 #[tokio::test]
 async fn a_missing_fact_is_installed() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let body = fact_binary("1.4.0");
     tree.serve_fact(arch(), FACT_TAG, &body);
@@ -236,7 +226,6 @@ async fn a_missing_fact_is_installed() {
 /// acceptance, module build M21).
 #[tokio::test]
 async fn a_missing_facts_directory_is_created() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let body = fact_binary("1.4.0");
     tree.serve_fact(arch(), FACT_TAG, &body);
@@ -256,7 +245,6 @@ async fn a_missing_facts_directory_is_created() {
 /// sb-go's text, and nothing is downloaded.
 #[tokio::test]
 async fn a_facts_directory_that_cant_be_made_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let body = fact_binary("1.4.0");
     tree.serve_fact(arch(), FACT_TAG, &body);
@@ -291,7 +279,6 @@ async fn an_unreadable_fact_version_is_replaced() {
             "plain fact version output must be one line. Proceeding with update.",
         ),
     ] {
-        let _spawns = SPAWNS.lock().await;
         let tree = Tree::new();
         let body = fact_binary("1.4.0");
         tree.serve_fact(arch(), FACT_TAG, &body);
@@ -309,7 +296,6 @@ async fn an_unreadable_fact_version_is_replaced() {
 /// Reinstall replaces even the release's own bytes, with sb-go's lines.
 #[tokio::test]
 async fn reinstall_replaces_an_up_to_date_fact() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let body = fact_binary("1.4.0");
     tree.serve_fact(arch(), FACT_TAG, &body);
@@ -331,7 +317,6 @@ async fn reinstall_replaces_an_up_to_date_fact() {
 /// existing fact stays.
 #[tokio::test]
 async fn another_architectures_fact_is_refused() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let wanted = other(arch());
     tree.serve_fact(wanted, FACT_TAG, &fact_binary("1.4.0"));
@@ -364,7 +349,6 @@ async fn another_architectures_fact_is_refused() {
 /// (decision 20).
 #[tokio::test]
 async fn a_staged_fact_of_another_version_is_refused() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.serve_fact(arch(), FACT_TAG, &fact_binary("1.3.0"));
     std::fs::create_dir_all(tree.layout.fact.parent().expect("dir")).expect("dir");
@@ -385,7 +369,6 @@ async fn a_staged_fact_of_another_version_is_refused() {
 /// metadata step.
 #[tokio::test]
 async fn a_release_without_the_asset_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.serve_fact(other(arch()), FACT_TAG, &fact_binary("1.4.0"));
     let ran = install(&tree.env(), FactMode::Update).await;
@@ -404,7 +387,6 @@ async fn a_release_without_the_asset_is_named() {
 /// on a healthy tree is repaired by the normal path.
 #[tokio::test]
 async fn the_runtime_reconcile_repairs_the_fact() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let _ = tree.healthy();
     tree.fact_script("echo 1.4.0");
@@ -441,7 +423,6 @@ async fn the_runtime_reconcile_repairs_the_fact() {
 /// check with sb-go's text, before any download.
 #[tokio::test]
 async fn a_fact_that_cant_be_looked_at_is_an_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.serve_fact(arch(), FACT_TAG, &fact_binary("1.4.0"));
     let mut layout = tree.layout.clone();
@@ -465,7 +446,6 @@ async fn a_fact_that_cant_be_looked_at_is_an_error() {
 /// version is another file than the release's: reinstalled.
 #[tokio::test]
 async fn a_legacy_fact_at_the_released_version_is_reinstalled() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let body = fact_binary("1.4.0");
     tree.serve_fact(arch(), FACT_TAG, &body);
@@ -484,7 +464,6 @@ async fn a_legacy_fact_at_the_released_version_is_reinstalled() {
 /// A legacy fact whose version isn't semver: sb-go's warning, updated.
 #[tokio::test]
 async fn an_unparseable_current_version_is_updated() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let body = fact_binary("1.4.0");
     tree.serve_fact(arch(), FACT_TAG, &body);
@@ -504,7 +483,6 @@ async fn an_unparseable_current_version_is_updated() {
 /// fact's version refused, as it isn't the tag.
 #[tokio::test]
 async fn an_unparseable_latest_tag_is_compared_as_text() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.serve_fact(arch(), "latest", &fact_binary("1.4.0"));
     tree.fact_script("echo 1.3.0");

@@ -13,10 +13,6 @@ use sb_python_env::testing::{PYTHON, Tree, UV, stand_in};
 use sb_python_env::{Force, VenvOutcome, reconcile_runtime, reconcile_venv};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise).
-use crate::SPAWNS;
-
 /// What a run left: its body's error chain, if any, and the screen.
 struct Ran {
     error: Option<String>,
@@ -110,7 +106,6 @@ const RETRYING: &str = "Retrying with a fresh Python and no uv cache after: ";
 /// release, which passes, is reused.
 #[tokio::test]
 async fn a_venv_failing_the_wider_check_is_rebuilt_once() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let script = format!(
@@ -146,7 +141,6 @@ async fn a_venv_failing_the_wider_check_is_rebuilt_once() {
 /// without the cache; the info line names the first cause.
 #[tokio::test]
 async fn a_failed_build_is_retried_once_cleanly() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, active) = outdated_tree();
     tree.fail_once("pip-sync");
     let env = tree.env();
@@ -206,7 +200,6 @@ async fn a_failed_build_is_retried_once_cleanly() {
 /// The retry's outcome says it retried.
 #[tokio::test]
 async fn a_retried_build_says_so() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, _) = outdated_tree();
     tree.fail_once("venv---python");
     let env = tree.env();
@@ -231,7 +224,6 @@ async fn a_retried_build_says_so() {
 /// here, so the retry fails as well, in that step).
 #[tokio::test]
 async fn a_failed_staged_check_is_retried() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, _) = outdated_tree();
     tree.fail("pip-check");
     let env = tree.env();
@@ -263,7 +255,6 @@ async fn a_failed_staged_check_is_retried() {
 /// cause, and the previous generation stays active.
 #[tokio::test]
 async fn a_second_failure_is_reported() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, active) = outdated_tree();
     tree.fail_once("venv---python");
     tree.fail("pip-sync");
@@ -306,7 +297,6 @@ async fn a_second_failure_is_reported() {
 /// that build.
 #[tokio::test]
 async fn a_forced_build_is_not_retried() {
-    let _spawns = SPAWNS.lock().await;
     for force in [Force::Venv, Force::Python] {
         let tree = Tree::new();
         let _ = tree.healthy();
@@ -337,7 +327,6 @@ async fn appears(path: &Path) {
 /// Ctrl-C during the build isn't retried.
 #[tokio::test]
 async fn a_cancelled_build_is_not_retried() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, active) = outdated_tree();
     tree.hang("pip-sync");
     let env = tree.env();
@@ -361,7 +350,6 @@ async fn a_cancelled_build_is_not_retried() {
 /// A failure before the build (a wrong uv) isn't retried.
 #[tokio::test]
 async fn a_uv_failure_is_not_retried() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, _) = outdated_tree();
     tree.uv("0.13.3", UV);
     let env = tree.env();

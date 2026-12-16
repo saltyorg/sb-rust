@@ -11,10 +11,6 @@ use sb_python_env::testing::Tree;
 use sb_python_env::{Env, cleanup_deadsnakes, reconcile_runtime};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise).
-use crate::SPAWNS;
-
 /// The run id the tests' backups are named by.
 const RUN: &str = "0a1b2c3d";
 
@@ -164,7 +160,6 @@ fn backup(tree: &Tree) -> PathBuf {
 /// source stays.
 #[tokio::test]
 async fn on_jammy_the_packages_go_and_the_sources_move_aside() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     let sources_d = tree.sources_d();
     std::fs::write(sources_d.join("deadsnakes-ubuntu-ppa-jammy.list"), PPA).expect("write");
@@ -222,7 +217,6 @@ async fn on_jammy_the_packages_go_and_the_sources_move_aside() {
 /// nothing updated, no backup directory, and `false`.
 #[tokio::test]
 async fn with_nothing_to_clean_nothing_runs() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.release("22.04");
     tree.rows("python3.13\tpython3.13\tii \t3.13.7-1\n");
@@ -238,7 +232,6 @@ async fn with_nothing_to_clean_nothing_runs() {
 /// Packages only: removed, and `true`, with no update.
 #[tokio::test]
 async fn packages_alone_are_removed_without_an_update() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     let _ = tree.sources_d();
     let env = env(&tree);
@@ -252,7 +245,6 @@ async fn packages_alone_are_removed_without_an_update() {
 /// A source file alone: moved, then the update, and `true`.
 #[tokio::test]
 async fn a_source_alone_is_moved_then_the_lists_updated() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.release("22.04");
     std::fs::write(tree.sources_d().join("ppa.list"), PPA).expect("write");
@@ -268,7 +260,6 @@ async fn a_source_alone_is_moved_then_the_lists_updated() {
 /// and nothing moves, whatever is there.
 #[tokio::test]
 async fn on_any_other_release_nothing_is_done() {
-    let _spawns = SPAWNS.lock().await;
     for release in ["24.04", "26.04", "20.04", "not a release"] {
         let tree = jammy_tree();
         tree.release(release);
@@ -286,7 +277,6 @@ async fn on_any_other_release_nothing_is_done() {
 /// removal fails the cleanup, before any source moves.
 #[tokio::test]
 async fn a_package_left_after_removal_is_sb_gos_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     tree.rows_after_remove(&format!("python3.12\tpython3.12\tii \t{VERSION}\n"));
     std::fs::write(tree.sources_d().join("ppa.list"), PPA).expect("write");
@@ -302,7 +292,6 @@ async fn a_package_left_after_removal_is_sb_gos_error() {
 /// A failed removal: sb-go's text over apt's, and no autoremove.
 #[tokio::test]
 async fn a_failed_removal_stops_before_autoremove() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     tree.fail("apt-get-remove");
     let env = env(&tree);
@@ -318,7 +307,6 @@ async fn a_failed_removal_stops_before_autoremove() {
 /// A failed autoremove: sb-go's text.
 #[tokio::test]
 async fn a_failed_autoremove_is_sb_gos_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     tree.fail("apt-get-autoremove");
     let env = env(&tree);
@@ -334,7 +322,6 @@ async fn a_failed_autoremove_is_sb_gos_error() {
 /// "verify" text over the cause.
 #[tokio::test]
 async fn a_failed_second_query_is_sb_gos_verify_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     tree.rows_after_remove("\tpython3.12\tii \t1\n");
     let env = env(&tree);
@@ -351,7 +338,6 @@ async fn a_failed_second_query_is_sb_gos_verify_error() {
 /// the backup.
 #[tokio::test]
 async fn a_failed_update_after_the_move_is_sb_gos_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.release("22.04");
     std::fs::write(tree.sources_d().join("ppa.list"), PPA).expect("write");
@@ -373,7 +359,6 @@ async fn a_failed_update_after_the_move_is_sb_gos_error() {
 /// after the update fails the cleanup, named.
 #[tokio::test]
 async fn a_source_back_after_the_update_is_sb_gos_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.release("22.04");
     let sources_d = tree.sources_d();
@@ -398,7 +383,6 @@ async fn a_source_back_after_the_update_is_sb_gos_error() {
 /// updated.
 #[tokio::test]
 async fn a_refused_sources_directory_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.release("22.04");
     let sources_d = tree.sources_d();
@@ -423,7 +407,6 @@ async fn a_refused_sources_directory_is_named() {
 /// A policy that doesn't list the installed version: sb-go's error.
 #[tokio::test]
 async fn an_undescribed_version_is_sb_gos_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     tree.policy("python3.12", "python3.12:\n  Installed: (none)\n");
     let env = env(&tree);
@@ -441,7 +424,6 @@ async fn an_undescribed_version_is_sb_gos_error() {
 /// info line, then the venv and the fact as on any healthy tree.
 #[tokio::test]
 async fn the_runtime_step_says_what_the_cleanup_removed() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     let _ = tree.healthy();
     std::fs::write(tree.sources_d().join("ppa.list"), PPA).expect("write");
@@ -465,7 +447,6 @@ async fn the_runtime_step_says_what_the_cleanup_removed() {
 /// it in the runtime runs apt (libpq-dev dropped, 2026-11-21).
 #[tokio::test]
 async fn the_cleanups_refresh_is_the_runtimes_only_apt_update() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     let _ = tree.healthy();
     std::fs::write(tree.sources_d().join("ppa.list"), PPA).expect("write");
@@ -489,7 +470,6 @@ async fn the_cleanups_refresh_is_the_runtimes_only_apt_update() {
 /// before the venv step.
 #[tokio::test]
 async fn a_failed_cleanup_is_sb_gos_runtime_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = jammy_tree();
     let _ = tree.healthy();
     tree.fail("apt-get-remove");
@@ -520,7 +500,6 @@ async fn a_failed_cleanup_is_sb_gos_runtime_error() {
 /// `+jammy1` suffix would read as deadsnakes'.
 #[tokio::test]
 async fn a_source_that_is_not_the_ppa_stays_with_its_package() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.release("22.04");
     tree.rows(&format!("python3.12\tpython3.12\tii \t{VERSION}\n"));
@@ -544,7 +523,6 @@ async fn a_source_that_is_not_the_ppa_stays_with_its_package() {
 /// writable by others meanwhile): sb-go's "verify" text over sb-host's.
 #[tokio::test]
 async fn a_failed_re_check_is_sb_gos_verify_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.release("22.04");
     let sources_d = tree.sources_d();

@@ -7,18 +7,12 @@ use sb_python_env::testing::{COMMIT, PYTHON, Tree, UV, stand_in};
 use sb_python_env::{toolchain, uv, venv};
 use tokio_util::sync::CancellationToken;
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over, so no other test's fork holds its write
-/// descriptor when it runs (exec fails with ETXTBSY otherwise).
-use crate::SPAWNS;
-
 fn token() -> CancellationToken {
     CancellationToken::new()
 }
 
 #[tokio::test]
 async fn the_toolchain_is_read_from_the_checkout() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let got = toolchain::read_pins(&tree.env(), &token())
         .await
@@ -35,7 +29,6 @@ async fn the_toolchain_is_read_from_the_checkout() {
 /// lock or git are read.
 #[tokio::test]
 async fn a_newer_uv_minimum_stops_the_toolchain() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::write(&tree.layout.uv_pin, "0.99.0\n").expect("pin");
     std::fs::remove_file(&tree.layout.lock).expect("rm lock");
@@ -52,7 +45,6 @@ async fn a_newer_uv_minimum_stops_the_toolchain() {
 
 #[tokio::test]
 async fn a_missing_lock_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::remove_file(&tree.layout.lock).expect("rm lock");
     let err = toolchain::read_pins(&tree.env(), &token())
@@ -67,7 +59,6 @@ async fn a_missing_lock_is_named() {
 
 #[tokio::test]
 async fn a_failing_git_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let mut env = tree.env();
     env.git = stand_in(
@@ -88,7 +79,6 @@ async fn a_failing_git_is_named() {
 /// older uv (ADR-031, D7).
 #[tokio::test]
 async fn a_checkout_without_pins_checks_no_minimum() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::remove_file(&tree.layout.python_pin).expect("rm pin");
     std::fs::remove_file(&tree.layout.uv_pin).expect("rm pin");
@@ -103,7 +93,6 @@ async fn a_checkout_without_pins_checks_no_minimum() {
 /// A Python pin without `.uv-version`: the exact pin, no minimum.
 #[tokio::test]
 async fn a_python_pin_without_a_uv_minimum_is_read_alone() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::remove_file(&tree.layout.uv_pin).expect("rm pin");
     let mut env = tree.env();
@@ -119,7 +108,6 @@ async fn a_python_pin_without_a_uv_minimum_is_read_alone() {
 /// text, whether or not the other is there.
 #[tokio::test]
 async fn a_malformed_pin_is_still_refused() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::remove_file(&tree.layout.uv_pin).expect("rm pin");
     std::fs::write(&tree.layout.python_pin, "3.12\n").expect("pin");
@@ -161,7 +149,6 @@ fn uv_calls(tree: &Tree) -> Vec<String> {
 /// else (sb-go's `TestResolveToolchainWithoutPinsUsesNewestFallbackPatch`).
 #[tokio::test]
 async fn without_a_pin_the_newest_312_uv_lists_is_resolved() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::remove_file(&tree.layout.python_pin).expect("rm pin");
     let env = tree.env();
@@ -188,7 +175,6 @@ async fn without_a_pin_the_newest_312_uv_lists_is_resolved() {
 /// (sb-go's `TestResolveToolchainWithListedPinInstallsThatPin`).
 #[tokio::test]
 async fn a_listed_pin_is_resolved_as_it_is() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let env = tree.env();
     let pins = toolchain::read_pins(&env, &token()).await.expect("pins");
@@ -208,7 +194,6 @@ async fn a_listed_pin_is_resolved_as_it_is() {
 /// message too.
 #[tokio::test]
 async fn a_pin_the_uv_lacks_is_refused_in_sbs_words() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::write(&tree.layout.python_pin, "3.12.20\n").expect("pin");
     let env = tree.env();
@@ -240,7 +225,6 @@ async fn a_pin_the_uv_lacks_is_refused_in_sbs_words() {
 /// uv's list failing names uv's own message and this sb's uv.
 #[tokio::test]
 async fn a_failing_download_list_names_uvs_message() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::remove_file(&tree.layout.python_pin).expect("rm pin");
     tree.fail("python-list");
@@ -260,7 +244,6 @@ async fn a_failing_download_list_names_uvs_message() {
 /// A list that isn't uv's JSON, and one without a 3.12, are named.
 #[tokio::test]
 async fn an_unusable_download_list_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::remove_file(&tree.layout.python_pin).expect("rm pin");
     let env = tree.env();
@@ -291,7 +274,6 @@ async fn an_unusable_download_list_is_named() {
 /// uv and uvx each probed with `--no-config --version`.
 #[tokio::test]
 async fn the_pinned_uv_passes_the_probe() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let installed = uv::is_installed(&tree.env(), &token())
         .await
@@ -314,7 +296,6 @@ async fn the_pinned_uv_passes_the_probe() {
 /// installs it then; tests/uv.rs).
 #[tokio::test]
 async fn another_uv_or_uvx_release_is_not_installed() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.uv("0.13.3", UV);
     assert!(
@@ -332,7 +313,6 @@ async fn another_uv_or_uvx_release_is_not_installed() {
 
 #[tokio::test]
 async fn a_missing_or_strange_uv_fails_the_probe() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let env = tree.env();
     let probe = async || uv::version_of(&env, &tree.layout.uv, "uv", &token()).await;
@@ -358,7 +338,6 @@ async fn a_missing_or_strange_uv_fails_the_probe() {
 /// file.
 #[tokio::test]
 async fn a_binary_that_cant_be_looked_at_is_an_error() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let mut layout = tree.layout.clone();
     let file = tree.root.path().join("a-file");
@@ -380,7 +359,6 @@ async fn a_binary_that_cant_be_looked_at_is_an_error() {
 
 #[tokio::test]
 async fn a_healthy_venv_passes_every_probe() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let venv = tree.root.path().join("gen/venv");
     tree.venv(&venv);
@@ -419,7 +397,6 @@ async fn a_healthy_venv_passes_every_probe() {
 
 #[tokio::test]
 async fn another_python_release_is_unhealthy() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let python = tree.root.path().join("py/bin/python3");
     tree.python(&python, "3.12.6");
@@ -438,7 +415,6 @@ async fn another_python_release_is_unhealthy() {
 /// decision 3: a Python that can't import `ssl` fails the Python check.
 #[tokio::test]
 async fn a_python_without_ssl_is_unhealthy() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let dir = tree.root.path().join("py/bin");
     let python = stand_in(
@@ -463,7 +439,6 @@ async fn a_python_without_ssl_is_unhealthy() {
 
 #[tokio::test]
 async fn a_python_that_wont_run_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let python = tree.root.path().join("absent/python3");
     let err = venv::check_python(&tree.env(), &python, PYTHON, &token())
@@ -479,7 +454,6 @@ async fn a_python_that_wont_run_is_named() {
 /// Each later probe's failure, in sb-go's words.
 #[tokio::test]
 async fn each_failing_probe_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let venv = tree.root.path().join("gen/venv");
     let check = async || {
@@ -543,7 +517,6 @@ fn gated(program: &std::path::Path, arrived: &std::path::Path) {
 /// each waits for the others to start.
 #[tokio::test]
 async fn the_probes_run_at_once() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let venv = tree.root.path().join("gen/venv");
     tree.venv(&venv);
@@ -576,7 +549,6 @@ fn at_once(n: usize) -> std::num::NonZeroUsize {
 /// run is the only probe.
 #[tokio::test]
 async fn no_probe_starts_after_a_failure() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let venv = tree.root.path().join("gen/venv");
     tree.venv(&venv);
@@ -607,7 +579,6 @@ async fn no_probe_starts_after_a_failure() {
 /// After Ctrl-C no probe starts.
 #[tokio::test]
 async fn no_probe_starts_after_ctrl_c() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let venv = tree.root.path().join("gen/venv");
     tree.venv(&venv);
@@ -635,7 +606,6 @@ fn timed(program: &std::path::Path, log: &std::path::Path) {
 /// and two on two.
 #[tokio::test]
 async fn the_probes_at_once_are_capped() {
-    let _spawns = SPAWNS.lock().await;
     for cap in [1, 2] {
         let tree = Tree::new();
         let venv = tree.root.path().join("gen/venv");
@@ -677,7 +647,6 @@ async fn the_probes_at_once_are_capped() {
 /// release, late, beside a failing `uv pip check` and `certbot`.
 #[tokio::test]
 async fn the_first_failure_in_order_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let venv = tree.root.path().join("gen/venv");
     tree.venv(&venv);

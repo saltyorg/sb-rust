@@ -247,12 +247,10 @@ jobs:
       - name: Journal matrix
         run: |
           bin=$(crates/journal/tests/example.sh)
-          for release in 22.04 24.04 26.04; do
-            SBJ_BIN=$bin crates/journal/tests/compare.sh "$release"
-            SBJ_BIN=$bin crates/journal/tests/compat.sh 22.04 20.04 18.04 -- "$release"
-            SBJ_BIN=$bin crates/journal/tests/follow.sh "$release"
-            SBJ_BIN=$bin crates/journal/tests/stress.sh "$release"
-          done
+          SBJ_BIN=$bin crates/journal/tests/compare.sh 22.04 24.04 26.04
+          SBJ_BIN=$bin crates/journal/tests/compat.sh 22.04 20.04 18.04 -- 22.04 24.04 26.04
+          SBJ_BIN=$bin crates/journal/tests/follow.sh 22.04 24.04 26.04
+          SBJ_BIN=$bin crates/journal/tests/stress.sh 22.04 24.04 26.04
       # The token only for the probe, not for the build or the suite.
       # `yes` or `no` (GitHub's 200 or 404); any other answer fails the
       # job, so a failed lookup never passes for "not released".

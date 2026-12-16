@@ -10,12 +10,6 @@ use sb_completion::Shell;
 use sb_completion::install::{self, Line, Paths, Report};
 use tokio_util::sync::CancellationToken;
 
-/// Tests that write a stand-in shell and run it hold this from writing it
-/// until its run is over, so no other test's fork holds the script's
-/// write descriptor when it runs (exec fails with ETXTBSY otherwise; as
-/// sb-host's `SPAWNS`).
-use crate::SPAWNS;
-
 /// A root with an executable `sb` of its own (the names' target).
 struct Root {
     dir: tempfile::TempDir,
@@ -143,7 +137,6 @@ const FISH: &str = "etc/fish/completions/sb.fish";
 /// directories 0755, the marker, clap's stub calling sb's own path.
 #[test]
 fn each_shell_gets_its_file() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     let report = root.install(&Shell::ALL);
@@ -187,7 +180,6 @@ fn each_shell_gets_its_file() {
 /// reason, nothing written, and listed as unavailable.
 #[test]
 fn unavailable_shells_are_skipped_with_sb_gos_reasons() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.shell("bash", "exit 0");
     root.shell("zsh", "printf '%s\\n' /usr/share/zsh/functions");
@@ -227,7 +219,6 @@ fn unavailable_shells_are_skipped_with_sb_gos_reasons() {
 /// failure for that shell; the others still install. Each shell once.
 #[test]
 fn a_failed_probe_fails_only_its_shell() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     root.shell("zsh", "echo 'zsh: broken' >&2; exit 3");
@@ -256,7 +247,6 @@ fn a_failed_probe_fails_only_its_shell() {
 /// bash itself isn't run: its detection reads the framework only.
 #[test]
 fn a_bash_completion_framework_that_isnt_a_file_fails_bash() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.shell("bash", "exit 0");
     std::fs::create_dir_all(root.at("usr/share/bash-completion/bash_completion"))
@@ -279,7 +269,6 @@ fn a_bash_completion_framework_that_isnt_a_file_fails_bash() {
 /// another temporary one.
 #[test]
 fn a_directory_outside_the_root_is_refused() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     let outside = tempfile::tempdir().expect("temp dir");
     {
@@ -322,7 +311,6 @@ fn a_directory_outside_the_root_is_refused() {
 /// A probe that hangs is ended after 5 s (sb-go's `probeTimeout`).
 #[test]
 fn a_hanging_probe_times_out() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.shell("fish", "exec sleep 30");
     let start = std::time::Instant::now();
@@ -338,7 +326,6 @@ fn a_hanging_probe_times_out() {
 /// locale, and no user configuration flags missing.
 #[test]
 fn probes_run_clean() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     let seen = root.at("seen");
     root.shell(
@@ -397,7 +384,6 @@ fn probes_run_clean() {
 /// another file beside them) get none, nor does `sb` (spec, "Names").
 #[test]
 fn the_started_name_gets_a_file_calling_its_own_path() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     std::fs::create_dir_all(root.at("usr/local/bin")).expect("dir");
@@ -564,7 +550,6 @@ fn sb_go_host(root: &Root) {
 /// when sb's or sb-go's own (marker or script text), others' kept.
 #[test]
 fn sb_gos_files_are_replaced_and_retired() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     sb_go_host(&root);
@@ -646,7 +631,6 @@ fn sb_gos_files_are_replaced_and_retired() {
 /// kept, as sb-go keeps it.
 #[test]
 fn a_live_executables_file_is_preserved() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     sb_go_host(&root);
@@ -676,7 +660,6 @@ fn a_live_executables_file_is_preserved() {
 /// probe, so nothing of fish's is touched then.
 #[test]
 fn a_skipped_shell_still_retires_old_files() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     sb_go_host(&root);
     root.shell("zsh", "exit 1");
@@ -713,7 +696,6 @@ fn a_skipped_shell_still_retires_old_files() {
 /// them, and fails that name.
 #[test]
 fn a_failed_write_keeps_the_old_outputs() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     sb_go_host(&root);
@@ -747,7 +729,6 @@ fn a_failed_write_keeps_the_old_outputs() {
 /// is in place (a directory where the bare-name file would be).
 #[test]
 fn an_old_output_that_cant_be_removed_fails_its_name() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     std::fs::create_dir_all(root.at(&format!("{BASH_DIR}/sb"))).expect("a directory");
@@ -771,7 +752,6 @@ fn an_old_output_that_cant_be_removed_fails_its_name() {
 /// shell's own directory is still cleaned.
 #[test]
 fn a_directory_the_cleanup_cant_list_fails() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     root.write(
@@ -811,7 +791,6 @@ fn a_directory_the_cleanup_cant_list_fails() {
 /// installation" applies.
 #[test]
 fn an_alias_run_leaves_sbs_own_files_without_a_line() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     root.write("usr/local/bin/sb", "#!/bin/sh\n", 0o755);
@@ -863,7 +842,6 @@ fn an_alias_run_leaves_sbs_own_files_without_a_line() {
 /// removed, others' kept; nothing left to do the second time.
 #[test]
 fn sb_over_sb_go_replaces_its_files_in_place() {
-    let _spawns = SPAWNS.lock();
     let root = Root::new();
     root.all_shells();
     sb_go_host(&root);

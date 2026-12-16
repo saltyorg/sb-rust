@@ -37,9 +37,10 @@
 # else one after the other, the containers rehearsal only when the CI
 # rehearsal passed, saying which.
 # SB_MUTATION_JOBS: how many mutants a pass builds and tests at once
-# (cargo-mutants' --jobs), 3 by default, their tests and builds sharing
-# the CPUs of the cgroup check.sh runs in, fewer when each would get
-# under four; not a whole number of 1 or more, refused (exit 2).
+# (cargo-mutants' --jobs); when unset, scaled to the cgroup's CPUs
+# (cpus / 6, clamped to 3..8), their tests and builds sharing the CPUs of
+# the cgroup check.sh runs in, fewer when each would get under four; not
+# a whole number of 1 or more, refused (exit 2).
 # SB_CHECK_CGROUP names another cgroup directory to read that CPU quota
 # from (the floor guard's tests).
 # A change that touches only docs/ and tasks/ ends task and full after the
@@ -128,12 +129,11 @@ if [[ ! $SB_MUTATION_ORPHAN_AGE =~ ^(0|[1-9][0-9]*)$ ]]; then
   exit 2
 fi
 # How many mutants a mutation pass builds and tests at once (cargo-mutants'
-# --jobs, mutation_pass): 3, the most cargo-mutants' guide suggests
-# starting with, as cargo and rustc already use every CPU
-# (https://mutants.rs/parallelism.html). Their tests and builds share one
+# --jobs, mutation_pass): when unset, scaled to scope_cpus (cpus / 6,
+# clamped to 3..8) so wide scopes saturate their CPUs while keeping at
+# least 4 threads per job (ADR-042). Their tests and builds share one
 # job's threads (scope_cpus, mutation_pass).
-SB_MUTATION_JOBS=${SB_MUTATION_JOBS:-3}
-if [[ ! $SB_MUTATION_JOBS =~ ^[1-9][0-9]*$ ]]; then
+if [[ -n ${SB_MUTATION_JOBS:-} && ! $SB_MUTATION_JOBS =~ ^[1-9][0-9]*$ ]]; then
   echo "check: SB_MUTATION_JOBS must be a whole number of jobs, 1 or more" >&2
   exit 2
 fi
@@ -455,25 +455,23 @@ workflow_schemas() {
   actions=(.github/actions/*/action.yml .github/actions/*/action.yaml)
   shopt -u nullglob
   if ((${#workflows[@]})); then
-    check-jsonschema --builtin-schema vendor.github-workflows "${workflows[@]}"
+    in_group check-jsonschema --builtin-schema vendor.github-workflows "${workflows[@]}"
   fi
   if ((${#actions[@]})); then
-    check-jsonschema --builtin-schema vendor.github-actions "${actions[@]}"
+    in_group check-jsonschema --builtin-schema vendor.github-actions "${actions[@]}"
   fi
 }
 
-fast() {
-  step "crates: workspace lints and a deny.toml entry each"
-  crate_check
+fast_cargo_lane() {
   step "format"
-  cargo fmt --check "${pkg_args[@]}"
+  in_group cargo fmt --check "${pkg_args[@]}"
   step "clippy (warnings are errors)"
   # Every lint but disallowed_methods (clippy.toml: no child process
   # started outside sb-exec), which binds library and binary code only and
   # is checked by the step after this one: tests start the sb binary and
   # stand-in programs directly, and clippy has no setting to spare tests
   # (https://doc.rust-lang.org/clippy/lint_configuration.html#disallowed-methods).
-  cargo clippy --workspace --all-targets --locked --quiet -- -D warnings -A clippy::disallowed_methods
+  in_group cargo clippy --workspace --all-targets --locked --quiet -- -D warnings -A clippy::disallowed_methods
   # The plain build too: building any test target turns dev-dependency
   # features on (a `testing` self dev-dependency), so the step above never
   # lints a crate without them. This one builds no dev-dependencies, and a
@@ -484,8 +482,10 @@ fast() {
   # -D disallowed_methods on its own too: a command-line level comes after
   # the manifests' [lints], so a later `disallowed_methods = "allow"` there
   # can't turn the rule off.
-  cargo clippy --workspace --lib --bins --locked --quiet -- -D warnings -D clippy::disallowed_methods
-  need python3
+  in_group cargo clippy --workspace --lib --bins --locked --quiet -- -D warnings -D clippy::disallowed_methods
+}
+
+fast_scripts_lane() {
   step "gate scripts' tests (scripts/tests/)"
   if ((scripts_changed)); then
     # Parallel stdlib unittest runner (ADR-041): one dot a test, then each
@@ -495,40 +495,46 @@ fast() {
   else
     skip "nothing under scripts/ changed since $base"
   fi
+}
+
+fast_release_lane() {
   # The release workflow's shell logic (release spec, "Release notes and
   # announcement"): a fixture repository, no network. In the sandbox, as
   # the guard's tests run.
   step "release scripts' tests (notes, Discord)"
   if ((release_changed)); then
-    # Checked here, not with the stage's tools: only this step runs it.
-    check_tools jq
     in_sandbox scripts/release.test.sh
   else
     skip "nothing under scripts/ or .github/ changed since $base"
   fi
+}
+
+fast_gitleaks_inst_lane() {
   # The gitleaks installer (scripts/install-gitleaks.sh): an invented
   # release served from a file:// URL, no network. In the sandbox, as the
   # release scripts' tests run.
   step "gitleaks installer's tests"
   if ((scripts_changed)); then
-    # Checked here, not with the stage's tools: only this step runs them.
-    need curl
-    need tar
     in_sandbox scripts/install-gitleaks.test.sh
   else
     skip "nothing under scripts/ changed since $base"
   fi
+}
+
+fast_policy_lane() {
   step "install script policy tests (install/tests/policy.sh)"
   if ((install_changed)) && [[ $arch != x86_64 ]]; then
     skip "install/install.sh is x86_64-only (this host is $arch)"
   elif ((install_changed)) && [[ -x install/tests/policy.sh ]]; then
-    need file
     in_sandbox install/tests/policy.sh
   elif ((install_changed)); then
     skip "install/tests/policy.sh not present"
   else
     skip "nothing under install/ changed since $base"
   fi
+}
+
+fast_rehearsal_unit_lane() {
   step "CI rehearsal job-runner unit tests (scripts/ci-rehearsal/test_job.py)"
   if ((rehearsal_tests_changed)) && [[ -f scripts/ci-rehearsal/test_job.py ]]; then
     local py=''
@@ -547,6 +553,9 @@ fast() {
   else
     skip "nothing under scripts/ci-rehearsal* or .github/ changed since $base"
   fi
+}
+
+fast_workflows_lane() {
   # The workflows and their actions (CONSTRAINTS.md, Workflows), which
   # only GitHub can run: check-jsonschema against the GitHub workflow and
   # action schemas it ships (no network, no settings file:
@@ -558,22 +567,59 @@ fast() {
   # fast when .github/ changed, at full always.
   step "workflows (check-jsonschema, zizmor)"
   if ((github_changed)) || [[ $stage == full ]]; then
-    # Checked here, not with the stage's tools: only this step runs them.
-    check_tools check-jsonschema zizmor
     in_sandbox scripts/workflow-schemas.test.sh
     workflow_schemas
-    zizmor --offline --persona=auditor --no-progress .github/
+    in_group zizmor --offline --persona=auditor --no-progress .github/
   else
     skip "nothing under .github/ changed since $base"
   fi
+}
+
+fast_floor_lane() {
   step "floor guard"
-  python3 scripts/floor-guard.py --base "$base"
+  in_group python3 scripts/floor-guard.py --base "$base"
+}
+
+fast_secrets_lane() {
   step "secrets (gitleaks, redacted)"
-  need gitleaks
   # `cat --`: an untracked file named `-v` is a file to read, not an
-  # option.
-  { git diff "${diff_flags[@]}" "$base" --; git ls-files -z --others --exclude-standard | xargs -0 -r cat --; } |
-    gitleaks stdin --redact --no-banner --log-level error
+  # option. Run in its own process group so par_stop ends the pipeline cleanly.
+  in_group bash -c '
+    set -euo pipefail
+    base=$1; shift
+    { git diff "$@" "$base" --; git ls-files -z --others --exclude-standard | xargs -0 -r cat --; } |
+      gitleaks stdin --redact --no-banner --log-level error
+  ' _ "$base" "${diff_flags[@]}"
+}
+
+fast() {
+  step "crates: workspace lints and a deny.toml entry each"
+  crate_check
+  need python3
+  need gitleaks
+  if ((release_changed)); then check_tools jq; fi
+  if ((scripts_changed)); then
+    need curl
+    need tar
+  fi
+  if ((install_changed)) && [[ $arch == x86_64 && -x install/tests/policy.sh ]]; then
+    need file
+  fi
+  if ((github_changed)) || [[ $stage == full ]]; then
+    check_tools check-jsonschema zizmor
+  fi
+  test_tmp_make
+  par_start fast_cargo fast_cargo_lane
+  par_start fast_scripts fast_scripts_lane
+  par_start fast_release fast_release_lane
+  par_start fast_gitleaks_inst fast_gitleaks_inst_lane
+  par_start fast_policy fast_policy_lane
+  par_start fast_rehearsal_unit fast_rehearsal_unit_lane
+  par_start fast_workflows fast_workflows_lane
+  par_start fast_floor fast_floor_lane
+  par_start fast_secrets fast_secrets_lane
+  par_wait_all --fail-fast fast_cargo fast_scripts fast_release fast_gitleaks_inst \
+    fast_policy fast_rehearsal_unit fast_workflows fast_floor fast_secrets
 }
 
 # Mutation scope (ADR-012, extended to every workspace crate in ADR-040).
@@ -820,10 +866,15 @@ in_group() {
   return "$status"
 }
 
-# Ends the test run in_group started, if one runs, with its whole group.
+# Ends the test run in_group started, if one runs, with its whole group,
+# and waits for the group leader so cancelled lanes do not exit while their
+# children still hold Cargo locks or write into temp directories.
 group_stop() {
-  # A group already gone is nothing to end.
-  if [[ -n $group_pid ]] && kill -TERM -- "-$group_pid" 2>/dev/null; then :; fi
+  if [[ -n $group_pid ]]; then
+    if kill -TERM -- "-$group_pid" 2>/dev/null; then :; fi
+    if ! wait "$group_pid" 2>/dev/null; then :; fi
+    group_pid=
+  fi
 }
 
 # The rehearsals running in the background (rehearsal_start), by name:
@@ -870,13 +921,111 @@ rehearsals_stop() {
   rehearsal_pid=()
 }
 
-# On exit: the test run's group and the rehearsals', then a mutation
-# pass's leftovers.
+# Parallel step runner (ADR-042): starts independent gate lanes concurrently
+# with per-lane buffered output, cancels remaining lanes cleanly on signal
+# or first failure (--fail-fast), and replays logs in deterministic caller order.
+declare -A par_pid=()
+declare -A par_log=()
+par_tmp=
+par_tmp_owner=
+
+par_tmp_make() {
+  if [[ -z $par_tmp ]]; then
+    par_tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-check-par.XXXXXX")
+    par_tmp_owner=$BASHPID
+  fi
+}
+
+par_start() {
+  local name=$1
+  shift
+  par_tmp_make
+  local log="$par_tmp/$name.log"
+  : >"$log"
+  (
+    group_pid=
+    par_pid=()
+    par_log=()
+    rehearsal_pid=()
+    mutation_tmp=
+    mutation_sweeper_pid=
+    trap 'group_stop; par_stop' EXIT
+    "$@"
+  ) >"$log" 2>&1 </dev/null &
+  par_pid[$name]=$!
+  par_log[$name]=$log
+}
+
+par_stop() {
+  local pid
+  for pid in "${par_pid[@]}"; do
+    if kill -TERM "$pid" 2>/dev/null; then :; fi
+  done
+  for pid in "${par_pid[@]}"; do
+    if wait "$pid" 2>/dev/null; then :; fi
+  done
+  par_pid=()
+}
+
+# par_wait_all (--fail-fast|--all) NAME...: waits for the named parallel lanes,
+# prints their logs in NAME order, and returns the failing exit code (first to
+# fail under --fail-fast, first in NAME order under --all).
+par_wait_all() {
+  local mode=$1
+  shift
+  local -a names=("$@")
+  local -A pid_to_name=() statuses=()
+  local name pid done_pid st fail_status=0
+  for name in "${names[@]}"; do
+    pid=${par_pid[$name]}
+    pid_to_name[$pid]=$name
+  done
+  while ((${#pid_to_name[@]} > 0)); do
+    done_pid=
+    st=0
+    wait -n -p done_pid "${!pid_to_name[@]}" || st=$?
+    if [[ -n $done_pid && -n ${pid_to_name[$done_pid]+x} ]]; then
+      name=${pid_to_name[$done_pid]}
+      unset 'pid_to_name[$done_pid]'
+      unset 'par_pid[$name]'
+      statuses[$name]=$st
+      if [[ $mode == --fail-fast ]] && ((st != 0 && fail_status == 0)); then
+        fail_status=$st
+        for pid in "${!pid_to_name[@]}"; do
+          if kill -TERM "$pid" 2>/dev/null; then :; fi
+        done
+      fi
+    else
+      break
+    fi
+  done
+  for name in "${names[@]}"; do
+    if [[ -s ${par_log[$name]} ]]; then
+      cat -- "${par_log[$name]}"
+    fi
+    rm -f -- "${par_log[$name]}"
+    unset 'par_log[$name]'
+  done
+  if [[ $mode == --fail-fast ]]; then
+    return "$fail_status"
+  fi
+  for name in "${names[@]}"; do
+    st=${statuses[$name]:-0}
+    if ((st != 0)); then
+      return "$st"
+    fi
+  done
+}
+
+# On exit: the test run's group, parallel lanes, and the rehearsals', then a
+# mutation pass's leftovers.
 on_exit() {
   group_stop
+  par_stop
   rehearsals_stop
   # Before the pass's cleanup, whose failure would end the trap there.
-  if [[ -n $test_tmp ]]; then rm -rf -- "$test_tmp" || true; fi
+  if [[ -n $par_tmp && $BASHPID == "$par_tmp_owner" ]] && ! rm -rf -- "$par_tmp"; then :; fi
+  if [[ -n $test_tmp && $BASHPID == "$test_tmp_owner" ]] && ! rm -rf -- "$test_tmp"; then :; fi
   mutation_cleanup
 }
 trap on_exit EXIT
@@ -896,7 +1045,7 @@ trap on_exit EXIT
 #   test that makes a directory there on purpose (bench's Speedtest step)
 #   works and the host's /tmp is never written. What the run needs from
 #   the host's /tmp (a DIR, the worktree, a PATH directory, HOME) is bound
-#   back at its own path (sandbox_inner).
+#   back at its own path (scripts/sandbox-exec.py).
 # - With --own-pids (the test steps), its own processes only: a PID
 #   namespace with its own /proc, so no host process can be signalled, nor
 #   reached through /proc/<pid>/root; when the namespace's first process
@@ -948,204 +1097,11 @@ sandbox_argv() {
     # (coreutils env's --default-signal).
     sandboxed=(env SB_TEST_NO_SYSTEMD=1 unshare --mount --net "${pids[@]}" --propagation private
       env --default-signal=INT,QUIT,TERM
-      bash -c "$(declare -f sandbox_inner)"'; sandbox_inner "$@"'
-      sandbox "$own" "${#dirs[@]}" "${dirs[@]}" "$@")
+      python3 -B "$root/scripts/sandbox-exec.py" "$own" "${#dirs[@]}" "${dirs[@]}" "$@")
   else
     echo "check: not root: the tests run without the sandbox"
     sandboxed=("$@")
   fi
-}
-
-# sandbox_inner OWN N DIR... CMD...: inside the namespaces, a private
-# /tmp (a tmpfs, 1777 and root's, as the host's: a test may make a
-# directory there, as bench's Speedtest step does on purpose, and the
-# host's /tmp is never written), with what the run needs from the host's
-# /tmp bound back into it, the N DIRs (physical paths) there among it;
-# the other DIRs bound to themselves, so that each keeps its own
-# read-write flag; every
-# other mount remounted read-only but /proc (the namespace's own),
-# /dev/pts, the private /tmp, /dev/shm and /dev/mqueue; /proc/sys and
-# /proc/sysrq-trigger read-only; an empty read-only tmpfs on /run; loopback
-# up; then CMD: with OWN 1 (its own PID namespace) as the namespace's first
-# process's child, else in this shell's place.
-# Each step that fails stops the run (status 125), and so does any mount
-# left writable, or one that can't be reached and isn't shown to be under
-# a later mount: no test runs on a writable host.
-sandbox_inner() {
-  local own=$1 n=$2 d i j mp fields opts err points=() writable=() ids=()
-  shift 2
-  local dirs=("${@:1:n}")
-  shift "$n"
-  fail() { echo "check: the sandbox $*" >&2; exit 125; }
-  # A refused DIR: a writable root, or a directory above it, can't be
-  # asked for (a log directory that is a link to /, say).
-  for d in "${dirs[@]}"; do
-    [[ $d == /* && $d != / ]] || fail "refuses the writable directory '$d'"
-  done
-  # What the run needs from the host's /tmp, to bind back at the same
-  # path once the private one covers it: each DIR there, writable; the
-  # working directory (a worktree in a scratch directory), each PATH
-  # directory and HOME (the gate's own tests' stub tools and home),
-  # read-only by the remount below. Resolved now, while the host's /tmp is
-  # still there; outer ones first, so that a DIR inside the working
-  # directory binds over it; only what the host has, so nothing is made
-  # there.
-  local need=() back=() p rel
-  need+=("${dirs[@]}" "$PWD" "${HOME:-}")
-  IFS=: read -r -a fields <<<"${PATH:-}"
-  need+=("${fields[@]}")
-  # The physical path (cd's own, pwd -P); in byte order a directory sorts
-  # before what is under it.
-  while IFS= read -r p; do back+=("$p"); done < <(
-    for p in "${need[@]}"; do
-      [[ -n $p && -d $p ]] || continue
-      p=$(cd -- "$p" 2>/dev/null && pwd -P) || continue
-      [[ $p == /tmp/* ]] && printf '%s\n' "$p"
-    done | LC_ALL=C sort -u
-  )
-  # The private /tmp is built on /run, over the host's (covered again
-  # below), while the host's /tmp is still in place, with what is needed
-  # bound in from it, then moved over /tmp in one step: every command
-  # until then, and each one after it found through a PATH directory
-  # there (the gate's own tests' stub tools), stays reachable, and nothing
-  # is made or left in /run. -n: no /run/mount/utab entry. Recursive, so
-  # that a mount under a bound-back path is there as on the host (and
-  # read-only by the remount below), and mkdir -p only meets directories
-  # that exist.
-  mount -n -t tmpfs -o mode=1777,nosuid,nodev,size=4g sb-tmp /run || fail "could not make a private /tmp"
-  for p in "${back[@]}"; do
-    rel=${p#/tmp/}
-    mkdir -p "/run/$rel" && mount -n --rbind "$p" "/run/$rel" || fail "could not bind $p back"
-  done
-  mount -n --move /run /tmp || fail "could not put the private /tmp in place"
-  for d in "${dirs[@]}"; do
-    [[ $d == /tmp/* ]] && continue
-    mount -n --bind "$d" "$d" || fail "could not bind $d"
-  done
-  # The places a test writes in besides the DIRs: private ones, not the
-  # host's.
-  mount -n -t tmpfs -o nosuid,nodev,size=256m sb-shm /dev/shm || fail "could not cover /dev/shm"
-  if [[ -d /dev/mqueue ]]; then
-    mount -n -t tmpfs -o nosuid,nodev,noexec,size=4k sb-mqueue /dev/mqueue || fail "could not cover /dev/mqueue"
-  fi
-  # Whether a mount point stays as it is: a DIR or under one, the
-  # namespace's /proc, a terminal, or a private tmpfs above.
-  kept() {
-    local d hit=1
-    for d in "${dirs[@]}" /dev/pts /dev/shm /dev/mqueue; do
-      if [[ $1 == "$d" || $1 == "$d"/* ]]; then hit=0; fi
-    done
-    if [[ $1 == /proc || $1 == /proc/* ]] && [[ $1 != /proc/sys && $1 != /proc/sys/* ]]; then hit=0; fi
-    # The private /tmp itself; what is bound back under it is read-only
-    # unless it is a DIR.
-    if [[ $1 == /tmp ]]; then hit=0; fi
-    # Without a PID namespace of its own, /proc and its mounts are the
-    # host's: /proc/sys among them goes read-only below; the others (the
-    # binfmt_misc automount) stay.
-    ((hit == 0))
-  }
-  # The mount table's mount points, in order, with their ids. Field 1 of
-  # mountinfo is the mount's id, field 5 its mount point, field 6 its
-  # options. A backslash starts a three-digit octal escape (space, tab,
-  # newline, backslash; proc(5)); printf's %b reads \0NNN, so each gets
-  # its 0; -v, not $( ), keeps a trailing newline. The table is read
-  # front to back without seeking back (mapfile), not a line at a time:
-  # read seeks back to each line's end, and a seek in a table that is
-  # changing (the host removing a container's mounts) starts the next
-  # line part way through another one. A line that still doesn't read as
-  # an id and a path stops the run: a skipped mount below is known by its
-  # id.
-  table() {
-    points=() writable=() ids=()
-    local line lines
-    mapfile -t lines </proc/self/mountinfo
-    for line in "${lines[@]}"; do
-      read -r -a fields <<<"$line"
-      printf -v mp '%b' "${fields[4]//\\/\\0}"
-      [[ ${fields[0]} =~ ^[0-9]+$ && $mp == /* ]] || fail "could not read the mount table: $line"
-      ids+=("${fields[0]}")
-      points+=("$mp")
-      opts=,${fields[5]},
-      if [[ $opts == *,ro,* ]]; then writable+=(0); else writable+=(1); fi
-    done
-  }
-  # Whether mount i has left the namespace since the table was read (a
-  # fresh read of it, on purpose): the
-  # host removed its mount point (as docker does when a container ends),
-  # which takes the mount away here too (mount_namespaces(7)), so there is
-  # nothing left to make read-only.
-  gone() {
-    local line lines
-    mapfile -t lines </proc/self/mountinfo
-    for line in "${lines[@]}"; do
-      [[ ${line%% *} == "${ids[$1]}" ]] && return 1
-    done
-    return 0
-  }
-  # Whether mount i is under a later one (the same point or one of its
-  # directories): hidden, so it can't be reached.
-  covered() {
-    local i=$1 j
-    for ((j = i + 1; j < ${#points[@]}; j++)); do
-      if [[ ${points[i]} == "${points[j]}" || ${points[j]} == / || ${points[i]} == "${points[j]}"/* ]]; then return 0; fi
-    done
-    return 1
-  }
-  table
-  for ((i = 0; i < ${#points[@]}; i++)); do
-    mp=${points[i]}
-    # Kept, or under a later mount (the host's /proc and its mounts under
-    # the namespace's own, an outer sandbox's /run hiding /run/lock).
-    kept "$mp" && continue
-    covered "$i" && continue
-    if [[ ! -e $mp ]]; then
-      gone "$i" && continue
-      fail "can't reach $mp, which no later mount covers"
-    fi
-    if ! err=$(mount -n -o remount,bind,ro "$mp" 2>&1); then
-      gone "$i" && continue
-      fail "could not make $mp read-only: $err"
-    fi
-  done
-  # The kernel's settings through /proc: bound to themselves, read-only.
-  for d in /proc/sys /proc/sysrq-trigger; do
-    mount -n --bind "$d" "$d" && mount -n -o remount,bind,ro "$d" || fail "could not make $d read-only"
-  done
-  mount -n -t tmpfs -o ro,nosuid,nodev,noexec,size=4k sb-sandbox /run || fail "could not cover /run"
-  ip link set lo up || fail "could not bring up loopback"
-  # Every mount that can be reached, read-only but those kept.
-  table
-  for ((i = 0; i < ${#points[@]}; i++)); do
-    mp=${points[i]}
-    ((writable[i])) || continue
-    covered "$i" && continue
-    case $mp in /proc/sys | /proc/sys/* | /proc/sysrq-trigger) fail "left $mp writable" ;; esac
-    kept "$mp" || fail "left $mp writable"
-  done
-  # The working directory still names the mount it was entered through,
-  # read-only now: entered again by its path, it is on the new bind mounts
-  # when it lies under a DIR.
-  cd "$PWD" || fail "could not enter $PWD again"
-  ((own)) || exec "$@"
-  # This shell is the namespace's first process: it waits for CMD, reaping
-  # every orphan the tests leave (they are its children now), passes on a
-  # SIGTERM, SIGINT or SIGHUP (the first process gets none it doesn't
-  # handle), and ends with CMD's status; then the namespace's processes
-  # end with it. CMD starts with SIGINT and SIGQUIT at their defaults, as
-  # in_group's: bash ignores both for a command it starts with `&`.
-  local child status
-  env --default-signal=INT,QUIT "$@" &
-  child=$!
-  trap 'kill -TERM "$child" 2>/dev/null' TERM
-  trap 'kill -INT "$child" 2>/dev/null' INT
-  trap 'kill -HUP "$child" 2>/dev/null' HUP
-  while true; do
-    status=0
-    wait "$child" || status=$?
-    # A trapped signal ends `wait` early (status > 128) while CMD runs.
-    kill -0 "$child" 2>/dev/null || break
-  done
-  exit "$status"
 }
 
 # The test steps' temp directory: each run's own, made on first use under
@@ -1153,6 +1109,7 @@ sandbox_inner() {
 # one is killed: test_tmp_sweep_stale), the only writable place in the
 # sandbox besides target/ and the log directory (test_sandbox).
 test_tmp=
+test_tmp_owner=
 
 # test_tmp_sweep_stale: removes each test steps' temp directory under the
 # temp directory whose check.sh has ended (its pid gone, or now another
@@ -1208,10 +1165,14 @@ test_tmp_make() {
   if [[ -z $test_tmp ]]; then
     test_tmp=$(mktemp -d "${TMPDIR:-/tmp}/sb-check.XXXXXX")
     test_tmp=$(cd "$test_tmp" && pwd -P)
+    test_tmp_owner=$BASHPID
     # mktemp makes it 0700; sb's relaunch tests run a stand-in sudo, and
     # sb, as `nobody`, which must be able to enter it, as for the
     # mutation pass's directory.
     chmod 755 "$test_tmp"
+    # Pre-create empty.gitconfig once so concurrent sandboxed lanes never race.
+    : >"$test_tmp/empty.gitconfig"
+    chmod 644 "$test_tmp/empty.gitconfig"
     # It names this check.sh, so that a later run can tell a killed run's
     # directory from a live one's (test_tmp_sweep_stale).
     echo "$$ $(proc_start $$)" >"$test_tmp/.sb-check.pid"
@@ -1244,12 +1205,13 @@ skips_report() {
 # status. The sandbox is set up outside the `||`, where errexit still
 # stops the check on a failing step.
 tests_in_sandbox() {
-  local status=0
+  local status=0 skips
   test_tmp_make
-  rm -f -- "$test_tmp/skips"
-  test_sandbox env SB_TEST_SKIPS="$test_tmp/skips" "$@"
+  skips=$(mktemp "$test_tmp/skips.XXXXXX")
+  rm -f -- "$skips"
+  test_sandbox env SB_TEST_SKIPS="$skips" "$@"
   sandboxed_run "$*" || status=$?
-  skips_report "$test_tmp/skips"
+  skips_report "$skips"
   return "$status"
 }
 
@@ -1259,7 +1221,7 @@ tests_in_sandbox() {
 # than holds it up. timeout's 124 (or 137 after the SIGKILL) is the
 # step's status. timeout runs CMD in a process group of its own, which it
 # signals at the limit; a stopped gate reaches it through the sandbox's
-# own TERM trap (sandbox_inner), which signals timeout, as in_group's
+# own TERM trap (scripts/sandbox-exec.py), which signals timeout, as in_group's
 # signal to its group no longer reaches CMD directly.
 # https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html
 bounded_tests() {
@@ -1289,9 +1251,12 @@ bounded_tests() {
 git_env=()
 no_git_config() {
   # Readable by every user a test runs git as (nobody, for the relaunch
-  # tests), whatever the umask, as the directory is.
-  : >"$1/empty.gitconfig"
-  chmod 644 "$1/empty.gitconfig"
+  # tests), whatever the umask, as the directory is. Only create when missing
+  # so concurrent lanes sharing test_tmp never truncate it concurrently.
+  if [[ ! -f $1/empty.gitconfig ]]; then
+    : >"$1/empty.gitconfig"
+    chmod 644 "$1/empty.gitconfig"
+  fi
   git_env=(env -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS
     GIT_CONFIG_GLOBAL="$1/empty.gitconfig" GIT_CONFIG_SYSTEM="$1/empty.gitconfig" XDG_CONFIG_HOME="$1/no-xdg-config")
 }
@@ -1346,7 +1311,7 @@ scope_cpus() {
   n=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
   cg=${SB_CHECK_CGROUP:-/sys/fs/cgroup$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)}
   while :; do
-    if read -r max period <"$cg/cpu.max" 2>/dev/null && [[ $max =~ ^[0-9]+$ && $period =~ ^[1-9][0-9]*$ ]] &&
+    if [[ -r $cg/cpu.max ]] && read -r max period <"$cg/cpu.max" && [[ $max =~ ^[0-9]+$ && $period =~ ^[1-9][0-9]*$ ]] &&
       ((max / period < n)); then
       n=$((max / period))
     fi
@@ -1428,13 +1393,21 @@ mutation_pass() {
   # test threads at least, fewer jobs otherwise; one job keeps N threads
   # and N tasks. cargo-mutants gives its --cargo-test-arg to every test
   # run, the baseline's too: it runs alone, so less loaded.
-  local cpus jobs=$SB_MUTATION_JOBS threads
+  local cpus want jobs threads
   cpus=$(scope_cpus)
+  if [[ -n ${SB_MUTATION_JOBS:-} ]]; then
+    want=$SB_MUTATION_JOBS
+  else
+    want=$((cpus / 6))
+    ((want >= 3)) || want=3
+    ((want <= 8)) || want=8
+  fi
+  jobs=$want
   if ((jobs > cpus / 4)); then
     jobs=$((cpus / 4))
     ((jobs >= 1)) || jobs=1
-    ((jobs == SB_MUTATION_JOBS)) ||
-      echo "mutants: $jobs job(s) at once, not $SB_MUTATION_JOBS: each keeps 4 of the $cpus CPUs' test threads at least"
+    ((jobs == want)) ||
+      echo "mutants: $jobs job(s) at once, not $want: each keeps 4 of the $cpus CPUs' test threads at least"
   fi
   threads=$((cpus / jobs))
   sandbox_argv "$mutation_tmp" "$(cd "target/mutants-run-$n" && pwd -P)" "$(cd "$SB_LOG_DIR" && pwd -P)" -- \
@@ -1571,38 +1544,11 @@ sys.exit(0 if score >= min_score else 1)
 ' "$MUTATION_MIN" "${outcomes[@]}"
 }
 
-task() {
-  fast
-  if ((documents_only)); then
-    step "tests, coverage, mutation and startup"
-    skip "only docs/ and tasks/ changed since $base"
-    return
-  fi
-  # Before any test run: a stale pending snapshot fails its tests in the
-  # sandbox (stale_snapshots).
-  step "no insta pending snapshots under crates/"
-  stale_snapshots
+task_cov_lane() {
   # The crates' unit and integration tests run once, under coverage, each
-  # in a process of its own under cargo-nextest: a failing test fails
-  # cargo-llvm-cov as it fails nextest, and a test still running after
-  # 60 s is ended and fails, naming itself, rather than holding up the
-  # gate (cargo-llvm-cov 0.9.1's `nextest` subcommand, `cargo llvm-cov
-  # nextest --help`: "This internally calls `cargo nextest run`"; its
-  # `--profile` names nextest's profile and `--cargo-profile` cargo's,
-  # "nextest profile will be propagated",
-  # https://docs.rs/crate/cargo-llvm-cov/0.9.1/source/src/cli.rs). The nextest profile is `release-tests` (.config/nextest.toml),
-  # the per-test end and the reporting the release binary's run shares;
-  # the build is cargo's default test profile, as before. It runs no doc
-  # tests, so those run after it (ADR-016).
+  # in a process of its own under cargo-nextest (into target/llvm-cov-target,
+  # independent of target/.cargo-lock so it overlaps with task_rel_lane).
   step "tests (crates), with changed-line coverage >= ${COVERAGE_MIN}%"
-  need script
-  need setsid
-  need cargo-llvm-cov
-  need cargo-nextest
-  # Each test run in a process group of its own, ended with check.sh
-  # (in_group).
-  # Every test run in the sandbox (sandbox_argv), which hides systemd: the
-  # one test that needs it is the container script's.
   if [[ $(id -u) == 0 ]]; then
     echo "in the sandbox; hangup's a_session_scope_stop_takes_the_grace skips (no systemd): check.sh full runs it in crates/sb/tests/hangup-systemd.sh's container"
   fi
@@ -1611,6 +1557,9 @@ task() {
   tests_in_sandbox cargo llvm-cov nextest --locked --profile release-tests "${pkg_args[@]}" \
     --ignore-filename-regex '(/testing(\.rs|/)|/src/bin/(exec-demo|demo|pty_child)\.rs$)' \
     --lcov --output-path target/lcov.info
+}
+
+task_rel_lane() {
   # libtest has no per-test end, so the doc tests end, whole, at
   # TEST_RUN_LIMIT_S (bounded_tests). Only compile and run crates that
   # actually contain Rust doc-test fences (ADR-040).
@@ -1627,6 +1576,39 @@ task() {
   else
     skip "no crates contain doc tests"
   fi
+  # The crates' tests again, in a release build (target/release-tests/,
+  # under `cargo test` so tests share a process and catch cross-test races).
+  step "tests (crates), release build"
+  in_sandbox cargo test --locked --quiet --profile release-tests --no-run "${pkg_args[@]}"
+  bounded_tests "tests (crates), release build" \
+    cargo test --locked --quiet --profile release-tests --no-fail-fast --lib --bins --tests "${pkg_args[@]}"
+  # Build the release binary while coverage may still be running so the
+  # startup benchmark starts immediately once the test wave and mutation finish.
+  in_group cargo build --locked --quiet --release -p sb
+}
+
+task() {
+  fast
+  if ((documents_only)); then
+    step "tests, coverage, mutation and startup"
+    skip "only docs/ and tasks/ changed since $base"
+  else
+  # Before any test run: a stale pending snapshot fails its tests in the
+  # sandbox (stale_snapshots).
+  step "no insta pending snapshots under crates/"
+  stale_snapshots
+  need script
+  need setsid
+  need cargo-llvm-cov
+  need cargo-nextest
+  need hyperfine
+  if ((${#changed_files[@]} > 0)); then need diff-cover; fi
+  test_tmp_make
+  # Coverage (target/llvm-cov-target) and doc+release-tests+release-build
+  # (target/) hold disjoint Cargo locks and run concurrently (ADR-042).
+  par_start task_cov task_cov_lane
+  par_start task_rel task_rel_lane
+  par_wait_all --fail-fast task_cov task_rel
   step "changed-line coverage >= ${COVERAGE_MIN}% (diff-cover)"
   # New files are untracked until committed; without --include-untracked
   # they would not count as changed lines. With nothing changed there is
@@ -1634,37 +1616,9 @@ task() {
   if ((${#changed_files[@]} == 0)); then
     skip "no changed lines since $base"
   else
-    need diff-cover
     diff-cover target/lcov.info --compare-branch="$base" --include-untracked \
       --fail-under="$COVERAGE_MIN"
   fi
-  # The crates' tests again, in a release build: a test that passes only
-  # at a debug build's speed, or a bug only the optimiser or the missing
-  # debug assertions show, fails here. indicatif's rate limit dropped the
-  # in-memory screen's last frames in a release build alone, and every
-  # debug run passed (8830411; the maintainer, 2026-11-16). The cargo
-  # profile is `release-tests` (Cargo.toml: the release profile's code in
-  # target/release-tests/, so the test build of sb never sits at
-  # target/release/sb). Under `cargo test`, libtest's thread a test in
-  # each test binary's one process: the gate's one run where tests share a
-  # process, which catches races between them (signal listeners, tracing's
-  # interest, `OnceLock` state) that nextest's process a test doesn't
-  # (the test-hardening plan's Q4, the maintainer, 2026-11-26). Every
-  # failure is reported (--no-fail-fast). libtest has no per-test end, so
-  # the build runs first and the run then ends, whole, at
-  # TEST_RUN_LIMIT_S (bounded_tests), with a line naming the step; libtest
-  # names a test still running after 60 s. After the cheap coverage
-  # check, so that one fails first. The whole workspace, as measured with
-  # the gate's usual scope (8 cores): 40 s with nothing to rebuild, 75 s
-  # after a change to a leaf crate, 150 s after one to cli-core; four
-  # timing-heavy crates alone (term-ui, tui, exec, cli-core) took 35 to
-  # 55 s, a saving of up to about 100 s, with the other crates' release
-  # builds left untested. The libraries', binaries' and integration tests,
-  # as nextest ran them here: the doc tests ran in their step.
-  step "tests (crates), release build"
-  in_sandbox cargo test --locked --quiet --profile release-tests --no-run "${pkg_args[@]}"
-  bounded_tests "tests (crates), release build" \
-    cargo test --locked --quiet --profile release-tests --no-fail-fast --lib --bins --tests "${pkg_args[@]}"
   # CI's task job leaves the passes to the local gate (the header,
   # SB_GATE_MUTATION; CONSTRAINTS.md, Mutation).
   if [[ ${SB_GATE_MUTATION:-on} == off ]]; then
@@ -1674,10 +1628,9 @@ task() {
     mutation_check
   fi
   step "startup: sb --help and sb version, median <= ${STARTUP_MAX_MS} ms"
-  need hyperfine
-  cargo build --locked --quiet --release -p sb
   # The timed runs are runs of sb as root, so in the sandbox too; set up
-  # once, it adds nothing to a run's time.
+  # once, it adds nothing to a run's time, and runs strictly solo so CPU
+  # contention never perturbs the startup medians.
   in_sandbox hyperfine --warmup 5 --runs 50 --export-json target/startup.json \
     'target/release/sb --help' 'target/release/sb version' >/dev/null
   python3 -c '
@@ -1704,6 +1657,7 @@ for x in results:
         ok = False
 sys.exit(0 if ok else 1)
 ' "$STARTUP_MAX_MS"
+  fi
 }
 
 # project_coverage: the ratchet's coverage floors (ADR-025), over the files
@@ -1747,6 +1701,160 @@ project_coverage() {
     }' "$lcov"
 }
 
+full_cov_lane() {
+  step "project coverage (crates/): lines >= ${PROJECT_LINES_MIN}%, functions >= ${PROJECT_FUNCTIONS_MIN}%, less ${PROJECT_COVERAGE_TOLERANCE_MAX} points"
+  project_coverage
+}
+
+full_deny_lane() {
+  step "dependencies and architecture (cargo-deny, shipped graph)"
+  need cargo-deny
+  in_group cargo deny --locked --manifest-path crates/sb/Cargo.toml check
+}
+
+full_features_lane() {
+  step "sb's normal build has no testing feature and offers post-quantum key exchange first"
+  normal_feature_checks
+}
+
+full_e2e_and_hangup_lane() {
+  # sb's seam-free tests (`release_e2e`, ADR-040), once more on the release
+  # build of sb that task's test wave built ($CARGO_TARGET_DIR/release/sb),
+  # through SB_TEST_BINARY.
+  step "sb's tests that need no seam, on the release binary (SB_TEST_BINARY)"
+  tests_in_sandbox env SB_TEST_BINARY="$CARGO_TARGET_DIR/release/sb" cargo nextest run --locked \
+    --cargo-profile release-tests --profile release-tests "${pkg_args[@]}" \
+    -E 'binary_id(sb::release_e2e)'
+  # hangup's session-scope test needs systemd, which the test steps'
+  # sandbox hides (sandbox_argv): runs in crates/sb/tests/hangup-systemd.sh's
+  # container when a file under crates/ or scripts/ changed.
+  step "hangup's session-scope test on systemd (crates/sb/tests/hangup-systemd.sh)"
+  if [[ $arch != x86_64 ]]; then
+    skip "the systemd hangup test runs on an x86_64 host, as the gate's other container checks, and this host is $arch"
+  elif ((hangup_changed == 0)); then
+    skip "nothing under crates/ or scripts/ changed since $base"
+  elif [[ $(id -u) != 0 ]]; then
+    skip "the systemd hangup test needs root (nsenter), and this run isn't root"
+  else
+    local hangup=0
+    in_group crates/sb/tests/hangup-systemd.sh || hangup=$?
+    if ((hangup == 2)); then
+      echo "check: the systemd hangup test could not run" >&2
+      exit 2
+    fi
+    ((hangup == 0))
+  fi
+}
+
+# scope_mem_gb: memory ceiling in whole GiB for check.sh's cgroup (or MemTotal
+# when uncapped), used to decide whether two 16 GiB cross builds can overlap.
+scope_mem_gb() {
+  local cg limit mem_kb bytes=0
+  mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || echo 0)
+  bytes=$((mem_kb * 1024))
+  cg=${SB_CHECK_CGROUP:-/sys/fs/cgroup$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)}
+  while :; do
+    if [[ -r $cg/memory.max ]] && read -r limit <"$cg/memory.max" && [[ $limit =~ ^[0-9]+$ ]] &&
+      ((limit < bytes || bytes == 0)); then
+      bytes=$limit
+    fi
+    [[ -f $cg/../cgroup.controllers ]] || break
+    cg=$(cd "$cg/.." && pwd)
+  done
+  echo $((bytes / 1024 / 1024 / 1024))
+}
+
+ubuntu_smoke_one() {
+  local sb=$1 release=$2 out status=0
+  out=$(in_group docker run --rm --name "sb-check-$$-${release/./}" --network none -e SB_LOG_DIR=/tmp/sb-log \
+    -v "$sb:/sb:ro" "ubuntu:$release" /sb version) || status=$?
+  if ((status == 125)); then
+    echo "check: docker could not run a ubuntu:$release container" >&2
+    exit 2
+  elif ((status != 0)); then
+    echo "check: ubuntu:$release can't run the production binary" >&2
+    exit 1
+  fi
+  echo "ubuntu:$release: $out"
+}
+
+full_cross_x86_lane() {
+  local size_ratchet=$((SIZE_RATCHET_MAX_BYTES + SIZE_RATCHET_MAX_BYTES * SIZE_TOLERANCE_MAX_PCT / 100))
+  step "binary size <= ${size_ratchet} bytes (the ratchet's ${SIZE_RATCHET_MAX_BYTES} plus ${SIZE_TOLERANCE_MAX_PCT}%) and <= ${SIZE_MAX_BYTES} (production glibc, built on ubuntu:${RUNTIME_RELEASES[0]} through cross)"
+  if [[ $arch != x86_64 ]]; then
+    skip "the production glibc build, its size limit and its runs: the production build is x86_64, made on an x86_64 host only, and this host is $arch"
+  else
+  need cross
+  need docker
+  local cross_target="$root/target/cross-gnu" cpus
+  cpus=$(nproc --all)
+  if ((cpus > 8)); then cpus=8; fi
+  in_group env CARGO_TARGET_DIR="$cross_target" CROSS_CONTAINER_OPTS="--memory 16g --cpus $cpus" \
+    cross build --locked --quiet -p sb --profile production \
+      --target x86_64-unknown-linux-gnu
+  local sb="$cross_target/x86_64-unknown-linux-gnu/production/sb"
+  local size
+  size=$(stat -c %s "$sb")
+  echo "sb: ${size} bytes; at most ${size_ratchet} bytes (the ratchet), ${SIZE_MAX_BYTES} (the ceiling)"
+  if ((size > size_ratchet)); then
+    echo "check: sb is above the ratchet's ${size_ratchet} bytes (ADR-025)" >&2
+    exit 1
+  fi
+  ((size <= SIZE_MAX_BYTES))
+  step "sb version in a container of each supported release (${RUNTIME_RELEASES[*]})"
+  local release smoke_lanes=()
+  for release in "${RUNTIME_RELEASES[@]}"; do
+    local lane="ubuntu_${release/./_}"
+    smoke_lanes+=("$lane")
+    par_start "$lane" ubuntu_smoke_one "$sb" "$release"
+  done
+  par_wait_all --all "${smoke_lanes[@]}"
+  fi
+}
+
+full_cross_arm64_lane() {
+  need cross
+  need docker
+  # Dedicated target directory so the x86_64 and aarch64 cross builds run
+  # concurrently with no Cargo target-dir lock contention (ADR-042).
+  local cross_target="$root/target/cross-gnu-arm64" cpus
+  cpus=$(nproc --all)
+  if ((cpus > 8)); then cpus=8; fi
+  step "the aarch64 production build, and its sb version under QEMU on 22.04's arm64 glibc (build/qemu.Dockerfile)"
+  in_group env CARGO_TARGET_DIR="$cross_target" CROSS_CONTAINER_OPTS="--memory 16g --cpus $cpus" \
+    cross build --locked --quiet -p sb --profile production \
+      --target aarch64-unknown-linux-gnu
+  local arm="$cross_target/aarch64-unknown-linux-gnu/production/sb"
+  echo "sb (aarch64): $(stat -c %s "$arm") bytes"
+  local sum qemu_image status out
+  sum=$(sha256sum build/qemu.Dockerfile)
+  qemu_image="sb-rust-gate/qemu-check:${sum:0:12}"
+  if ! docker image inspect "$qemu_image" >/dev/null 2>&1; then
+    status=0
+    in_group docker build --quiet --tag "$qemu_image" --file build/qemu.Dockerfile build >/dev/null || status=$?
+    if ((status != 0)); then
+      echo "check: docker could not build build/qemu.Dockerfile" >&2
+      exit 2
+    fi
+  fi
+  status=0
+  out=$(in_group docker run --rm --name "sb-check-$$-arm64" --network none -e SB_LOG_DIR=/tmp/sb-log \
+    -v "$arm:/sb:ro" "$qemu_image" qemu-aarch64-static -L /usr/aarch64-linux-gnu /sb version) || status=$?
+  if ((status == 125)); then
+    echo "check: docker could not run the QEMU container" >&2
+    exit 2
+  elif ((status != 0)) || [[ $out != "Saltbox CLI version: "* ]]; then
+    echo "check: the aarch64 production binary doesn't run under QEMU: $out" >&2
+    exit 1
+  fi
+  echo "aarch64 (QEMU): ${out%%$'\n'*}"
+}
+
+full_cross_seq_lane() {
+  full_cross_x86_lane
+  full_cross_arm64_lane
+}
+
 full() {
   # First: it takes seconds, so a bad subject fails before any build.
   step "commit messages after $base (scripts/check-commit-messages.sh)"
@@ -1759,147 +1867,32 @@ full() {
   if ((documents_only)); then
     step "dependencies, architecture and binary size"
     skip "only docs/ and tasks/ changed since $base"
-    return
-  fi
-  # sb's seam-free tests (`release_e2e`, ADR-040), once more on the release
-  # build of sb that task's startup step built ($CARGO_TARGET_DIR/release/sb),
-  # through SB_TEST_BINARY (crates/sb/tests/common, `sb()`): the test build
-  # has the `testing` feature's seams and a release build, as shipped, none,
-  # so every seam-free suite (help, errors, version, colour, docker, logs,
-  # motd, validate-config, json_contract, run_log, theme_config, entropy,
-  # etc.) runs against the real shipped binary here.
-  step "sb's tests that need no seam, on the release binary (SB_TEST_BINARY)"
-  tests_in_sandbox env SB_TEST_BINARY="$CARGO_TARGET_DIR/release/sb" cargo nextest run --locked \
-    --cargo-profile release-tests --profile release-tests "${pkg_args[@]}" \
-    -E 'binary_id(sb::release_e2e)'
-  step "project coverage (crates/): lines >= ${PROJECT_LINES_MIN}%, functions >= ${PROJECT_FUNCTIONS_MIN}%, less ${PROJECT_COVERAGE_TOLERANCE_MAX} points"
-  project_coverage
-  step "dependencies and architecture (cargo-deny, shipped graph)"
-  need cargo-deny
-  cargo deny --locked --manifest-path crates/sb/Cargo.toml check
-  step "sb's normal build has no testing feature and offers post-quantum key exchange first"
-  normal_feature_checks
-  # The ratchet's ceiling: today's size plus its tolerance (ADR-025).
-  local size_ratchet=$((SIZE_RATCHET_MAX_BYTES + SIZE_RATCHET_MAX_BYTES * SIZE_TOLERANCE_MAX_PCT / 100))
-  step "binary size <= ${size_ratchet} bytes (the ratchet's ${SIZE_RATCHET_MAX_BYTES} plus ${SIZE_TOLERANCE_MAX_PCT}%) and <= ${SIZE_MAX_BYTES} (production glibc, built on ubuntu:${RUNTIME_RELEASES[0]} through cross)"
-  if [[ $arch != x86_64 ]]; then
-    # The image's C compiler builds for its own architecture, and the
-    # production build is x86_64 (ADR-020).
-    skip "the production glibc build, its size limit and its runs: the production build is x86_64, made on an x86_64 host only, and this host is $arch"
   else
-    # cross builds the image from build/Dockerfile (Cross.toml) and runs
-    # the build in it, so the binary needs the oldest release's glibc at
-    # most. The target directory is its own: build scripts compiled in the
-    # image can't run on the host or in another image (ADR-020).
-    # The build runs in cross's container, so a systemd-run scope around
-    # check.sh doesn't cap it: CROSS_CONTAINER_OPTS passes the caps to that
-    # container's `docker run`, as crates/journal/tests/example.sh does
-    # (cross 0.2.5's src/docker/shared.rs and CHANGELOG):
-    # https://github.com/cross-rs/cross/blob/v0.2.5/src/docker/shared.rs
-    # https://github.com/cross-rs/cross/blob/v0.2.5/CHANGELOG.md
-    # https://docs.docker.com/engine/containers/resource_constraints/
-    # --cpus can't exceed the CPUs the Docker daemon sees, which refuses
-    # the container otherwise ("range of CPUs is from 0.01 to N.00"): 8, or
-    # all of a smaller host's, such as a 4-vCPU GitHub runner's.
-    need cross
-    need docker
-    local cross_target="$root/target/cross-gnu" cpus
-    cpus=$(nproc --all)
-    if ((cpus > 8)); then cpus=8; fi
-    CARGO_TARGET_DIR="$cross_target" CROSS_CONTAINER_OPTS="--memory 16g --cpus $cpus" \
-      cross build --locked --quiet -p sb --profile production \
-        --target x86_64-unknown-linux-gnu
-    local sb="$cross_target/x86_64-unknown-linux-gnu/production/sb"
-    size=$(stat -c %s "$sb")
-    echo "sb: ${size} bytes; at most ${size_ratchet} bytes (the ratchet), ${SIZE_MAX_BYTES} (the ceiling)"
-    if ((size > size_ratchet)); then
-      echo "check: sb is above the ratchet's ${size_ratchet} bytes (ADR-025)" >&2
-      exit 1
-    fi
-    ((size <= SIZE_MAX_BYTES))
-    # A binary one release's glibc or loader can't load fails here. No
-    # network: `sb version` needs none. The container is removed on exit;
-    # its name says, on a shared Docker host, which run it belongs to.
-    # docker's own failures exit 125, a check that could not run (exit 2):
-    # https://docs.docker.com/reference/cli/docker/container/run/#exit-status
-    step "sb version in a container of each supported release (${RUNTIME_RELEASES[*]})"
-    local release out status
-    for release in "${RUNTIME_RELEASES[@]}"; do
-      status=0
-      out=$(docker run --rm --name "sb-check-$$-${release/./}" --network none -e SB_LOG_DIR=/tmp/sb-log \
-        -v "$sb:/sb:ro" "ubuntu:$release" /sb version) || status=$?
-      if ((status == 125)); then
-        echo "check: docker could not run a ubuntu:$release container" >&2
-        exit 2
-      elif ((status != 0)); then
-        echo "check: ubuntu:$release can't run the production binary" >&2
-        exit 1
-      fi
-      echo "ubuntu:$release: $out"
-    done
-    # arm64 ships too (release spec, "Release channels"): its production
-    # build, from the same image, and its `sb version` under QEMU
-    # user-mode with 22.04's arm64 glibc (build/qemu.Dockerfile), so a
-    # break shows before CI's arm runners. The test suite runs on those
-    # runners only: emulated, it would be several times slower within the
-    # CPU cap, and its timing tests would turn flaky.
-    step "the aarch64 production build, and its sb version under QEMU on 22.04's arm64 glibc (build/qemu.Dockerfile)"
-    CARGO_TARGET_DIR="$cross_target" CROSS_CONTAINER_OPTS="--memory 16g --cpus $cpus" \
-      cross build --locked --quiet -p sb --profile production \
-        --target aarch64-unknown-linux-gnu
-    local arm="$cross_target/aarch64-unknown-linux-gnu/production/sb"
-    echo "sb (aarch64): $(stat -c %s "$arm") bytes"
-    # The gate's own image, kept as a cache and named by its Dockerfile's
-    # hash, so a change builds a new one; built only when missing
-    # (CONSTRAINTS.md, "Images the gate keeps").
-    local sum qemu_image
-    sum=$(sha256sum build/qemu.Dockerfile)
-    qemu_image="sb-rust-gate/qemu-check:${sum:0:12}"
-    if ! docker image inspect "$qemu_image" >/dev/null 2>&1; then
-      status=0
-      docker build --quiet --tag "$qemu_image" --file build/qemu.Dockerfile build >/dev/null || status=$?
-      if ((status != 0)); then
-        echo "check: docker could not build build/qemu.Dockerfile" >&2
-        exit 2
-      fi
-    fi
-    status=0
-    out=$(docker run --rm --name "sb-check-$$-arm64" --network none -e SB_LOG_DIR=/tmp/sb-log \
-      -v "$arm:/sb:ro" "$qemu_image" qemu-aarch64-static -L /usr/aarch64-linux-gnu /sb version) || status=$?
-    if ((status == 125)); then
-      echo "check: docker could not run the QEMU container" >&2
-      exit 2
-    elif ((status != 0)) || [[ $out != "Saltbox CLI version: "* ]]; then
-      echo "check: the aarch64 production binary doesn't run under QEMU: $out" >&2
-      exit 1
-    fi
-    echo "aarch64 (QEMU): ${out%%$'\n'*}"
-  fi
-  # hangup's session-scope test needs systemd, which the test steps'
-  # sandbox hides (sandbox_argv): it runs on a systemd of its own, in the
-  # container crates/sb/tests/hangup-systemd.sh starts (capped there:
-  # --cpus 2 --memory 2g), when a file under crates/ or scripts/ changed
-  # (the maintainer, 2026-11-26), in GitHub Actions too (release.yml's
-  # gate). Docker is the stage's tool already; the script needs root
-  # (nsenter), so a run that isn't root says it skips it; the script's
-  # own exit 2 (a tool missing, a container Docker couldn't start, apt or
-  # systemd that didn't come up) is no verdict.
-  step "hangup's session-scope test on systemd (crates/sb/tests/hangup-systemd.sh)"
+  # Wave 1: fast metadata/floor checks (~1 s total), failing before any
+  # container or cross build starts.
+  par_start full_cov full_cov_lane
+  par_start full_deny full_deny_lane
+  par_start full_features full_features_lane
+  par_wait_all --all full_cov full_deny full_features
+  # Wave 2: release_e2e + hangup-systemd run concurrently with the production
+  # cross builds. Run x86_64 and aarch64 cross builds concurrently only when
+  # the scope has at least 8 CPUs and 24 GiB RAM so 4-vCPU / 16 GiB CI
+  # runners do not OOM on two simultaneous LTO builds.
+  test_tmp_make
+  local wave2=(full_e2e_hangup)
+  par_start full_e2e_hangup full_e2e_and_hangup_lane
   if [[ $arch != x86_64 ]]; then
-    skip "the systemd hangup test runs on an x86_64 host, as the gate's other container checks, and this host is $arch"
-  elif ((hangup_changed == 0)); then
-    skip "nothing under crates/ or scripts/ changed since $base"
-  elif [[ $(id -u) != 0 ]]; then
-    skip "the systemd hangup test needs root (nsenter), and this run isn't root"
+    wave2+=(full_cross_x86)
+    par_start full_cross_x86 full_cross_x86_lane
+  elif (($(scope_cpus) >= 8 && $(scope_mem_gb) >= 24)); then
+    wave2+=(full_cross_x86 full_cross_arm64)
+    par_start full_cross_x86 full_cross_x86_lane
+    par_start full_cross_arm64 full_cross_arm64_lane
   else
-    local hangup=0
-    crates/sb/tests/hangup-systemd.sh || hangup=$?
-    if ((hangup == 2)); then
-      echo "check: the systemd hangup test could not run" >&2
-      exit 2
-    fi
-    ((hangup == 0))
+    wave2+=(full_cross_seq)
+    par_start full_cross_seq full_cross_seq_lane
   fi
+  par_wait_all --all "${wave2[@]}"
   # The CI rehearsal (CONSTRAINTS.md, "CI rehearsal"): ci.yml's task job,
   # read from ci.yml and run as a runner runs it, on each of its amd64
   # runners, in containers made as GitHub's images are, with a non-root
@@ -2014,6 +2007,7 @@ full() {
     esac
   done
   if ((unrun)); then exit 2; fi
+  fi
 }
 
 # The tools each stage actually runs (ADR-040): fast's, then task's (skipping

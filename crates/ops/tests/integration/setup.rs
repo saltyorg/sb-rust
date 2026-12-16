@@ -18,10 +18,6 @@ use sb_python_env::testing::Tree;
 use sb_repo::Answer;
 use sb_term_ui::{Options, PromptError, Runner, Target};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise).
-use crate::SPAWNS;
-
 /// A user no host has: the ownership steps skip it (host's
 /// `ensure_owner`), so the run needs no root.
 const USER: &str = "sb-ops-test-no-such-user";
@@ -134,6 +130,7 @@ impl World {
                 colour: false,
             },
         };
+        let _guard = crate::RUNNER_LOCK.read().await;
         let shutdown = Shutdown::new();
         let mut runner = Runner::start("sb setup", &shutdown, None, options);
         let ran = setup::run(&mut runner, &setup, plan).await;
@@ -277,7 +274,6 @@ fn the_guard_has_sb_gos_five_cases() {
 /// Without a checkout the plan is `-b`'s branch and nothing is asked.
 #[tokio::test]
 async fn without_a_checkout_the_plan_is_the_wanted_branch() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     let (plan, asked) = plan_for(
         &world.tree.root.path().join("absent"),
@@ -314,7 +310,6 @@ async fn without_a_checkout_the_plan_is_the_wanted_branch() {
 /// terminal its error names both flags.
 #[tokio::test]
 async fn over_a_checkout_on_another_branch_the_question_decides() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     world.checkout("develop");
     let root = world.root();
@@ -378,7 +373,6 @@ async fn over_a_checkout_on_another_branch_the_question_decides() {
 /// any step; so does a `.git` that can't be inspected.
 #[tokio::test]
 async fn a_branch_git_refuses_fails_the_plan() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     world.checkout("develop");
     let _ = git(world.root(), &["checkout", "--quiet", "--detach"]);
@@ -415,7 +409,6 @@ async fn a_branch_git_refuses_fails_the_plan() {
 /// the venv for accounts.yml's user.
 #[tokio::test]
 async fn a_fresh_install_runs_every_phase_in_sb_gos_order() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     let plan = Plan {
         found: Found::Nothing,
@@ -491,7 +484,6 @@ async fn a_fresh_install_runs_every_phase_in_sb_gos_order() {
 /// (ops spec, setup step 4).
 #[tokio::test]
 async fn a_failed_completion_refresh_only_warns() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     let plan = Plan {
         found: Found::Nothing,
@@ -515,7 +507,6 @@ async fn a_failed_completion_refresh_only_warns() {
 /// what was there kept.
 #[tokio::test]
 async fn a_forced_run_over_a_directory_makes_it_a_checkout() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     std::fs::create_dir_all(world.root()).expect("root");
     std::fs::write(
@@ -551,7 +542,6 @@ async fn a_forced_run_over_a_directory_makes_it_a_checkout() {
 /// setup's: its record stays (update's ancestor check voids a stale one).
 #[tokio::test]
 async fn a_new_checkout_removes_saltboxs_comparison_record_only() {
-    let _spawns = SPAWNS.lock().await;
     for found in [Found::Nothing, Found::Directory] {
         let world = World::new();
         if found == Found::Directory {
@@ -595,7 +585,6 @@ async fn a_new_checkout_removes_saltboxs_comparison_record_only() {
 /// taken on, and the next update's ancestor check voids one off it.
 #[tokio::test]
 async fn setup_over_a_checkout_keeps_updates_comparison_records() {
-    let _spawns = SPAWNS.lock().await;
     for reset in [false, true] {
         let world = World::new();
         world.checkout("master");
@@ -651,7 +640,6 @@ async fn the_advised_move_quotes_a_root_the_shell_would_split() {
 /// phase's own wrap a quiet exit, as gha's); nothing after it runs.
 #[tokio::test]
 async fn a_failing_phase_ends_setup_with_its_words() {
-    let _spawns = SPAWNS.lock().await;
     let fresh = Plan {
         found: Found::Nothing,
         branch: "master".to_owned(),
@@ -783,7 +771,6 @@ fn the_branch_flags_answer_the_question() {
 /// a terminal, refused naming the counts and `--discard-local`.
 #[tokio::test]
 async fn local_changes_over_a_checkout_are_asked_about() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     world.checkout("master");
     let root = world.root();
@@ -863,7 +850,6 @@ async fn local_changes_over_a_checkout_are_asked_about() {
 /// stays; the next run says nothing.
 #[tokio::test]
 async fn setup_over_a_checkout_removes_the_old_hook_links() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     world.checkout("master");
     let root = world.root();
@@ -895,7 +881,6 @@ async fn setup_over_a_checkout_removes_the_old_hook_links() {
 /// branch: only the answer is noted, not the reset it didn't get.
 #[tokio::test]
 async fn a_declined_checkout_isnt_noted_as_reset() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     world.checkout("develop");
     let root = world.root();
@@ -927,7 +912,6 @@ fn unborn_refusal(root: &Path) -> String {
 /// `.git` is removed, the corrected retry makes the checkout.
 #[tokio::test]
 async fn a_retry_over_a_setup_that_stopped_before_checkout_is_refused() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new();
     std::fs::create_dir_all(world.root()).expect("root");
     std::fs::write(

@@ -379,23 +379,28 @@ impl Host {
 /// When git can't run or fails.
 #[must_use = "git's output is what a test checks"]
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .args(["-c", "core.excludesFile=/dev/null"])
-        .args(["-c", "core.attributesFile=/dev/null"])
-        .args(["-c", "user.name=sb", "-c", "user.email=sb"])
-        .args(["-c", "init.defaultBranch=master"])
-        .args(["-c", "advice.detachedHead=false"])
-        // A checkout setup gave to the Saltbox user; Saltbox gives root's
-        // git a safe.directory entry for it (repo spec, assumption 2), a
-        // test this one-off option.
-        .args(["-c", "safe.directory=*"])
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("LC_ALL", "C")
-        .output()
-        .expect("run git");
+    let child = sb_cli_core::fork_lock::forking(|| {
+        std::process::Command::new("git")
+            .args(["-c", "core.excludesFile=/dev/null"])
+            .args(["-c", "core.attributesFile=/dev/null"])
+            .args(["-c", "user.name=sb", "-c", "user.email=sb"])
+            .args(["-c", "init.defaultBranch=master"])
+            .args(["-c", "advice.detachedHead=false"])
+            // A checkout setup gave to the Saltbox user; Saltbox gives root's
+            // git a safe.directory entry for it (repo spec, assumption 2), a
+            // test this one-off option.
+            .args(["-c", "safe.directory=*"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("LC_ALL", "C")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+    })
+    .expect("spawn git");
+    let out = child.wait_with_output().expect("run git");
     assert!(
         out.status.success(),
         "git {args:?}: {}",

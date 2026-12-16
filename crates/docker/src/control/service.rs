@@ -87,7 +87,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::control::{SPAWNS, systemctl};
+    use crate::control::systemctl;
 
     /// A controller whose unit file exists, with `script` as `systemctl`.
     fn controller(dir: &Path, script: &str) -> Controller {
@@ -107,7 +107,6 @@ mod tests {
     /// Ready only for exit 0 and `active`, whitespace trimmed.
     #[tokio::test]
     async fn active_is_ready() {
-        let _spawns = SPAWNS.lock().await;
         for script in ["echo active", "printf '  active \\n\\n'"] {
             let dir = tempfile::tempdir().expect("dir");
             assert_eq!(
@@ -123,7 +122,6 @@ mod tests {
     /// chained, so the failure block shows sb-go's text alone).
     #[tokio::test]
     async fn anything_else_is_not_running() {
-        let _spawns = SPAWNS.lock().await;
         for script in [
             "echo inactive; exit 3",
             "echo active; exit 1",
@@ -160,7 +158,6 @@ mod tests {
     /// sb-go's "does not exist", and `systemctl` isn't run.
     #[tokio::test]
     async fn a_missing_unit_file_is_no_service() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let c = controller(dir.path(), "echo active").with_unit_file(dir.path().join("none"));
         assert_eq!(check(&c).await, Err(ControlError::NoService));
@@ -179,7 +176,6 @@ mod tests {
     /// naming the path; `systemctl` isn't run.
     #[tokio::test]
     async fn another_stat_error_names_the_path() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let file = dir.path().join("file");
         std::fs::write(&file, "").expect("file");
@@ -198,7 +194,6 @@ mod tests {
     /// passes the interruption on rather than calling it "not running".
     #[tokio::test]
     async fn a_cancelled_check_is_interrupted() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let c = controller(dir.path(), "exec sleep 30");
         let token = CancellationToken::new();

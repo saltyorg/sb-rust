@@ -12,10 +12,6 @@ use sb_ops::testing::Host;
 use sb_python_env::testing::{FACT_TAG, GENERATION, PYTHON_RELEASE, Tree, fact_binary};
 use sb_term_ui::{Options, Runner, Target};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise).
-use crate::SPAWNS;
-
 /// sb-go's six configs (`layout.Saltbox*ConfigPath`), written out here
 /// rather than taken from the code under test.
 const SIX: [&str; 6] = [
@@ -71,6 +67,7 @@ async fn run(host: &Host, tree: &Tree, sudo_user: Option<&str>) -> (bool, String
             colour: false,
         },
     };
+    let _guard = crate::RUNNER_LOCK.read().await;
     let shutdown = Shutdown::new();
     let mut runner = Runner::start("sb gha", &shutdown, None, options);
     let ran = gha::run(&mut runner, &gha).await;
@@ -91,7 +88,6 @@ fn in_order(screen: &str, labels: &[&str]) {
 
 #[tokio::test]
 async fn gha_runs_every_part_in_sb_gos_order() {
-    let _spawns = SPAWNS.lock().await;
     let (host, tree) = world();
     let _ = tree.healthy();
     let (ok, screen) = run(&host, &tree, None).await;
@@ -128,7 +124,6 @@ async fn gha_runs_every_part_in_sb_gos_order() {
 /// and no later part runs.
 #[tokio::test]
 async fn a_failing_part_ends_gha_with_its_words() {
-    let _spawns = SPAWNS.lock().await;
     // The prerequisites.
     let (host, tree) = world();
     let _ = tree.healthy();
@@ -195,7 +190,6 @@ async fn a_failing_part_ends_gha_with_its_words() {
 /// gha still ends well.
 #[tokio::test]
 async fn an_unknown_sudo_user_skips_the_ownership() {
-    let _spawns = SPAWNS.lock().await;
     for user in [" \n", "sb-rust-user-that-does-not-exist-7fcd24d1"] {
         let (host, tree) = world();
         let _ = tree.healthy();

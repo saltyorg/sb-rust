@@ -15,11 +15,6 @@ use sb_term_ui::{Labels, Options, Runner, Step, Target};
 use sha2::Digest as _;
 use tokio_util::sync::CancellationToken;
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise); the install writes and
-/// runs its staged binaries.
-use crate::SPAWNS;
-
 /// What a run left: its body's error chain, if any, and the screen.
 struct Ran {
     error: Option<String>,
@@ -100,7 +95,6 @@ fn asked(tree: &Tree) -> Vec<String> {
 /// installed", and the reconcile goes on with the new one.
 #[tokio::test]
 async fn a_wrong_uv_is_replaced_by_the_pinned_release() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let _ = tree.healthy();
     tree.uv("0.13.3", "0.13.3");
@@ -148,7 +142,6 @@ async fn a_wrong_uv_is_replaced_by_the_pinned_release() {
 /// No uv and no uvx: both installed.
 #[tokio::test]
 async fn a_missing_uv_and_uvx_are_installed() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::remove_file(&tree.layout.uv).expect("rm uv");
     std::fs::remove_file(&tree.layout.uvx).expect("rm uvx");
@@ -163,7 +156,6 @@ async fn a_missing_uv_and_uvx_are_installed() {
 /// The pinned uv and uvx: nothing is asked of GitHub.
 #[tokio::test]
 async fn the_pinned_uv_asks_nothing() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let ran = ensure(&tree.env()).await;
     assert_eq!(ran.error, None, "{}", ran.screen);
@@ -174,7 +166,6 @@ async fn the_pinned_uv_asks_nothing() {
 /// this build is: the archive's stand-ins are shell scripts.
 #[tokio::test]
 async fn an_arm64_env_downloads_the_aarch64_archive() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.uv("0.13.3", UV);
     tree.serve_uv(Arch::Arm64, &tree.uv_archive(UV, UV));
@@ -198,7 +189,6 @@ async fn an_arm64_env_downloads_the_aarch64_archive() {
 /// release's text, nothing downloaded.
 #[tokio::test]
 async fn a_release_without_the_archive_is_named() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.uv("0.13.3", UV);
     let arch = Arch::current().expect("arch");
@@ -225,7 +215,6 @@ async fn a_release_without_the_archive_is_named() {
 /// the old uv kept.
 #[tokio::test]
 async fn a_digest_mismatch_installs_nothing() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.uv("0.13.3", UV);
     let archive = tree.uv_archive(UV, UV);
@@ -261,7 +250,6 @@ async fn a_digest_mismatch_installs_nothing() {
 /// activated (sb-go's text): the old uv and uvx stay.
 #[tokio::test]
 async fn a_staged_binary_of_another_release_is_refused() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.uv("0.13.2", "0.13.2");
     tree.serve_uv(
@@ -283,7 +271,6 @@ async fn a_staged_binary_of_another_release_is_refused() {
 /// stays.
 #[tokio::test]
 async fn a_cancel_installs_nothing() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.uv("0.13.3", UV);
     tree.serve_uv(Arch::current().expect("arch"), &tree.uv_archive(UV, UV));
@@ -301,7 +288,6 @@ async fn a_cancel_installs_nothing() {
 /// uv and uvx in different directories are refused before any request.
 #[tokio::test]
 async fn uv_and_uvx_must_share_a_directory() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let mut layout = tree.layout.clone();
     layout.uvx = tree.root.path().join("elsewhere/uvx");
@@ -321,7 +307,6 @@ async fn uv_and_uvx_must_share_a_directory() {
 /// one, uvx's staged file is gone, nothing hidden is left beside them.
 #[tokio::test]
 async fn a_failed_activation_leaves_nothing_staged() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.uv("0.13.3", UV);
     std::fs::remove_file(&tree.layout.uvx).expect("rm uvx");

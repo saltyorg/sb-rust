@@ -1848,17 +1848,22 @@ mod tests {
     /// git in `dir` on no configuration but its own (as the `testing`
     /// module's git), its stdout trimmed.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
-            .args(["-c", "user.name=sb", "-c", "user.email=sb"])
-            .args(["-c", "init.defaultBranch=master"])
-            .args(["-c", "safe.directory=*"])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("LC_ALL", "C")
-            .output()
-            .expect("git");
+        let child = sb_cli_core::fork_lock::forking(|| {
+            std::process::Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=sb", "-c", "user.email=sb"])
+                .args(["-c", "init.defaultBranch=master"])
+                .args(["-c", "safe.directory=*"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env("LC_ALL", "C")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+        })
+        .expect("spawn git");
+        let out = child.wait_with_output().expect("git");
         assert!(out.status.success(), "git {args:?}: {out:?}");
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }

@@ -13,10 +13,6 @@ use sb_python_env::venv::{Staged, build};
 use sb_python_env::{Force, manifest};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise).
-use crate::SPAWNS;
-
 /// What a run left: its body's error chain, if any, and the screen.
 struct Ran<T> {
     value: Option<T>,
@@ -99,7 +95,6 @@ fn entries(dir: &Path) -> Vec<String> {
 /// and the manifest, with sb-go's argv and labels; dropped, it goes.
 #[tokio::test]
 async fn a_first_build_makes_a_python_release_and_a_generation() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let toolchain = toolchain(&tree).await;
     let env = tree.env();
@@ -180,7 +175,6 @@ async fn a_first_build_makes_a_python_release_and_a_generation() {
 /// renamed, 0644 (spec, step 11); kept, the build stays.
 #[tokio::test]
 async fn a_kept_build_holds_its_manifest() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let toolchain = toolchain(&tree).await;
     let env = tree.env();
@@ -209,7 +203,6 @@ async fn a_kept_build_holds_its_manifest() {
 /// Python check: no install, and a failed build leaves it alone.
 #[tokio::test]
 async fn the_active_python_is_reused() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let toolchain = toolchain(&tree).await;
@@ -247,7 +240,6 @@ async fn the_active_python_is_reused() {
 /// `--no-cache`, whatever the active one.
 #[tokio::test]
 async fn a_python_force_installs_afresh() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let toolchain = toolchain(&tree).await;
@@ -282,7 +274,6 @@ async fn a_python_force_installs_afresh() {
 /// recovery").
 #[tokio::test]
 async fn a_venv_force_installs_without_reinstall() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let toolchain = toolchain(&tree).await;
     let env = tree.env();
@@ -303,7 +294,6 @@ async fn a_venv_force_installs_without_reinstall() {
 /// A reused Python must pass the Python check, or a new one is installed.
 #[tokio::test]
 async fn a_broken_active_python_is_replaced() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     tree.python(Path::new(&active.manifest.python_path), "3.12.6");
@@ -328,7 +318,6 @@ async fn a_broken_active_python_is_replaced() {
 /// (spec, step 17; success criterion 5).
 #[tokio::test]
 async fn a_failed_build_leaves_nothing_behind() {
-    let _spawns = SPAWNS.lock().await;
     let cases: [(&str, &str); 4] = [
         ("python-install", "error installing Python 3.12.7"),
         ("venv---python", "uv: venv---python failed"),
@@ -392,7 +381,6 @@ async fn a_failed_build_leaves_nothing_behind() {
 /// required.
 #[tokio::test]
 async fn a_venv_without_certbot_is_refused() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     std::fs::remove_file(tree.root.path().join("templates/bin/certbot")).expect("rm");
     let toolchain = toolchain(&tree).await;
@@ -413,7 +401,6 @@ async fn a_venv_without_certbot_is_refused() {
 /// uv's answer must be an absolute path (sb-go's text).
 #[tokio::test]
 async fn a_relative_python_from_uv_is_refused() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.find_answer("cpython/bin/python3.12");
     let toolchain = toolchain(&tree).await;
@@ -450,7 +437,6 @@ async fn appears(path: &Path) {
 /// the active venv stays (spec, step 17).
 #[tokio::test]
 async fn a_cancelled_build_is_cleaned_up() {
-    let _spawns = SPAWNS.lock().await;
     for op in ["python-install", "pip-sync"] {
         let tree = Tree::new();
         let active = tree.healthy();

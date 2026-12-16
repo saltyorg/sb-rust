@@ -66,9 +66,14 @@ done
 out=$PWD/target/install-tests
 owner=$(id -u):$(id -g)
 
-container=""
+containers=()
 # shellcheck disable=SC2317 # called by the EXIT trap
-cleanup() { [ -z "$container" ] || docker rm -fv "$container" >/dev/null 2>&1 || true; }
+cleanup() {
+  local c
+  for c in "${containers[@]}"; do
+    [ -z "$c" ] || docker rm -fv "$c" >/dev/null 2>&1 || true
+  done
+}
 trap cleanup EXIT
 # Paths under DIR not handed back to its caller: not its own, or a
 # directory it can't write to, and find's errors on any it can't read.
@@ -195,35 +200,97 @@ echo "RESULT: $rel ($(. /etc/os-release && echo "$VERSION")): passed; $released;
 EOS
 }
 
+# Concurrency cap across releases: each container asks for 4 GiB / 4 CPUs.
+# Default scales to available host/Docker memory (at least 1, at most #releases),
+# preventing OOM on smaller CI runners or Docker sidecars; explicit SBI_JOBS >= 1
+# overrides it.
+if [ -n "${SBI_JOBS:-}" ]; then
+  jobs=$SBI_JOBS
+  [ "$jobs" -ge 1 ] || jobs=1
+else
+  mem_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || echo 0)
+  docker_mem=$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)
+  mem_gb=$((mem_kb / 1024 / 1024))
+  if [ "$docker_mem" -gt 0 ] 2>/dev/null; then
+    docker_gb=$((docker_mem / 1024 / 1024 / 1024))
+    [ "$docker_gb" -lt "$mem_gb" ] && mem_gb=$docker_gb
+  fi
+  jobs=$((mem_gb / 4))
+  [ "$jobs" -ge 1 ] || jobs=1
+  [ "$jobs" -le "${#releases[@]}" ] || jobs=${#releases[@]}
+fi
+
+declare -A active_pids=()
+declare -A pid_to_rel=()
+declare -A rel_status=()
 for rel in "${releases[@]}"; do
+  while [ "${#active_pids[@]}" -ge "$jobs" ]; do
+    done_pid=
+    st=0
+    wait -n -p done_pid "${!active_pids[@]}" || st=$?
+    if [ -n "$done_pid" ]; then
+      done_rel=${pid_to_rel[$done_pid]}
+      rel_status[$done_rel]=$st
+      unset 'active_pids[$done_pid]'
+    fi
+  done
   rm -rf "${out:?}/$rel"
   mkdir -p "$out/$rel"
   inner >"$out/$rel/inner.sh"
-  echo "containers.sh: $rel in $prefix-$rel-$$"
-  # --rm and a bounded sleep: a run killed past its EXIT trap leaves no
-  # container behind for long.
-  # shellcheck disable=SC2086 # word splitting gives SBI_DOCKER_OPTS's options
-  container=$(docker run -d --rm --init --name "$prefix-$rel-$$" \
-    --label sb-rust.test=install-tests \
-    --cpus 4 --memory 4g --memory-swap 4g --pids-limit 4096 ${SBI_DOCKER_OPTS:-} \
-    -v "$sb:/sbtest/sb:ro" \
-    -v "$PWD/install:/sbtest/install:ro" \
-    -v "$out/$rel:/sbtest/out" \
-    "ubuntu:$rel" sleep 3h)
-  status=0
-  # An hour at most: a hung download ends the run, not only the 3 h sleep.
-  timeout 3600 docker exec "$container" bash /sbtest/out/inner.sh "$rel" "$has_release" </dev/null 2>&1 \
-    | tee "$out/$rel/summary.log" || status=$?
-  # Whatever the run's result: the container's root wrote the logs.
-  docker exec "$container" chown -R "$owner" /sbtest/out || status=1
-  docker rm -fv "$container" >/dev/null 2>&1 || true
-  container=""
-  left=$(not_removable "$out/$rel")
-  [ -z "$left" ] || { printf 'containers.sh: %s: not removable by %s:\n%s\n' "$rel" "$owner" "$left" >&2; exit 1; }
-  [ "$status" = 0 ] || { echo "containers.sh: $rel failed; logs in $out/$rel" >&2; exit 1; }
-  grep -q "^RESULT: $rel .*: passed;" "$out/$rel/summary.log" \
-    || { echo "containers.sh: $rel ended without its result line; logs in $out/$rel" >&2; exit 1; }
+  cname="$prefix-$rel-$$"
+  containers+=("$cname")
+  echo "containers.sh: $rel in $cname"
+  (
+    # --rm and a bounded sleep: a run killed past its EXIT trap leaves no
+    # container behind for long.
+    # shellcheck disable=SC2086 # word splitting gives SBI_DOCKER_OPTS's options
+    cid=$(docker run -d --rm --init --name "$cname" \
+      --label sb-rust.test=install-tests \
+      --cpus 4 --memory 4g --memory-swap 4g --pids-limit 4096 ${SBI_DOCKER_OPTS:-} \
+      -v "$sb:/sbtest/sb:ro" \
+      -v "$PWD/install:/sbtest/install:ro" \
+      -v "$out/$rel:/sbtest/out" \
+      "ubuntu:$rel" sleep 3h)
+    st=0
+    # An hour at most: a hung download ends the run, not only the 3 h sleep.
+    timeout 3600 docker exec "$cid" bash /sbtest/out/inner.sh "$rel" "$has_release" </dev/null \
+      >"$out/$rel/summary.log" 2>&1 || st=$?
+    # Whatever the run's result: the container's root wrote the logs.
+    docker exec "$cid" chown -R "$owner" /sbtest/out || st=1
+    docker rm -fv "$cid" >/dev/null 2>&1 || true
+    exit "$st"
+  ) &
+  pid=$!
+  active_pids[$pid]=1
+  pid_to_rel[$pid]=$rel
 done
+while [ "${#active_pids[@]}" -gt 0 ]; do
+  done_pid=
+  st=0
+  wait -n -p done_pid "${!active_pids[@]}" || st=$?
+  if [ -n "$done_pid" ]; then
+    done_rel=${pid_to_rel[$done_pid]}
+    rel_status[$done_rel]=$st
+    unset 'active_pids[$done_pid]'
+  fi
+done
+failed=0
+for rel in "${releases[@]}"; do
+  status=${rel_status[$rel]:-1}
+  cat "$out/$rel/summary.log" 2>/dev/null || true
+  left=$(not_removable "$out/$rel")
+  if [ -n "$left" ]; then
+    printf 'containers.sh: %s: not removable by %s:\n%s\n' "$rel" "$owner" "$left" >&2
+    failed=1
+  elif [ "$status" != 0 ]; then
+    echo "containers.sh: $rel failed; logs in $out/$rel" >&2
+    failed=1
+  elif ! grep -q "^RESULT: $rel .*: passed;" "$out/$rel/summary.log"; then
+    echo "containers.sh: $rel ended without its result line; logs in $out/$rel" >&2
+    failed=1
+  fi
+done
+[ "$failed" = 0 ] || exit 1
 if [[ $has_release == no ]]; then
   echo "containers.sh: every release passed (live --repair skipped: no stable release)"
 else

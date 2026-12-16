@@ -11,10 +11,6 @@ use sb_python_env::testing::{COMMANDS, Tree, UV};
 use sb_python_env::{Force, VenvOutcome, activate, reconcile_runtime, reconcile_venv};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise).
-use crate::SPAWNS;
-
 /// What a run left: its body's error chain, if any, and the screen.
 struct Ran {
     error: Option<String>,
@@ -58,7 +54,6 @@ async fn in_step_with(body: impl AsyncFnOnce(&mut Step, &Shutdown) -> anyhow::Re
 
 #[tokio::test]
 async fn a_healthy_tree_is_kept_with_sb_gos_steps() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let old = tree.generation(
@@ -131,7 +126,6 @@ async fn a_healthy_tree_is_kept_with_sb_gos_steps() {
 /// success criterion 1).
 #[tokio::test]
 async fn a_second_run_changes_nothing() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let _ = tree.healthy();
     let env = tree.env();
@@ -157,7 +151,6 @@ async fn the_tree_is_given_to_the_saltbox_user() {
     if !sb_cli_core::testing::root_tests() {
         return;
     }
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let env = tree.env();
@@ -188,7 +181,6 @@ async fn the_tree_is_given_to_the_saltbox_user() {
 /// prerequisites step.
 #[tokio::test]
 async fn a_rebuild_needs_no_native_build_prerequisites() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let _ = tree.healthy();
     let env = tree.env();
@@ -256,7 +248,6 @@ fn uv_calls(tree: &Tree) -> Vec<String> {
 #[tokio::test]
 async fn an_unhealthy_venv_is_rebuilt() {
     type Breaks = fn(&Tree, &sb_python_env::testing::Generation);
-    let _spawns = SPAWNS.lock().await;
     let breaks: [(&str, Breaks); 4] = [
         ("lock", |tree, _| {
             std::fs::write(&tree.layout.lock, "changed\n").expect("lock");
@@ -316,7 +307,6 @@ async fn an_unhealthy_venv_is_rebuilt() {
 /// one isn't reused, and the new generation runs on the new Python.
 #[tokio::test]
 async fn a_changed_python_pin_installs_that_python() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     std::fs::write(&tree.layout.python_pin, "3.13.1\n").expect("pin");
@@ -367,7 +357,6 @@ async fn reconcile_once(tree: &Tree) -> (Ran, sb_python_env::manifest::Manifest)
 /// run keeps the venv.
 #[tokio::test]
 async fn a_pin_less_checkout_installs_unhashed_and_moving_rebuilds() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let first = tree.healthy();
     let notice = format!(
@@ -442,7 +431,6 @@ async fn a_pin_less_checkout_installs_unhashed_and_moving_rebuilds() {
 /// active venv stays, and uv ran only its version probes and the list.
 #[tokio::test]
 async fn a_pin_the_uv_lacks_installs_nothing() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     std::fs::write(&tree.layout.python_pin, "3.14.2\n").expect("pin");
@@ -474,7 +462,6 @@ async fn a_pin_the_uv_lacks_installs_nothing() {
 /// uv's cache, and a failed unhashed install names itself.
 #[tokio::test]
 async fn a_forced_pin_less_rebuild_installs_without_the_cache() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let _ = tree.healthy();
     std::fs::remove_file(&tree.layout.python_pin).expect("rm pin");
@@ -514,7 +501,6 @@ async fn a_forced_pin_less_rebuild_installs_without_the_cache() {
 /// without uv's cache.
 #[tokio::test]
 async fn a_forced_rebuild_says_so_and_builds() {
-    let _spawns = SPAWNS.lock().await;
     for (force, label) in [
         (
             Force::Venv,
@@ -600,7 +586,6 @@ async fn a_forced_rebuild_says_so_and_builds() {
 /// generations, as sb-go does.
 #[tokio::test]
 async fn a_legacy_directory_is_adopted_and_replaced() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     tree.venv(&tree.layout.active_venv);
     let env = tree.env();
@@ -622,7 +607,6 @@ async fn a_legacy_directory_is_adopted_and_replaced() {
 /// wrappers, only those with sb's header: a user's own script stays.
 #[tokio::test]
 async fn stale_wrappers_go() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let mut previous = active.manifest.clone();
@@ -690,7 +674,6 @@ fn wrapped_tree() -> Tree {
 /// success criterion 5).
 #[tokio::test]
 async fn a_failed_rebuild_keeps_the_previous_generation() {
-    let _spawns = SPAWNS.lock().await;
     for op in [
         "cache-clean",
         "python-install",
@@ -739,7 +722,6 @@ async fn appears(path: &Path) {
 /// active with its wrappers.
 #[tokio::test]
 async fn a_cancelled_rebuild_keeps_the_previous_generation() {
-    let _spawns = SPAWNS.lock().await;
     let tree = wrapped_tree();
     let before = kept(&tree);
     tree.hang("pip-sync");
@@ -764,7 +746,6 @@ async fn a_cancelled_rebuild_keeps_the_previous_generation() {
 /// after it runs; the active venv is as it was.
 #[tokio::test]
 async fn a_cancelled_inspection_is_interrupted() {
-    let _spawns = SPAWNS.lock().await;
     let tree = wrapped_tree();
     let before = kept(&tree);
     tree.hang("pip-check");
@@ -795,7 +776,6 @@ async fn a_cancelled_inspection_is_interrupted() {
 /// build isn't retried, and the previous generation stays active.
 #[tokio::test]
 async fn a_cancelled_staged_check_is_interrupted_not_retried() {
-    let _spawns = SPAWNS.lock().await;
     let tree = wrapped_tree();
     // A changed lock: unhealthy without a probe, so only the staged
     // check's `uv pip check` hangs.
@@ -835,7 +815,6 @@ async fn a_rebuilt_tree_is_given_to_the_saltbox_user() {
     if !sb_cli_core::testing::root_tests() {
         return;
     }
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let _ = tree.healthy();
     let env = tree.env();
@@ -859,7 +838,6 @@ async fn a_rebuilt_tree_is_given_to_the_saltbox_user() {
 /// user given, and is skipped for an unknown one, as here.
 #[tokio::test]
 async fn a_rebuild_shows_the_removal_and_the_ownership_as_steps() {
-    let _spawns = SPAWNS.lock().await;
     for force in [Force::Venv, Force::Python] {
         let tree = Tree::new();
         let _ = tree.healthy();
@@ -891,7 +869,6 @@ async fn a_rebuild_shows_the_removal_and_the_ownership_as_steps() {
 /// ownership step follows.
 #[tokio::test]
 async fn a_failed_cleanup_fails_its_step() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     // Not the obsolete link: the cleanup refuses it.
@@ -922,7 +899,6 @@ async fn a_failed_cleanup_fails_its_step() {
 /// Without a user (gha) there is no ownership step.
 #[tokio::test]
 async fn without_a_user_a_rebuild_has_no_ownership_step() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let _ = tree.healthy();
     let env = tree.env();
@@ -953,7 +929,6 @@ const UNKNOWN: &str = "sb-rust-user-that-does-not-exist-7fcd24d1";
 #[tokio::test]
 async fn the_active_venv_is_inspected_as_sb_go_does() {
     type Breaks = fn(&Path);
-    let _spawns = SPAWNS.lock().await;
     let run = async |tree: &Tree, force: Force| {
         let env = tree.env();
         in_step(async |step| {
@@ -1048,7 +1023,6 @@ async fn the_active_venv_is_inspected_as_sb_go_does() {
 /// A failure's cause shows once in its block, not again as a source.
 #[tokio::test]
 async fn a_failures_cause_is_shown_once() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let manifest = sb_python_env::manifest::Manifest {
@@ -1080,7 +1054,6 @@ async fn a_failures_cause_is_shown_once() {
 /// fails its step (module build M18 replaced M15's "a wrong uv fails").
 #[tokio::test]
 async fn a_failed_uv_install_fails_its_step() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let _ = tree.healthy();
     tree.uv("0.13.3", UV);
@@ -1105,7 +1078,6 @@ async fn a_failed_uv_install_fails_its_step() {
 /// well as old directories; a link is removed, never followed.
 #[tokio::test]
 async fn cleanup_removes_stray_entries_too() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let outside = tree.root.path().join("outside");
@@ -1126,7 +1098,6 @@ async fn cleanup_removes_stray_entries_too() {
 /// every entry.
 #[tokio::test]
 async fn cleanup_refuses_a_linked_releases_directory() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let elsewhere = tree.root.path().join("elsewhere");
@@ -1146,7 +1117,6 @@ async fn cleanup_refuses_a_linked_releases_directory() {
 /// sb-go's `TestCleanupGenerationsFailsClosedWithoutActiveGeneration`.
 #[tokio::test]
 async fn cleanup_without_an_active_generation_removes_nothing() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let old = tree.generation("old", "python-old");
     assert!(activate::cleanup_generations(&tree.layout).is_err());
@@ -1157,7 +1127,6 @@ async fn cleanup_without_an_active_generation_removes_nothing() {
 /// sb-go's `TestCleanupGenerationsRejectsActiveTargetOutsideManagedReleases`.
 #[tokio::test]
 async fn cleanup_refuses_an_active_venv_outside_releases() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let old = tree.generation("old", "python-old");
     let outside = tree.root.path().join("elsewhere/venv");
@@ -1172,7 +1141,6 @@ async fn cleanup_refuses_an_active_venv_outside_releases() {
 /// sb-go's `TestCleanupGenerationsRejectsPythonOutsideManagedReleases`.
 #[tokio::test]
 async fn cleanup_refuses_a_python_outside_releases() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let old = tree.generation("old", "python-old");
@@ -1207,7 +1175,6 @@ async fn cleanup_refuses_a_python_outside_releases() {
 /// criterion 5).
 #[tokio::test]
 async fn a_failed_rebuild_keeps_every_wrapper() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let old = tree.healthy();
     let first = tree.layout.wrappers.join("ansible");

@@ -423,12 +423,6 @@ impl Controller {
     }
 }
 
-/// Tests that write a stand-in program and run it hold this, so no other
-/// test's fork holds the program's write descriptor when it runs (exec
-/// fails with ETXTBSY otherwise).
-#[cfg(test)]
-pub(crate) static SPAWNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// A stand-in `systemctl` in `dir` running `script` (sh): it checks its
 /// arguments are sb-go's, then leaves `ran` behind. Written by a child,
 /// so no other test's fork holds its write descriptor when it runs

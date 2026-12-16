@@ -336,7 +336,7 @@ mod tests {
 
     use super::*;
     use crate::control::client::FAILED_POLLS_IN_A_ROW;
-    use crate::control::{SPAWNS, systemctl};
+    use crate::control::systemctl;
     use crate::testing::controller::{Answer, FakeController};
 
     const JOB_S: &str = r#"{"job_id":"job-s","status":"pending"}"#;
@@ -430,7 +430,6 @@ mod tests {
     /// still be at work.
     #[tokio::test]
     async fn a_failed_job_names_its_containers_under_its_step() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/start", Answer::ok(JOB_T));
@@ -465,7 +464,6 @@ mod tests {
     #[tokio::test]
     async fn a_completed_job_records_each_containers_outcome() {
         use crate::control::{ContainerOutcome, JobOutcome, JobStatus};
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/start", Answer::ok(JOB_T));
@@ -521,7 +519,6 @@ mod tests {
     #[tokio::test]
     async fn failed_refused_and_unknown_jobs_are_recorded() {
         use crate::control::{JobOutcome, JobStatus};
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/stop", Answer::ok(JOB_S));
@@ -582,7 +579,6 @@ mod tests {
     #[tokio::test]
     async fn a_restart_records_the_jobs_it_asked_for() {
         use crate::control::JobOutcome;
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/stop", Answer::ok(JOB_S));
@@ -616,7 +612,6 @@ mod tests {
     /// waited on.
     #[tokio::test]
     async fn start_checks_then_asks_and_waits() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/start", Answer::ok(JOB_T));
@@ -643,7 +638,6 @@ mod tests {
     /// A stop sends the ignored names; its labels are the stop's.
     #[tokio::test]
     async fn stop_sends_the_ignored_names() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/stop", Answer::ok(JOB_S));
@@ -675,7 +669,6 @@ mod tests {
     /// names) and the start (without), each under restart's own labels.
     #[tokio::test]
     async fn restart_stops_then_starts() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/stop", Answer::ok(JOB_S));
@@ -721,7 +714,6 @@ mod tests {
     /// A failed stop starts nothing: restart ends with its stop's failure.
     #[tokio::test]
     async fn a_failed_stop_starts_nothing() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/stop", Answer::ok(JOB_S));
@@ -751,7 +743,6 @@ mod tests {
     /// exit 1, and nothing asked after it.
     #[tokio::test]
     async fn each_failure_shows_its_step_and_text() {
-        let _spawns = SPAWNS.lock().await;
         // The service isn't running: nothing asked of the controller.
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
@@ -851,7 +842,6 @@ mod tests {
     /// "stopping", restart's start and stop alike).
     #[tokio::test]
     async fn an_interrupted_job_says_the_controller_may_go_on() {
-        let _spawns = SPAWNS.lock().await;
         let stopping =
             "the controller may still be stopping containers; sb docker ps shows where they are";
         // During the request.
@@ -950,7 +940,6 @@ mod tests {
     /// started after it.
     #[tokio::test]
     async fn an_interrupted_restart_stop_starts_nothing() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/stop", Answer::ok(JOB_S));
@@ -1020,7 +1009,6 @@ mod tests {
     /// notice that the controller may still be stopping containers.
     #[tokio::test]
     async fn restart_says_why_the_start_wasnt_requested() {
-        let _spawns = SPAWNS.lock().await;
         for how in ["timeout", "failed polls", "timed-out request"] {
             let dir = tempfile::tempdir().expect("dir");
             let fake = FakeController::start().expect("fake");
@@ -1057,7 +1045,6 @@ mod tests {
     /// status is final).
     #[tokio::test]
     async fn restart_says_why_after_a_final_stop() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/stop", Answer::ok(JOB_S));
@@ -1089,7 +1076,6 @@ mod tests {
     /// so. Which way it goes is a race, so several runs.
     #[tokio::test]
     async fn an_interrupt_as_the_stop_completes_says_the_start_wasnt_requested() {
-        let _spawns = SPAWNS.lock().await;
         for run_n in 0..10 {
             let dir = tempfile::tempdir().expect("dir");
             let fake = FakeController::start().expect("fake");
@@ -1122,7 +1108,6 @@ mod tests {
     /// the start wasn't requested.
     #[tokio::test]
     async fn an_interrupt_before_the_start_begins_says_so() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/start", Answer::ok(JOB_T));
@@ -1161,7 +1146,6 @@ mod tests {
     /// containers were stopped and stay stopped.
     #[tokio::test]
     async fn a_refused_start_after_the_stop_says_they_stay_stopped() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         fake.script("/stop", Answer::ok(JOB_S));
@@ -1184,7 +1168,6 @@ mod tests {
     /// job, whose answers are final.
     #[tokio::test]
     async fn every_ending_without_a_final_status_has_the_notice() {
-        let _spawns = SPAWNS.lock().await;
         for (command, path, notice) in [
             (Command::Start, "start", STARTING),
             (Command::Stop, "stop", STOPPING),
@@ -1232,7 +1215,6 @@ mod tests {
     /// notice (no job was asked for) and no "not running".
     #[tokio::test]
     async fn an_interrupted_check_has_no_notice() {
-        let _spawns = SPAWNS.lock().await;
         let dir = tempfile::tempdir().expect("dir");
         let fake = FakeController::start().expect("fake");
         let c = controller(dir.path(), &fake, "exec sleep 30");

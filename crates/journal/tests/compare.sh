@@ -179,7 +179,17 @@ EOS
 }
 
 status=0
-for arg in "${releases[@]}"; do
+logdir=$(mktemp -d)
+cleanup() {
+  for c in "${containers[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  rm -rf "$logdir"
+}
+trap cleanup EXIT
+
+pids=()
+logs=()
+for idx in "${!releases[@]}"; do
+  arg=${releases[$idx]}
   image=${arg%%=*}
   rel=${arg#*=}
   want=$("$bin" releases | awk -v r="$rel" '$1 == r { print $2 }')
@@ -190,11 +200,20 @@ for arg in "${releases[@]}"; do
   fi
   c=${SBJ_PREFIX:-sbj}-${image/./}
   containers+=("$c")
-  docker rm -f "$c" >/dev/null 2>&1 || true
-  docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" \
-    -v "$PWD/crates/journal/tests/checks.sh:/checks.sh:ro" -v "$PWD/crates/journal/tests/lib.sh:/lib.sh:ro" \
-    "ubuntu:$image" sleep 3600 >/dev/null
-  docker exec -i "$c" bash -s -- "$rel" "$image" "$want" \
-    "$PREADS_TAIL_MAX" "$PREADS_BACK_MAX" "$PREADS_FORWARD_MAX" < <(inner) || status=1
+  log="$logdir/$idx.log"
+  logs+=("$log")
+  (
+    docker rm -f "$c" >/dev/null 2>&1 || true
+    docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" \
+      -v "$PWD/crates/journal/tests/checks.sh:/checks.sh:ro" -v "$PWD/crates/journal/tests/lib.sh:/lib.sh:ro" \
+      "ubuntu:$image" sleep 3600 >/dev/null
+    docker exec -i "$c" bash -s -- "$rel" "$image" "$want" \
+      "$PREADS_TAIL_MAX" "$PREADS_BACK_MAX" "$PREADS_FORWARD_MAX" < <(inner)
+  ) >"$log" 2>&1 &
+  pids+=("$!")
+done
+for i in "${!pids[@]}"; do
+  wait "${pids[$i]}" || status=1
+  cat "${logs[$i]}"
 done
 exit $status

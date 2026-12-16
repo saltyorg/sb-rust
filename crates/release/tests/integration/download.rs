@@ -352,19 +352,24 @@ async fn a_failed_write_fails_the_download() {
         return;
     }
     let me = std::env::current_exe().expect("test binary");
-    let out = std::process::Command::new("bash")
-        // The soft limit only, so the child can lift it before it ends.
-        .args(["-c", "trap '' XFSZ; ulimit -S -f 60; exec \"$0\" \"$@\""])
-        .arg(me)
-        .args([
-            "download::a_failed_write_fails_the_download",
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CHILD, "1")
-        .output()
-        .expect("run child");
+    let child = sb_cli_core::fork_lock::forking(|| {
+        std::process::Command::new("bash")
+            // The soft limit only, so the child can lift it before it ends.
+            .args(["-c", "trap '' XFSZ; ulimit -S -f 60; exec \"$0\" \"$@\""])
+            .arg(&me)
+            .args([
+                "download::a_failed_write_fails_the_download",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+    })
+    .expect("spawn child");
+    let out = child.wait_with_output().expect("run child");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
     assert!(stdout.contains("child checked"), "{stdout}");

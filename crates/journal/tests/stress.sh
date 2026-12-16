@@ -201,8 +201,18 @@ exit $fail
 EOS
 }
 
+logdir=$(mktemp -d)
+cleanup() {
+  for c in "${containers[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  rm -rf "$logdir"
+}
+trap cleanup EXIT
+
 status=0
-for arg in "${releases[@]}"; do
+pids=()
+logs=()
+for i in "${!releases[@]}"; do
+  arg=${releases[$i]}
   image=${arg%%=*}
   rel=${arg#*=}
   if ! "$bin" releases | awk -v r="$rel" '$1 == r { found = 1 } END { exit !found }'; then
@@ -212,10 +222,19 @@ for arg in "${releases[@]}"; do
   fi
   c=${SBJ_PREFIX:-sbj}-stress-${image/./}
   containers+=("$c")
-  docker rm -f "$c" >/dev/null 2>&1 || true
-  # Capped: the writers run flat out.
-  docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" \
-    -v "$PWD/crates/journal/tests/lib.sh:/lib.sh:ro" "ubuntu:$image" sleep 7200 >/dev/null
-  docker exec -i "$c" bash -s -- "$rel" "$lines" "$image" < <(inner) || status=1
+  log="$logdir/$i.log"
+  logs+=("$log")
+  (
+    docker rm -f "$c" >/dev/null 2>&1 || true
+    # Capped: the writers run flat out.
+    docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" \
+      -v "$PWD/crates/journal/tests/lib.sh:/lib.sh:ro" "ubuntu:$image" sleep 7200 >/dev/null
+    docker exec -i "$c" bash -s -- "$rel" "$lines" "$image" < <(inner)
+  ) >"$log" 2>&1 &
+  pids+=("$!")
+done
+for i in "${!pids[@]}"; do
+  wait "${pids[$i]}" || status=1
+  cat "${logs[$i]}"
 done
 exit $status

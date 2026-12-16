@@ -30,10 +30,6 @@ use sb_repo::Answer as BranchAnswer;
 use sb_term_ui::{Options, PromptError, Runner, Target};
 use sha2::{Digest as _, Sha256};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise).
-use crate::SPAWNS;
-
 /// sb's releases, as the binary has them.
 const REPO: GithubRepo = GithubRepo {
     owner: "saltyorg",
@@ -295,6 +291,13 @@ impl World {
         let mut lines = Lines {
             kept: Vec::new(),
             screen: self.lines_on_screen.get().then(|| term.clone()),
+        };
+        let needs_exclusive = matches!(args.migrations, Some(Migrations::Run))
+            || (args.migrations.is_none() && migrate == Some(true));
+        let (_read_guard, _write_guard) = if needs_exclusive {
+            (None, Some(crate::RUNNER_LOCK.write().await))
+        } else {
+            (Some(crate::RUNNER_LOCK.read().await), None)
         };
         let result = update::run(
             &update, terminal, ask, confirm, runner, &shutdown, &mut lines,
@@ -569,7 +572,6 @@ const PIPED: [&str; 4] = [
 /// validate-config's checks, each file validated.
 #[tokio::test]
 async fn piped_with_every_flag_every_step_runs_in_order() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("develop", "develop");
     let ran = world
         .run(
@@ -651,7 +653,6 @@ async fn piped_with_every_flag_every_step_runs_in_order() {
 /// with apt (libpq-dev dropped, 2026-11-21).
 #[tokio::test]
 async fn a_run_refreshes_no_apt_lists() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let ran = world
         .run(
@@ -692,7 +693,6 @@ async fn a_run_refreshes_no_apt_lists() {
 /// runs (ops decision 49; python-env, "Deadsnakes cleanup").
 #[tokio::test]
 async fn the_deadsnakes_cleanup_still_refreshes_the_lists() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     world.sb.tree.release("22.04");
     let ppa = "deb https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main\n";
@@ -741,7 +741,6 @@ async fn the_deadsnakes_cleanup_still_refreshes_the_lists() {
 /// rule, the commit unchanged and the entry there).
 #[tokio::test]
 async fn the_tags_are_kept_when_nothing_moved() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let flags = args(&PIPED);
     let ran = world
@@ -780,7 +779,6 @@ fn listings(world: &World, playbook: &str) -> usize {
 /// by hand, and the new entry holds the tags of the files now there.
 #[tokio::test]
 async fn a_checkout_left_as_it_is_is_listed_on_every_run() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let head = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
     let repo = Checkouts::new(&world.saltbox(), None).playbooks(Checkout::Saltbox);
@@ -813,7 +811,6 @@ async fn a_checkout_left_as_it_is_is_listed_on_every_run() {
 /// unmoved, keeps its entry and isn't listed.
 #[tokio::test]
 async fn local_changes_discarded_at_the_same_head_are_listed_again() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let tags = world.saltbox().join("tags.txt");
     std::fs::write(&tags, "local-only").expect("local tags");
@@ -860,7 +857,6 @@ async fn local_changes_discarded_at_the_same_head_are_listed_again() {
 /// its local tag isn't shown as one the pull removed; the range only.
 #[tokio::test]
 async fn a_discard_that_moves_head_compares_no_old_tags() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     std::fs::write(world.saltbox().join("tags.txt"), "local-only").expect("local tags");
     let keep = args(&["--skip-git", "--skip-self-update"]);
@@ -897,7 +893,6 @@ async fn a_discard_that_moves_head_compares_no_old_tags() {
 /// files' tags, is no longer offered as valid for HEAD.
 #[tokio::test]
 async fn a_failed_listing_after_a_discard_leaves_no_old_entry() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     std::fs::write(world.saltbox().join("tags.txt"), "local-only").expect("local tags");
     let head = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
@@ -934,7 +929,6 @@ async fn a_failed_listing_after_a_discard_leaves_no_old_entry() {
 /// same HEAD lists the checkout's own tags.
 #[tokio::test]
 async fn a_discard_in_a_run_that_fails_leaves_no_old_entry() {
-    let _spawns = SPAWNS.lock().await;
     for cores in [1, 2] {
         let world = World::new("master", "master");
         world.cores.set(Some(cores));
@@ -989,7 +983,6 @@ async fn a_discard_in_a_run_that_fails_leaves_no_old_entry() {
 /// checkout's announcements skipped, the update completing (decision 23).
 #[tokio::test]
 async fn new_announcements_are_found_and_a_broken_file_only_warns() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let entry = "- date: '2026-11-01'\n  title: Old\n  message: Seen before\n";
     for remote in [&world.sb.saltbox_remote, &world.sb.sandbox_remote] {
@@ -1072,7 +1065,6 @@ async fn new_announcements_are_found_and_a_broken_file_only_warns() {
 /// same lines as sb-config's own run on the same root.
 #[tokio::test]
 async fn validation_shows_issues_as_validate_config_does() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     std::fs::write(
         world.saltbox().join("hetzner_vlan.yml"),
@@ -1103,6 +1095,7 @@ async fn validation_shows_issues_as_validate_config_does() {
             colour: false,
         },
     };
+    let _guard = crate::RUNNER_LOCK.read().await;
     let shutdown = Shutdown::new();
     let mut runner = Runner::start("sb validate-config", &shutdown, None, options);
     let _ = sb_config::run::run(&mut runner, &world.settings(), world.backups.path()).await;
@@ -1139,7 +1132,6 @@ async fn validation_shows_issues_as_validate_config_does() {
 /// sb's checks, where sb-go's update returned before its refresh.
 #[tokio::test]
 async fn a_failed_validation_still_refreshes_completion() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     std::fs::write(
         world.saltbox().join("hetzner_vlan.yml"),
@@ -1176,7 +1168,6 @@ async fn a_failed_validation_still_refreshes_completion() {
 /// (ops spec, step 12; sb-go's `runner.Warning`).
 #[tokio::test]
 async fn a_failed_completion_refresh_only_warns() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     world.broken_completion.set(true);
     let ran = world
@@ -1197,7 +1188,6 @@ async fn a_failed_completion_refresh_only_warns() {
 /// root (the test's, never the host's).
 #[tokio::test]
 async fn the_completion_refresh_writes_each_installed_shells_file() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let root = world.completion.path();
     bash_stand_in(root);
@@ -1218,7 +1208,6 @@ async fn the_completion_refresh_writes_each_installed_shells_file() {
 /// first, after its current branch is shown.
 #[tokio::test]
 async fn the_branch_questions_follow_the_flags_or_are_asked() {
-    let _spawns = SPAWNS.lock().await;
     let disk = roomy();
     let world = World::new("develop", "develop");
     let flags = args(&[
@@ -1273,7 +1262,6 @@ async fn the_branch_questions_follow_the_flags_or_are_asked() {
 /// disk space, a checkout that isn't there; nothing ran, nothing changed.
 #[tokio::test]
 async fn refusals_come_before_any_step() {
-    let _spawns = SPAWNS.lock().await;
     let roomy_disk = roomy();
     let world = World::new("develop", "master");
     let ran = world
@@ -1313,7 +1301,6 @@ async fn refusals_come_before_any_step() {
 /// about up front.
 #[tokio::test]
 async fn a_missing_checkout_fails_its_own_step() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("develop", "develop");
     std::fs::remove_dir_all(world.sandbox()).expect("remove sandbox");
     let flags = args(&[
@@ -1345,7 +1332,6 @@ async fn a_missing_checkout_fails_its_own_step() {
 /// (Ctrl-C, no terminal) ends the run before any step, nothing changed.
 #[tokio::test]
 async fn both_questions_are_asked_in_order_before_any_step() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("develop", "develop");
     let flags = args(&["--skip-self-update"]);
     let ran = world
@@ -1396,7 +1382,6 @@ async fn both_questions_are_asked_in_order_before_any_step() {
 /// run with every apt-get on `PATH` failing is crates/sb/tests/update.rs.
 #[tokio::test]
 async fn a_failing_apt_get_does_not_stop_the_update() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("develop", "develop");
     world.sb.tree.fail("apt-get-update");
     let flags = args(&[
@@ -1430,7 +1415,6 @@ async fn a_failing_apt_get_does_not_stop_the_update() {
 /// goes on.
 #[tokio::test]
 async fn self_update_replaced_ends_the_run_with_exit_0() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     world.lines_on_screen.set(true);
     let body = stand_in("99.0.0");
@@ -1578,7 +1562,6 @@ fn tag_runs(world: &World) -> Vec<String> {
 /// its tag in its own checkout, between sb-go's lines; validation after.
 #[tokio::test]
 async fn migrations_run_by_date_each_in_its_checkout() {
-    let _spawns = SPAWNS.lock().await;
     let (world, cwd, _) = migrations_world();
     let flags = args(&[
         "--reset-branch",
@@ -1627,7 +1610,6 @@ async fn migrations_run_by_date_each_in_its_checkout() {
 /// no question.
 #[tokio::test]
 async fn migrations_skipped_are_named_and_the_question_decides() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let flags = args(&[
         "--reset-branch",
@@ -1693,7 +1675,6 @@ async fn migrations_skipped_are_named_and_the_question_decides() {
 /// with its by-hand line, before the run ends (ops difference 43).
 #[tokio::test]
 async fn an_interrupt_names_what_is_left_in_a_warning() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     world.interrupt_at_confirm.set(true);
     let flags = args(&["--reset-branch", "--skip-self-update"]);
@@ -1725,7 +1706,6 @@ async fn an_interrupt_names_what_is_left_in_a_warning() {
 /// 54).
 #[tokio::test]
 async fn an_interrupted_migrations_question_names_every_migration() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     world.interrupt_at_confirm.set(true);
     let flags = args(&["--reset-branch", "--skip-self-update"]);
@@ -1757,7 +1737,6 @@ async fn an_interrupted_migrations_question_names_every_migration() {
 /// migration and the one after it, nothing else runs.
 #[tokio::test]
 async fn ansibles_own_ctrl_c_exit_names_what_is_left() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let _ = world.host.stand_in(
         "ansible-playbook",
@@ -1796,7 +1775,6 @@ async fn ansibles_own_ctrl_c_exit_names_what_is_left() {
 /// later migration and validation don't run.
 #[tokio::test]
 async fn a_failing_migration_stops_with_its_words() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, fail) = migrations_world();
     std::fs::write(&fail, "").expect("fail marker");
     let flags = args(&[
@@ -1878,7 +1856,6 @@ fn retag(remote: &sb_ops::testing::Remote, tags: &str) {
 /// both moving, Saltbox's tags as typed and H2 alone.
 #[tokio::test]
 async fn what_moved_shows_each_range_the_tags_a_pull_changed_and_the_hint() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let (flags, disk) = (args(&PIPED), roomy());
     let run = || world.run(&flags, Err("piped".to_owned()), &[], None, &disk);
@@ -1945,7 +1922,6 @@ async fn what_moved_shows_each_range_the_tags_a_pull_changed_and_the_hint() {
 /// range, never every tag as new.
 #[tokio::test]
 async fn the_first_update_on_a_host_with_no_cache_shows_only_the_range() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     assert!(!world.saltbox().join("cache.json").exists());
     let saltbox = short(&world.saltbox());
@@ -1971,7 +1947,6 @@ async fn the_first_update_on_a_host_with_no_cache_shows_only_the_range() {
 /// entry of another shape, an entry for another commit, empty tags.
 #[tokio::test]
 async fn the_tags_show_only_from_an_old_entry_valid_for_the_commit_before_the_pull() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let flags = args(&PIPED);
     let ran = world
@@ -2049,7 +2024,6 @@ async fn the_tags_show_only_from_an_old_entry_valid_for_the_commit_before_the_pu
 /// after Sandbox's step, so Sandbox is pulled and named too.
 #[tokio::test]
 async fn a_failed_rebuild_shows_the_range_only_and_no_hint() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let flags = args(&PIPED);
     let ran = world
@@ -2092,7 +2066,6 @@ async fn a_failed_rebuild_shows_the_range_only_and_no_hint() {
 /// Sandbox's pull is named too.
 #[tokio::test]
 async fn a_runtime_failure_after_the_pull_still_names_it() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let flags = args(&PIPED);
     let ran = world
@@ -2136,7 +2109,6 @@ async fn a_runtime_failure_after_the_pull_still_names_it() {
 /// that moved is named, the Sandbox step that failed isn't, no hint.
 #[tokio::test]
 async fn a_failure_after_saltboxs_pull_shows_what_moved_without_the_hint() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let flags = args(&PIPED);
     let ran = world
@@ -2184,7 +2156,6 @@ fn not_compared(repo: &str, old: &str) -> String {
 /// runs.
 #[tokio::test]
 async fn a_failure_before_the_comparison_points_to_each_checkouts_announcements() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let (saltbox, sandbox) = (short(&world.saltbox()), short(&world.sandbox()));
     world.host.fail("ansible-playbook");
@@ -2221,7 +2192,6 @@ async fn a_failure_before_the_comparison_points_to_each_checkouts_announcements(
 /// with its first announcement, and the Saltbox listing fails.
 #[tokio::test]
 async fn the_pointer_shows_only_where_the_announcements_changed() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let remote = &world.sb.saltbox_remote;
     let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
@@ -2262,7 +2232,6 @@ async fn the_pointer_shows_only_where_the_announcements_changed() {
 /// new entries: a run that ends before the comparison points to them.
 #[tokio::test]
 async fn a_file_unreadable_before_the_pull_still_gets_the_pointer() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let flags = args(&PIPED);
     let ran = world
@@ -2300,7 +2269,6 @@ async fn a_file_unreadable_before_the_pull_still_gets_the_pointer() {
 /// Saltbox's range and its line, nothing of Sandbox's.
 #[tokio::test]
 async fn a_failure_after_saltboxs_pull_points_to_its_announcements() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let saltbox = short(&world.saltbox());
     let remote = &world.sb.saltbox_remote;
@@ -2367,7 +2335,6 @@ const MIGRATING: [&str; 4] = [
 /// never starts; at once Sandbox's pull finishes and gets its own.
 #[tokio::test]
 async fn a_failure_after_saltboxs_reset_still_points_to_its_announcements() {
-    let _spawns = SPAWNS.lock().await;
     for cores in [1, 2] {
         let (world, _, _) = migrations_world();
         world.cores.set(Some(cores));
@@ -2414,7 +2381,6 @@ async fn a_failure_after_saltboxs_reset_still_points_to_its_announcements() {
 /// pointer.
 #[tokio::test]
 async fn a_failure_after_sandboxs_reset_still_points_to_its_announcements() {
-    let _spawns = SPAWNS.lock().await;
     for cores in [1, 2] {
         let (world, _, _) = migrations_world();
         world.cores.set(Some(cores));
@@ -2455,7 +2421,6 @@ async fn a_failure_after_sandboxs_reset_still_points_to_its_announcements() {
 /// in turn or at once; at once Sandbox's finished pull keeps its own.
 #[tokio::test]
 async fn a_git_phase_that_fails_before_any_change_gets_no_line() {
-    let _spawns = SPAWNS.lock().await;
     for cores in [1, 2] {
         let (world, _, _) = migrations_world();
         world.cores.set(Some(cores));
@@ -2511,7 +2476,6 @@ fn recorded(world: &World, repo: &str) -> Option<String> {
 /// run offers nothing again.
 #[tokio::test]
 async fn a_failed_run_offers_its_migrations_on_the_retry_once() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let olds = [
         sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]),
@@ -2559,7 +2523,6 @@ async fn a_failed_run_offers_its_migrations_on_the_retry_once() {
 /// its migration alone runs.
 #[tokio::test]
 async fn a_retry_compares_from_the_recorded_commits_file() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let older = "announcements:\n- date: '2026-10-01'\n  title: Older\n  message: Seen\n";
     let remote = &world.sb.saltbox_remote;
@@ -2608,7 +2571,6 @@ async fn a_retry_compares_from_the_recorded_commits_file() {
 /// pull had finished).
 #[tokio::test]
 async fn a_retry_after_a_failure_after_the_reset_runs_its_migration() {
-    let _spawns = SPAWNS.lock().await;
     for cores in [1, 2] {
         let (world, _, _) = migrations_world();
         world.cores.set(Some(cores));
@@ -2648,7 +2610,6 @@ async fn a_retry_after_a_failure_after_the_reset_runs_its_migration() {
 /// a run does: the migrations aren't offered again.
 #[tokio::test]
 async fn a_skipped_question_clears_the_records() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     world.host.fail("ansible-playbook");
     let ran = world
@@ -2692,7 +2653,6 @@ async fn a_skipped_question_clears_the_records() {
 /// offers the same migrations, and runs them.
 #[tokio::test]
 async fn an_interrupted_question_keeps_the_records() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let old = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
     world.interrupt_at_confirm.set(true);
@@ -2728,7 +2688,6 @@ async fn an_interrupted_question_keeps_the_records() {
 /// migration the first pull brought.
 #[tokio::test]
 async fn two_failures_in_a_row_keep_the_oldest_commit() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let old = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
     world.host.fail("ansible-playbook");
@@ -2769,7 +2728,6 @@ async fn two_failures_in_a_row_keep_the_oldest_commit() {
 /// entry's migration runs.
 #[tokio::test]
 async fn a_recorded_commit_the_checkout_lacks_falls_back_to_the_file_before_the_pull() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let migration = |date: &str, tag: &str| {
         format!(
@@ -2825,7 +2783,6 @@ async fn a_recorded_commit_the_checkout_lacks_falls_back_to_the_file_before_the_
 /// once.
 #[tokio::test]
 async fn a_recorded_commit_the_checkout_lacks_is_replaced_by_the_pre_pull_head() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let old = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
     let file = record(&world, "saltbox");
@@ -2868,7 +2825,6 @@ async fn a_recorded_commit_the_checkout_lacks_is_replaced_by_the_pre_pull_head()
 /// checkout lacks.
 #[tokio::test]
 async fn a_record_off_the_pre_pull_history_is_replaced() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let saltbox = world.saltbox();
     let old = sb_ops::testing::git(&saltbox, &["rev-parse", "HEAD"]);
@@ -2936,7 +2892,6 @@ fn unreadable_history(checkout: &Path) -> String {
 /// and names that commit in the pointer.
 #[tokio::test]
 async fn a_record_git_cant_check_is_voided() {
-    let _spawns = SPAWNS.lock().await;
     for fails in [false, true] {
         let (world, _, _) = migrations_world();
         let old = sb_ops::testing::git(&world.saltbox(), &["rev-parse", "HEAD"]);
@@ -2990,7 +2945,6 @@ async fn a_record_git_cant_check_is_voided() {
 /// runs its migration; a third run offers nothing.
 #[tokio::test]
 async fn a_record_at_a_shallow_clones_root_is_used() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let remote = &world.sb.saltbox_remote;
     let _ = sb_ops::testing::git(&remote.work(), &["checkout", "--quiet", "master"]);
@@ -3063,7 +3017,6 @@ async fn a_record_at_a_shallow_clones_root_is_used() {
 /// as `--migrations skip` does.
 #[tokio::test]
 async fn an_interactive_no_clears_the_records() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     world.host.fail("ansible-playbook");
     let ran = world
@@ -3093,7 +3046,6 @@ async fn an_interactive_no_clears_the_records() {
 /// wrote, in turn and at once; a record an earlier run left is kept.
 #[tokio::test]
 async fn a_failed_fetch_leaves_no_new_record() {
-    let _spawns = SPAWNS.lock().await;
     for cores in [1, 2] {
         let (world, _, _) = migrations_world();
         world.cores.set(Some(cores));
@@ -3132,7 +3084,6 @@ async fn a_failed_fetch_leaves_no_new_record() {
 /// removed, each a warning naming it, and the update completes.
 #[tokio::test]
 async fn a_record_that_cant_be_removed_warns_and_the_update_goes_on() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let file = record(&world, "saltbox");
     std::fs::create_dir_all(&file).expect("a directory in its place");
@@ -3164,7 +3115,6 @@ async fn a_record_that_cant_be_removed_warns_and_the_update_goes_on() {
 /// and leaves no record.
 #[tokio::test]
 async fn an_unreadable_record_warns_and_the_update_goes_on() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     let file = record(&world, "saltbox");
     std::fs::create_dir_all(file.parent().expect("state")).expect("state");
@@ -3195,7 +3145,6 @@ async fn an_unreadable_record_warns_and_the_update_goes_on() {
 /// question declined), neither write, use nor clear its record.
 #[tokio::test]
 async fn a_checkout_left_as_it_is_leaves_its_record_untouched() {
-    let _spawns = SPAWNS.lock().await;
     let (world, _, _) = migrations_world();
     // Invented commit ids, which neither checkout has.
     let (saltbox, sandbox) = ("1".repeat(40), "2".repeat(40));
@@ -3256,7 +3205,6 @@ fn has_hook(checkout: &Path, name: &str) -> bool {
 /// nothing to clean and says nothing; under `--skip-git` it cleans too.
 #[tokio::test]
 async fn update_removes_the_old_hook_links_from_saltboxs_checkout() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let (saltbox, sandbox) = (world.saltbox(), world.sandbox());
     old_hook_links(&saltbox, &saltbox, &["post-merge", "pre-commit"]);
@@ -3412,7 +3360,6 @@ const DIRTY: &str = "1 local commit on 'master', 1 tracked change and 2 untracke
 /// other checkout updates as before; a clean one gets no question.
 #[tokio::test]
 async fn a_declined_local_changes_question_leaves_the_checkout_as_it_is() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     dirty(&world.saltbox());
     upstream(&world);
@@ -3469,7 +3416,6 @@ async fn a_declined_local_changes_question_leaves_the_checkout_as_it_is() {
 /// A yes discards them: the update runs as before, the answer a notice.
 #[tokio::test]
 async fn an_accepted_local_changes_question_discards_them() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     dirty(&world.saltbox());
     let flags = args(&["--migrations", "skip", "--skip-self-update"]);
@@ -3497,7 +3443,6 @@ async fn an_accepted_local_changes_question_discards_them() {
 /// `--discard-local` they are discarded without a question, noted.
 #[tokio::test]
 async fn without_a_terminal_local_changes_need_a_flag() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     dirty(&world.sandbox());
     let before = snapshot(&world.sandbox());
@@ -3549,7 +3494,6 @@ async fn without_a_terminal_local_changes_need_a_flag() {
 /// one, and nothing ran or changed.
 #[tokio::test]
 async fn without_a_terminal_a_checkout_without_an_upstream_is_left_out_of_the_refusal() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     dirty(&world.sandbox());
     dirty(&world.saltbox());
@@ -3581,7 +3525,6 @@ async fn without_a_terminal_a_checkout_without_an_upstream_is_left_out_of_the_re
 /// ending the run before any step.
 #[tokio::test]
 async fn a_local_changes_question_that_cant_be_asked_is_refused() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     dirty(&world.saltbox());
     let flags = args(&["--migrations", "skip", "--skip-self-update"]);
@@ -3606,7 +3549,6 @@ async fn a_local_changes_question_that_cant_be_asked_is_refused() {
 /// what moved `left as is` for both, no hint; the run log's records.
 #[tokio::test]
 async fn skip_git_leaves_both_checkouts_as_they_are() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("develop", "master");
     dirty(&world.sandbox());
     upstream(&world);
@@ -3711,7 +3653,6 @@ fn skip_git_conflicts_with_the_flags_it_makes_meaningless() {
 /// the branch's notice would say otherwise, so only the answer is noted.
 #[tokio::test]
 async fn a_checkout_left_as_is_isnt_noted_as_reset_or_updated() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("develop", "master");
     std::fs::write(world.saltbox().join("notes.txt"), "mine\n").expect("untracked");
     for flag in ["--keep-branch", "--reset-branch"] {
@@ -3747,7 +3688,6 @@ async fn a_checkout_left_as_is_isnt_noted_as_reset_or_updated() {
 /// "nothing to discard".
 #[tokio::test]
 async fn a_checkout_git_cant_read_fails_its_own_step_untouched() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     upstream(&world);
     std::fs::write(world.sandbox().join(".git/index"), "not an index").expect("corrupt");
@@ -3824,7 +3764,6 @@ fn dir_name(path: &Path) -> String {
 /// moved are the same either way.
 #[tokio::test]
 async fn the_tag_listings_start_after_both_pulls_at_once_on_two_cores() {
-    let _spawns = SPAWNS.lock().await;
     for (cores, ticks) in [(2, 400), (1, 4)] {
         let world = World::new("master", "master");
         world.cores.set(Some(cores));
@@ -3908,7 +3847,6 @@ async fn the_tag_listings_start_after_both_pulls_at_once_on_two_cores() {
 /// ranges show, without tags or the hint (decisions 38 and 46).
 #[tokio::test]
 async fn at_once_saltboxs_tag_failure_comes_first() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     world.cores.set(Some(2));
     let sandbox = dir_name(&world.sandbox());
@@ -3946,7 +3884,6 @@ async fn at_once_saltboxs_tag_failure_comes_first() {
 /// waited for before the run ends; the run is interrupted.
 #[tokio::test]
 async fn ctrl_c_during_both_tag_listings_stops_and_reaps_both() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     world.cores.set(Some(2));
     let meet = tempfile::tempdir().expect("meet");
@@ -4041,7 +3978,6 @@ fn meeting_fetches(world: &World, meet: &Path, ticks: u32) {
 /// way, Saltbox's repository step drawn first.
 #[tokio::test]
 async fn both_git_phases_run_at_once_on_two_cores_in_turn_on_one() {
-    let _spawns = SPAWNS.lock().await;
     for (cores, ticks) in [(2, 400), (1, 4)] {
         let world = World::new("master", "master");
         world.cores.set(Some(cores));
@@ -4104,7 +4040,6 @@ async fn both_git_phases_run_at_once_on_two_cores_in_turn_on_one() {
 /// Sandbox's local changes question included.
 #[tokio::test]
 async fn every_question_is_asked_before_any_fetch() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("develop", "develop");
     world.cores.set(Some(2));
     dirty(&world.sandbox());
@@ -4135,7 +4070,6 @@ async fn every_question_is_asked_before_any_fetch() {
 /// (decisions 38 and 46).
 #[tokio::test]
 async fn at_once_a_failed_git_phase_stops_before_any_listing() {
-    let _spawns = SPAWNS.lock().await;
     for failing in [Checkout::Saltbox, Checkout::Sandbox] {
         let world = World::new("master", "master");
         world.cores.set(Some(2));
@@ -4192,7 +4126,6 @@ async fn at_once_a_failed_git_phase_stops_before_any_listing() {
 /// runtime and any listing.
 #[tokio::test]
 async fn ctrl_c_during_both_fetches_stops_both() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     world.cores.set(Some(2));
     upstream(&world);
@@ -4246,7 +4179,6 @@ async fn ctrl_c_during_both_fetches_stops_both() {
 /// (decision 38), though the run ends interrupted.
 #[tokio::test]
 async fn ctrl_c_after_saltboxs_pull_still_names_it() {
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     world.cores.set(Some(2));
     upstream(&world);
@@ -4306,7 +4238,6 @@ async fn ctrl_c_after_saltboxs_pull_still_names_it() {
 #[tokio::test]
 async fn a_staged_edit_the_worktree_undoes_is_kept_without_consent() {
     use sb_ops::testing::git;
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "master");
     let checkout = world.sandbox();
     std::fs::write(checkout.join("branch.txt"), "important edit\n").expect("stage");
@@ -4370,7 +4301,6 @@ async fn a_staged_edit_the_worktree_undoes_is_kept_without_consent() {
 #[tokio::test]
 async fn a_kept_branch_deleted_on_the_remote_is_refused() {
     use sb_ops::testing::git;
-    let _spawns = SPAWNS.lock().await;
     let world = World::new("master", "develop");
     let _ = git(
         &world.sb.sandbox_remote.work(),

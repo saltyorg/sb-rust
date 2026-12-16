@@ -159,8 +159,18 @@ class CheckFullTest(GuardTestCase):
             c for c in res.calls if c.tool == "cross" and c.args != "--version"
         ]
         self.assertEqual(len(cross_calls), 2, res.output)
-        for call, arch in zip(cross_calls, ("x86_64", "aarch64"), strict=True):
-            self.assertEqual(call.target, str(Path(res.root) / "target" / "cross-gnu"))
+        by_arch = {
+            (
+                "aarch64"
+                if "--target aarch64-unknown-linux-gnu" in c.args
+                else "x86_64"
+            ): c
+            for c in cross_calls
+        }
+        self.assertEqual(set(by_arch), {"x86_64", "aarch64"}, res.output)
+        for arch, sub in (("x86_64", "cross-gnu"), ("aarch64", "cross-gnu-arm64")):
+            call = by_arch[arch]
+            self.assertEqual(call.target, str(Path(res.root) / "target" / sub))
             self.assertRegex(call.args, r"(^| )--locked( |$)")
             self.assertRegex(call.args, rf"(^| )--target {arch}-unknown-linux-gnu( |$)")
 
@@ -200,7 +210,11 @@ class CheckFullTest(GuardTestCase):
             for c in res.calls
             if c.tool == "docker" and c.args.startswith("run ") and " ubuntu:" in c.args
         ]
-        releases = [re.search(r" ubuntu:(\S+) ", c.args).group(1) for c in runs]  # type: ignore[union-attr]
+        releases = sorted(
+            m.group(1)
+            for c in runs
+            if (m := re.search(r" ubuntu:(\S+) ", c.args)) is not None
+        )
         self.assertEqual(releases, ["22.04", "24.04", "26.04"], res.output)
         x86_bin = str(
             Path(res.root) / "target/cross-gnu/x86_64-unknown-linux-gnu/production/sb"
@@ -232,7 +246,8 @@ class CheckFullTest(GuardTestCase):
         ]
         self.assertEqual(len(qemu), 1, res.output)
         arm_bin = str(
-            Path(res.root) / "target/cross-gnu/aarch64-unknown-linux-gnu/production/sb"
+            Path(res.root)
+            / "target/cross-gnu-arm64/aarch64-unknown-linux-gnu/production/sb"
         )
         self.assertIn(f" -v {arm_bin}:/sb:ro ", qemu[0].args)
         self.assertRegex(qemu[0].args, r"(^| )--network none( |$)")

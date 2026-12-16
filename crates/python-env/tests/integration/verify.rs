@@ -15,10 +15,6 @@ use sb_python_env::testing::{Generation, Tree};
 use sb_python_env::{Force, VenvOutcome, reconcile_venv, verify};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 
-/// Tests that write a stand-in program and run it hold this from writing
-/// it until its run is over (ETXTBSY otherwise).
-use crate::SPAWNS;
-
 struct Ran {
     error: Option<String>,
     screen: String,
@@ -112,7 +108,6 @@ const VERIFIED: &str = "Ansible virtual environment files verified";
 
 #[tokio::test]
 async fn without_the_flag_nothing_is_verified() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, _, module) = tree();
     std::fs::write(&module, "VALUE = 2\n").expect("poison");
     let (ran, outcome) = run(&tree, false).await;
@@ -123,7 +118,6 @@ async fn without_the_flag_nothing_is_verified() {
 
 #[tokio::test]
 async fn a_clean_venv_is_verified_and_kept() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, _, _) = tree();
     let (ran, outcome) = run(&tree, true).await;
     assert_eq!(ran.error, None, "{}", ran.screen);
@@ -152,7 +146,6 @@ async fn a_clean_venv_is_verified_and_kept() {
 /// uv's cache cleared first (its hardlinks may share the damage).
 #[tokio::test]
 async fn a_poisoned_package_rebuilds_the_venv_with_the_cache_cleared() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, active, module) = tree();
     std::fs::write(&module, "VALUE = 2\n").expect("poison");
     let (ran, outcome) = run(&tree, true).await;
@@ -185,7 +178,6 @@ async fn a_poisoned_package_rebuilds_the_venv_with_the_cache_cleared() {
 /// 0644, and the old one's goes with its release.
 #[tokio::test]
 async fn a_damaged_stdlib_rebuilds_the_python_and_writes_its_manifest() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, active, _) = tree();
     let old_manifest = verify::manifest_path(&tree.layout, &active.python_install);
     let lib = active.python_install.join("cpython/lib/python3.12");
@@ -232,7 +224,6 @@ async fn a_damaged_stdlib_rebuilds_the_python_and_writes_its_manifest() {
 /// An untrusted manifest is said, and the Python isn't rebuilt for it.
 #[tokio::test]
 async fn an_untrusted_python_manifest_is_reported() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, active, _) = tree();
     let manifest = verify::manifest_path(&tree.layout, &active.python_install);
     verify::write_release_manifest(&active.python_install, &manifest, me()).expect("manifest");
@@ -253,7 +244,6 @@ async fn an_untrusted_python_manifest_is_reported() {
 /// damage: the venv is kept.
 #[tokio::test]
 async fn a_file_two_packages_list_differently_is_counted_not_rebuilt() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, active, module) = tree();
     let site = module
         .parent()
@@ -286,7 +276,6 @@ async fn a_file_two_packages_list_differently_is_counted_not_rebuilt() {
 /// the cleanup after then refuses it.
 #[tokio::test]
 async fn a_python_outside_the_releases_is_not_checked() {
-    let _spawns = SPAWNS.lock().await;
     let (tree, active, _) = tree();
     let mut manifest = active.manifest.clone();
     let outside = tree

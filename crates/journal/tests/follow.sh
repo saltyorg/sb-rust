@@ -494,7 +494,26 @@ EOS
 # The tests' shared pieces, mounted into each container (the cd above
 # made the repository the working directory).
 lib=$PWD/crates/journal/tests/lib.sh
+logdir=$(mktemp -d)
+cleanup() {
+  for c in "${containers[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  rm -rf "$logdir"
+}
+trap cleanup EXIT
+
+if [ -n "${SBJ_JOBS:-}" ]; then
+  jobs=$SBJ_JOBS
+  [ "$jobs" -ge 1 ] || jobs=1
+else
+  jobs=$(($(nproc 2>/dev/null || echo 4) / 2))
+  [ "$jobs" -ge 2 ] || jobs=2
+  [ "$jobs" -le 6 ] || jobs=6
+fi
+
 status=0
+declare -A active_pids=()
+logs=()
+idx=0
 for arg in "${releases[@]}"; do
   image=${arg%%=*}
   rel=${arg#*=}
@@ -503,16 +522,45 @@ for arg in "${releases[@]}"; do
     status=1
     continue
   fi
-  c=${SBJ_PREFIX:-sbj}-follow-${image/./}
-  containers+=("$c")
-  docker rm -f "$c" >/dev/null 2>&1 || true
-  docker run -d --name "$c" --memory 4g --cpus 2 -v "$bin:/sbj:ro" -v "$lib:/lib.sh:ro" "ubuntu:$image" sleep 3600 >/dev/null
-  docker exec -i "$c" bash -s -- "$rel" "$image" < <(inner) || status=1
-  # The flush scenarios again with /run/log on tmpfs, as on a host.
-  c=$c-tmpfs
-  containers+=("$c")
-  docker rm -f "$c" >/dev/null 2>&1 || true
-  docker run -d --name "$c" --memory 4g --cpus 2 --tmpfs /run/log -v "$bin:/sbj:ro" -v "$lib:/lib.sh:ro" "ubuntu:$image" sleep 3600 >/dev/null
-  docker exec -i "$c" bash -s -- "$rel" "$image" tmpfs < <(inner) || status=1
+  for mode in all tmpfs; do
+    while [ "${#active_pids[@]}" -ge "$jobs" ]; do
+      done_pid=
+      rc=0
+      wait -n -p done_pid "${!active_pids[@]}" || rc=$?
+      [ "$rc" = 0 ] || status=1
+      [ -n "$done_pid" ] && unset 'active_pids[$done_pid]'
+    done
+    c=${SBJ_PREFIX:-sbj}-follow-${image/./}
+    extra_opts=()
+    if [ "$mode" = tmpfs ]; then
+      c=$c-tmpfs
+      extra_opts=(--tmpfs /run/log)
+    fi
+    containers+=("$c")
+    log="$logdir/$idx.log"
+    idx=$((idx + 1))
+    logs+=("$log")
+    (
+      docker rm -f "$c" >/dev/null 2>&1 || true
+      docker run -d --name "$c" --memory 4g --cpus 2 "${extra_opts[@]}" \
+        -v "$bin:/sbj:ro" -v "$lib:/lib.sh:ro" "ubuntu:$image" sleep 3600 >/dev/null
+      if [ "$mode" = tmpfs ]; then
+        docker exec -i "$c" bash -s -- "$rel" "$image" tmpfs < <(inner)
+      else
+        docker exec -i "$c" bash -s -- "$rel" "$image" < <(inner)
+      fi
+    ) >"$log" 2>&1 &
+    active_pids[$!]=1
+  done
+done
+while [ "${#active_pids[@]}" -gt 0 ]; do
+  done_pid=
+  rc=0
+  wait -n -p done_pid "${!active_pids[@]}" || rc=$?
+  [ "$rc" = 0 ] || status=1
+  [ -n "$done_pid" ] && unset 'active_pids[$done_pid]'
+done
+for log in "${logs[@]}"; do
+  cat "$log"
 done
 exit $status

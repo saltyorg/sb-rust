@@ -41,7 +41,7 @@ image=${SBH_IMAGE:-ubuntu@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3
 name=$prefix-$$
 # shellcheck disable=SC1090 # rustup's environment, where it is.
 . ~/.cargo/env 2>/dev/null || true
-for tool in docker nsenter node; do
+for tool in docker nsenter python3; do
   command -v "$tool" >/dev/null || { echo "hangup-systemd.sh: $tool not installed" >&2; exit 2; }
 done
 # The test binary is found where cargo builds it: target/ is the only
@@ -51,22 +51,23 @@ unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 # The test binary's path from cargo's JSON messages (`executable` of the
 # `hangup` test target,
 # https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages);
-# sb is built with it. stdin is read as a Buffer (readFileSync of a file
-# descriptor with no encoding,
-# https://nodejs.org/docs/latest-v24.x/api/fs.html#fsreadfilesyncpath-options),
-# then decoded: node 24.21-24.22.3's readFileSync(fd, "utf8") overruns its
-# heap buffer on a pipe that delivers short reads, as cargo's does, and
-# aborts (https://github.com/nodejs/node/issues/66341;
-# docs/platform-notes/node-readfilesync-pipes.md).
+# sb is built with it.
 bin=$(cargo test --locked -p sb --test hangup --no-run --message-format=json 2>/dev/null |
-  node -e '
-    let out = "";
-    for (const line of require("fs").readFileSync(0).toString("utf8").split("\n")) {
-      try { const m = JSON.parse(line); if (m.executable && m.target && m.target.name === "hangup") out = m.executable; } catch {}
-    }
-    if (!out) { console.error("hangup-systemd.sh: no hangup test binary"); process.exit(2); }
-    console.log(out);
-  ')
+  python3 -c '
+import json, sys
+out = ""
+for line in sys.stdin:
+    try:
+        m = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(m, dict) and m.get("executable") and isinstance(m.get("target"), dict) and m["target"].get("name") == "hangup":
+        out = m["executable"]
+if not out:
+    print("hangup-systemd.sh: no hangup test binary", file=sys.stderr)
+    sys.exit(2)
+print(out)
+')
 
 # shellcheck disable=SC2086 # SBH_DOCKER_OPTS is a list of options.
 docker run -d --rm --name "$name" --cgroupns private \

@@ -1024,22 +1024,26 @@ mod tests {
         fake.script("/start", Answer::ok(JOB));
         let proxy = FakeController::start().expect("proxy");
         proxy.script("/start", Answer::ok(r#"{"job_id":"via-proxy"}"#));
-        let _spawns = crate::control::SPAWNS.blocking_lock();
-        let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "control::client::tests::the_proxy_variables_are_not_used",
-                "--exact",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(PROXY_CHILD, fake.url())
-            .env("HTTP_PROXY", proxy.url())
-            .env("http_proxy", proxy.url())
-            .env("ALL_PROXY", proxy.url())
-            .env_remove("NO_PROXY")
-            .env_remove("no_proxy")
-            .output()
-            .expect("run child");
+        let child = sb_cli_core::fork_lock::forking(|| {
+            std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "control::client::tests::the_proxy_variables_are_not_used",
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(PROXY_CHILD, fake.url())
+                .env("HTTP_PROXY", proxy.url())
+                .env("http_proxy", proxy.url())
+                .env("ALL_PROXY", proxy.url())
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+        })
+        .expect("spawn child");
+        let out = child.wait_with_output().expect("run child");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{out:?}");
         assert!(

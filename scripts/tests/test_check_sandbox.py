@@ -380,12 +380,21 @@ class CheckSandboxAndSweeperTest(GuardTestCase):
                 )
                 self.assert_passes(res, "task")
                 subs = ("llvm-cov", "doc", "build", "release")
-                expected = "".join(
-                    f"{sub} host refused\n{sub} etc refused\n{sub} tmpdir ok\n{sub} target ok\n{sub} tmp ok\n"
+                expected_lines = sorted(
+                    line
                     for sub in subs
+                    for line in (
+                        f"{sub} host refused",
+                        f"{sub} etc refused",
+                        f"{sub} tmpdir ok",
+                        f"{sub} target ok",
+                        f"{sub} tmp ok",
+                    )
                 )
                 self.assertEqual(
-                    result.read_text(encoding="utf-8"), expected, res.output
+                    sorted(result.read_text(encoding="utf-8").splitlines()),
+                    expected_lines,
+                    res.output,
                 )
                 self.assertFalse((probe / "written").exists(), "test wrote on host")
                 self.assertFalse(etc.exists(), f"test wrote {etc}")

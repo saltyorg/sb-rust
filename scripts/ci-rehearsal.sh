@@ -471,11 +471,11 @@ main() {
   # (https://doc.rust-lang.org/std/thread/fn.available_parallelism.html).
   cg=${SB_REHEARSAL_CGROUP:-/sys/fs/cgroup$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)}
   while :; do
-    if read -r max period <"$cg/cpu.max" 2>/dev/null && [[ $max =~ ^[0-9]+$ && $period =~ ^[1-9][0-9]*$ ]]; then
+    if [[ -r $cg/cpu.max ]] && read -r max period <"$cg/cpu.max" && [[ $max =~ ^[0-9]+$ && $period =~ ^[1-9][0-9]*$ ]]; then
       max=$((max / period))
       if [[ -z $total_cpus ]] || ((max < total_cpus)); then total_cpus=$max; fi
     fi
-    if read -r max <"$cg/memory.max" 2>/dev/null && [[ $max =~ ^[0-9]+$ ]]; then
+    if [[ -r $cg/memory.max ]] && read -r max <"$cg/memory.max" && [[ $max =~ ^[0-9]+$ ]]; then
       max=$((max / 1024 / 1024 / 1024))
       if [[ -z $total_gb ]] || ((max < total_gb)); then total_gb=$max; fi
     fi
@@ -628,7 +628,7 @@ main() {
   # --verbatim-files-from: every name, one that starts with `-` too, is a
   # file, never an option; GNU tar 1.34 reads --null's names so already,
   # and the flag says it (GNU tar's manual, "--verbatim-files-from").
-  git ls-files -z --others --exclude-standard |
+  git ls-files -z --others --exclude-standard -- ':!target/ci-rehearsal' |
     tar --null --verbatim-files-from --no-recursion -T - -cf "$tree/untracked.tar" ||
     die "could not save the untracked files"
   echo "ci-rehearsal: $rev with the working tree's changes ($(stat -c %s "$tree/worktree.patch") bytes of patch," \

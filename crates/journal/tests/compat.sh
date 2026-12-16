@@ -58,13 +58,15 @@ new=("$@")
 
 [ ${#new[@]} -gt 0 ] || mapfile -t new < <("$bin" releases | cut -d' ' -f1)
 checks=$PWD/crates/journal/tests/checks.sh
-work=$PWD/target/journal-compat
+work=${SBJ_COMPAT_DIR:-$PWD/target/journal-compat}
 owner=$(id -u):$(id -g)
+logdir=$(mktemp -d)
 
 containers=()
 # shellcheck disable=SC2317 # called by the EXIT trap
 cleanup() {
   for c in "${containers[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  rm -rf "$logdir"
 }
 trap cleanup EXIT
 
@@ -298,17 +300,51 @@ not_removable() { # dir
   find "$1" \( ! -user "$(id -u)" -o -type d ! -writable \) -print 2>&1 || true
 }
 
+# Concurrency cap for Stage 2 pairs (defaults to half host CPUs, clamped 2..9;
+# an explicit SBJ_JOBS >= 1 is honoured as-is).
+if [ -n "${SBJ_JOBS:-}" ]; then
+  jobs=$SBJ_JOBS
+  [ "$jobs" -ge 1 ] || jobs=1
+else
+  jobs=$(($(nproc 2>/dev/null || echo 4) / 2))
+  [ "$jobs" -ge 2 ] || jobs=2
+  [ "$jobs" -le 9 ] || jobs=9
+fi
+
 status=0
-for o in "${old[@]}"; do
+# Stage 1: build all OLD fixtures concurrently.
+s1_pids=()
+s1_logs=()
+for i in "${!old[@]}"; do
+  o=${old[$i]}
   rm -rf "${work:?}/$o"
   mkdir -p "$work/$o"
   gen_exports "$work/$o/gen"
-  mounts=(-v "$work/$o:/out")
   c=${SBJ_PREFIX:-sbj}-compat-${o/./}
-  run "$c" "$o" produce "$o" || status=1
-  # Whatever produce's result: the container's root wrote the files.
-  docker exec "$c" chown -R "$owner" /out || { echo "$o: files not handed back to $owner"; status=1; }
+  containers+=("$c")
+  log="$logdir/s1-$i.log"
+  s1_logs+=("$log")
+  (
+    rc=0
+    mounts=(-v "$work/$o:/out")
+    run "$c" "$o" produce "$o" || rc=1
+    # Whatever produce's result: the container's root wrote the files.
+    docker exec "$c" chown -R "$owner" /out || { echo "$o: files not handed back to $owner"; rc=1; }
+    exit "$rc"
+  ) >"$log" 2>&1 &
+  s1_pids+=("$!")
 done
+for i in "${!s1_pids[@]}"; do
+  wait "${s1_pids[$i]}" || status=1
+  cat "${s1_logs[$i]}"
+done
+
+# Stage 2: run all (OLD, NEW) pairs concurrently, bounded by $jobs.
+# Track remaining PIDs explicitly and reap each PID once with `wait -n -p`
+# (safe on Bash 5.1 and 5.2+ where wait -n removes reaped jobs from the table).
+declare -A s2_active=()
+s2_logs=()
+pair_idx=0
 for o in "${old[@]}"; do
   [ -f "$work/$o/machine-id" ] || continue
   for n in "${new[@]}"; do
@@ -320,9 +356,34 @@ for o in "${old[@]}"; do
       status=1
       continue
     fi
-    mounts=(-v "$work/$o:/old:ro")
-    run "${SBJ_PREFIX:-sbj}-compat-${o/./}-on-${image/./}" "$image" upgrade "$o" "$rel" "$image" "$want" || status=1
+    while [ "${#s2_active[@]}" -ge "$jobs" ]; do
+      done_pid=
+      rc=0
+      wait -n -p done_pid "${!s2_active[@]}" || rc=$?
+      [ "$rc" = 0 ] || status=1
+      [ -n "$done_pid" ] && unset 's2_active[$done_pid]'
+    done
+    c="${SBJ_PREFIX:-sbj}-compat-${o/./}-on-${image/./}"
+    containers+=("$c")
+    log="$logdir/s2-$pair_idx.log"
+    pair_idx=$((pair_idx + 1))
+    s2_logs+=("$log")
+    (
+      mounts=(-v "$work/$o:/old:ro")
+      run "$c" "$image" upgrade "$o" "$rel" "$image" "$want"
+    ) >"$log" 2>&1 &
+    s2_active[$!]=1
   done
+done
+while [ "${#s2_active[@]}" -gt 0 ]; do
+  done_pid=
+  rc=0
+  wait -n -p done_pid "${!s2_active[@]}" || rc=$?
+  [ "$rc" = 0 ] || status=1
+  [ -n "$done_pid" ] && unset 's2_active[$done_pid]'
+done
+for log in "${s2_logs[@]}"; do
+  cat "$log"
 done
 for o in "${old[@]}"; do
   left=$(not_removable "$work/$o")

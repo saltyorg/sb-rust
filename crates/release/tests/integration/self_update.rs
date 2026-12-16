@@ -15,17 +15,6 @@ use sb_term_ui::{Options, Runner, Target};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
-/// Taken by [`try_run`] for the whole flow, which writes the download and
-/// then runs it for its version.
-///
-/// No other test's fork in this process may hold the staged file's write
-/// descriptor when it runs, or exec fails with ETXTBSY (ADR-021, "Process
-/// state"; sb-host's and sb-docker's `SPAWNS`). Every flow in this binary
-/// runs through `try_run`; anything else here that starts a process must
-/// take the lock too. In real use sb starts no other child while it stages
-/// the new binary.
-static SPAWNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 const SB: GithubRepo = GithubRepo {
     owner: "saltyorg",
     name: "sb-rust",
@@ -79,7 +68,6 @@ async fn try_run_on(
     force: bool,
     switch_to: Option<Channel>,
 ) -> (anyhow::Result<Outcome>, String) {
-    let _spawns = SPAWNS.lock().await;
     let releases = fake.releases("sb/test").expect("client");
     let term = InMemoryTerm::new(40, 160);
     let shutdown = Shutdown::new();

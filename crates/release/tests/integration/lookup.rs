@@ -674,7 +674,13 @@ async fn a_testing_build_uses_the_bases_file_only() {
             if let Some(bases) = bases {
                 run.env(sb_release::testing::BASES_VARIABLE, bases);
             }
-            let out = run.output().expect("child");
+            let child = sb_cli_core::fork_lock::forking(|| {
+                run.stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+            })
+            .expect("spawn child");
+            let out = child.wait_with_output().expect("child");
             let stdout = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success(), "{out:?}");
             assert!(stdout.contains(expected), "{stdout}");

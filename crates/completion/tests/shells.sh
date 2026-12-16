@@ -53,9 +53,16 @@ for rel in "${releases[@]}"; do
 done
 here=$PWD/crates/completion/tests
 owner=$(id -u):$(id -g)
-container=""
+containers=()
+probe_dir=""
 # shellcheck disable=SC2317 # called by the EXIT trap
-cleanup() { [ -z "$container" ] || docker rm -fv "$container" >/dev/null 2>&1 || true; }
+cleanup() {
+  local c
+  for c in "${containers[@]}"; do
+    [ -z "$c" ] || docker rm -fv "$c" >/dev/null 2>&1 || true
+  done
+  [ -z "$probe_dir" ] || rm -rf "$probe_dir"
+}
 trap cleanup EXIT
 # Paths under DIR not handed back to its caller: not its own, or a
 # directory it can't write to, and find's errors on any it can't read.
@@ -71,43 +78,74 @@ if ! symbols=$(objdump -T "$bin" 2>&1); then
   exit 2
 fi
 need=$(grep -o 'GLIBC_[0-9][0-9.]*' <<<"$symbols" | sed 's/^GLIBC_//' | sort -uV | tail -n 1) || true
-for rel in "${releases[@]}"; do
-  [ -n "$need" ] || break
-  container=${SBC_PREFIX:-sbc}-$rel-$$
-  # shellcheck disable=SC2086 # word splitting gives SBC_DOCKER_OPTS's options
-  if ! have=$(docker run --rm --name "$container" --network none --cpus 2 --memory 2g \
-    --memory-swap 2g --pids-limit 512 ${SBC_DOCKER_OPTS:-} \
-    "ubuntu:$rel" getconf GNU_LIBC_VERSION); then
-    echo "shells.sh: can't read ubuntu:$rel's glibc version" >&2
-    exit 2
-  fi
-  container=""
-  have=${have#glibc }
-  if [ "$(printf '%s\n' "$need" "$have" | sort -V | tail -n 1)" != "$have" ]; then
-    echo "shells.sh: $bin needs glibc $need, newer than ubuntu:$rel's $have, so it can't run there:" \
-      "build it in the oldest release's image, as sb ships (ADR-020):" \
-      "CARGO_TARGET_DIR=\$PWD/target/cross-gnu cross build --locked -p sb --profile production --target x86_64-unknown-linux-gnu," \
-      "then SB_BIN=target/cross-gnu/x86_64-unknown-linux-gnu/production/sb" >&2
-    exit 2
-  fi
-done
+if [ -n "$need" ]; then
+  probe_dir=$(mktemp -d)
+  probe_pids=()
+  for rel in "${releases[@]}"; do
+    c=${SBC_PREFIX:-sbc}-glibc-$rel-$$
+    containers+=("$c")
+    (
+      # shellcheck disable=SC2086 # word splitting gives SBC_DOCKER_OPTS's options
+      docker run --rm --name "$c" --network none --cpus 2 --memory 2g \
+        --memory-swap 2g --pids-limit 512 ${SBC_DOCKER_OPTS:-} \
+        "ubuntu:$rel" getconf GNU_LIBC_VERSION >"$probe_dir/$rel.out" 2>"$probe_dir/$rel.err"
+    ) &
+    probe_pids+=("$!")
+  done
+  probe_rc=()
+  for pid in "${probe_pids[@]}"; do
+    rc=0
+    wait "$pid" || rc=$?
+    probe_rc+=("$rc")
+  done
+  for i in "${!releases[@]}"; do
+    rel=${releases[$i]}
+    if [ "${probe_rc[$i]}" != 0 ]; then
+      if [ -s "$probe_dir/$rel.err" ]; then
+        cat "$probe_dir/$rel.err" >&2
+      fi
+      echo "shells.sh: can't read ubuntu:$rel's glibc version" >&2
+      exit 2
+    fi
+    have=$(cat "$probe_dir/$rel.out")
+    have=${have#glibc }
+    if [ "$(printf '%s\n' "$need" "$have" | sort -V | tail -n 1)" != "$have" ]; then
+      rm -rf "$probe_dir"
+      echo "shells.sh: $bin needs glibc $need, newer than ubuntu:$rel's $have, so it can't run there:" \
+        "build it in the oldest release's image, as sb ships (ADR-020):" \
+        "CARGO_TARGET_DIR=\$PWD/target/cross-gnu cross build --locked -p sb --profile production --target x86_64-unknown-linux-gnu," \
+        "then SB_BIN=target/cross-gnu/x86_64-unknown-linux-gnu/production/sb" >&2
+      exit 2
+    fi
+  done
+  rm -rf "$probe_dir"
+fi
 status=0
+run_pids=()
 for rel in "${releases[@]}"; do
   out=$PWD/target/completion-shells/$rel
   rm -rf "$out"
   mkdir -p "$out"
-  container=${SBC_PREFIX:-sbc}-$rel-$$
-  # shellcheck disable=SC2086 # word splitting gives SBC_DOCKER_OPTS's options
-  docker run --rm --init --name "$container" --cpus 2 --memory 2g --memory-swap 2g \
-    --pids-limit 512 \
-    -v "$bin:/check/sb:ro" \
-    -v "$here/shells-inside.sh:/check/inside.sh:ro" \
-    -v "$here/fixtures/sb-go:/check/sb-go:ro" \
-    -v "$out:/out" \
-    ${SBC_DOCKER_OPTS:-} \
-    "ubuntu:$rel" bash -c 'bash /check/inside.sh "$1"; s=$?; chown -R "$2" /out || s=1; exit "$s"' \
-    _ "$rel" "$owner" >"$out/run.log" 2>&1 || status=1
-  container=""
+  c=${SBC_PREFIX:-sbc}-$rel-$$
+  containers+=("$c")
+  (
+    # shellcheck disable=SC2086 # word splitting gives SBC_DOCKER_OPTS's options
+    docker run --rm --init --name "$c" --cpus 2 --memory 2g --memory-swap 2g \
+      --pids-limit 512 \
+      -v "$bin:/check/sb:ro" \
+      -v "$here/shells-inside.sh:/check/inside.sh:ro" \
+      -v "$here/fixtures/sb-go:/check/sb-go:ro" \
+      -v "$out:/out" \
+      ${SBC_DOCKER_OPTS:-} \
+      "ubuntu:$rel" bash -c 'bash /check/inside.sh "$1"; s=$?; chown -R "$2" /out || s=1; exit "$s"' \
+      _ "$rel" "$owner" >"$out/run.log" 2>&1
+  ) &
+  run_pids+=("$!")
+done
+for i in "${!releases[@]}"; do
+  rel=${releases[$i]}
+  out=$PWD/target/completion-shells/$rel
+  wait "${run_pids[$i]}" || status=1
   left=$(not_removable "$out")
   [ -z "$left" ] || { printf 'shells.sh: %s: not removable by %s:\n%s\n' "$rel" "$owner" "$left"; status=1; }
   grep -E '^(PASS|FAIL|NOTE):' "$out/run.log" || true
