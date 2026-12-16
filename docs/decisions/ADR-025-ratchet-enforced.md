@@ -146,3 +146,13 @@ every run:
     bytes) are unchanged.
   - **Needs no ADR:** this is a tightening, recorded here so the
     ceiling's history stays in one place.
+- **2026-12-16, the size ratchet raised with the 1.0.1 dependency
+  updates** (the maintainer, 2026-12-16).
+  - **Why:** the crate updates and the lock refresh of 1.0.1 (bollard
+    0.22, ansi-to-tui 9.0.0, the minor and patch groups) took the
+    production binary from 23,642,528 to 23,815,168 bytes, 172,640
+    (0.7%) more and 92,997 past the ratchet's 22,592,544 plus 5%.
+  - **The new ratchet:** 23,815,168 bytes, measured as `check.sh full`
+    measures it. The gate now fails past 25,005,926 bytes.
+  - **Unchanged:** the tolerance (5%) and the hard ceiling (45,711,520
+    bytes).
