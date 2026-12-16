@@ -110,8 +110,11 @@ const DIRECTORY: OFlags = OFlags::RDONLY
 /// manifest then work on their paths, which [`still_made`] ties back to
 /// the directory made.
 fn open_directory(dir: &Path) -> io::Result<OwnedFd> {
-    match rustix::fs::open(dir, DIRECTORY, Mode::empty()) {
-        Err(Errno::LOOP) if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_symlink()) => {
+    let dir: PathBuf = dir.components().collect();
+    match rustix::fs::open(&dir, DIRECTORY, Mode::empty()) {
+        Err(Errno::LOOP)
+            if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_symlink()) =>
+        {
             Err(io::Error::new(
                 io::Error::from(Errno::LOOP).kind(),
                 format!("{}: a loop of links in its path", dir.display()),
@@ -349,7 +352,13 @@ pub(crate) fn direct_child(path: &Path, root: &Path) -> bool {
 /// `None` when it is elsewhere or `releases` can't be resolved.
 pub(crate) fn release_entry(resolved: &Path, releases: &Path) -> Option<PathBuf> {
     let name = resolved.file_name()?;
-    let releases_resolved = std::fs::canonicalize(releases).ok()?;
+    let releases_clean: PathBuf = releases.components().collect();
+    // `releases` itself must be a real directory (not a symlink); a symlink
+    // in an ancestor (such as `/srv` on another disk) is still allowed.
+    if !std::fs::symlink_metadata(&releases_clean).is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let releases_resolved = std::fs::canonicalize(&releases_clean).ok()?;
     (resolved.parent() == Some(releases_resolved.as_path())).then(|| releases.join(name))
 }
 
@@ -883,5 +892,32 @@ mod tests {
         );
         assert!(path.is_dir());
         assert!(remove_previous_link(&dir.path().join("absent")).is_ok());
+    }
+
+    /// `release_entry` refuses a `releases/` that is itself a symlink, while
+    /// still accepting a symlinked ancestor (such as `/srv` on another disk).
+    #[test]
+    fn release_entry_refuses_a_symlinked_releases_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("real");
+        let gen_dir = real.join("gen-1");
+        std::fs::create_dir_all(&gen_dir).expect("gen");
+        let linked_releases = dir.path().join("releases");
+        std::os::unix::fs::symlink(&real, &linked_releases).expect("link");
+        let resolved = std::fs::canonicalize(&gen_dir).expect("canonical");
+        assert_eq!(release_entry(&resolved, &linked_releases), None);
+    }
+
+    /// `open_directory` refuses a symlinked directory even with a trailing slash.
+    #[test]
+    fn open_directory_refuses_symlink_with_trailing_slash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).expect("target");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+        let with_slash = PathBuf::from(format!("{}/", link.display()));
+        let err = open_directory(&with_slash).expect_err("refused");
+        assert_eq!(err.kind(), io::ErrorKind::NotADirectory);
     }
 }

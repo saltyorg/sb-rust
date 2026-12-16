@@ -1046,7 +1046,8 @@ impl Drop for Leftovers<'_> {
 fn remove_leftovers(layout: &Layout, generation: Option<&Path>, python: Option<&Path>) {
     let active = std::fs::canonicalize(&layout.active_venv)
         .ok()
-        .and_then(|venv| venv.parent().map(Path::to_path_buf));
+        .and_then(|venv| venv.parent().map(Path::to_path_buf))
+        .and_then(|gen_dir| crate::activate::release_entry(&gen_dir, &layout.ansible_releases));
     if let Some(generation) = generation
         && active.as_deref() != Some(generation)
     {
@@ -1114,6 +1115,10 @@ fn python_managed(layout: &Layout, manifest: &Manifest) -> bool {
     let install = Path::new(&manifest.python_install);
     let path = Path::new(&manifest.python_path);
     if !crate::activate::direct_child(install, &layout.python_releases) || !path.is_absolute() {
+        return false;
+    }
+    let releases_clean: PathBuf = layout.python_releases.components().collect();
+    if !std::fs::symlink_metadata(&releases_clean).is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
     if !std::fs::symlink_metadata(install).is_ok_and(|meta| meta.is_dir()) {
@@ -1279,6 +1284,7 @@ async fn install_python<'a>(
             version: version.clone(),
         });
     }
+    crate::activate::still_made(&made, &dir).map_err(BuildError::Replaced)?;
     check_python(env, Path::new(found), version, &token)
         .await
         .map_err(BuildError::Python)?;
@@ -1398,6 +1404,7 @@ async fn stage<'a>(
             "Skipped venv command \"{name}\": a wrapper can't hold its name"
         ));
     }
+    crate::activate::still_made(&made, &generation).map_err(BuildError::Replaced)?;
     validate(step, env, &venv, &toolchain.python).await?;
     let manifest = Manifest {
         schema_version: manifest::SCHEMA,
@@ -1417,7 +1424,7 @@ async fn stage<'a>(
             .map_err(BuildError::Replaced)?;
     }
     crate::activate::still_made(&made, &generation).map_err(BuildError::Replaced)?;
-    manifest::write(&generation, &manifest)?;
+    manifest::write_in(&made, &manifest)?;
     Ok((generation, venv, manifest))
 }
 
@@ -1743,6 +1750,15 @@ mod tests {
         let mut manifest = active.manifest.clone();
         manifest.python_path = "bin/python3.12".to_string();
         assert!(!python_managed(&tree.layout, &manifest), "a relative path");
+        // A symlink at `python_releases` itself is not managed, even when
+        // the child directory inside the target is a real directory.
+        let elsewhere = tree.root.path().join("elsewhere-python");
+        std::fs::rename(&tree.layout.python_releases, &elsewhere).expect("move");
+        std::os::unix::fs::symlink(&elsewhere, &tree.layout.python_releases).expect("link");
+        assert!(
+            !python_managed(&tree.layout, &active.manifest),
+            "a linked python_releases directory"
+        );
     }
 
     /// A failed build's leftovers under a `releases/` that is a link

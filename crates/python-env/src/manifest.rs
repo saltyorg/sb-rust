@@ -159,6 +159,21 @@ pub fn write(generation: &Path, manifest: &Manifest) -> Result<(), WriteError> {
     Ok(())
 }
 
+/// Write `manifest` into the already-open generation directory descriptor
+/// `dir` through `/proc/self/fd/<fd>`, so a symlink swapped in at the
+/// generation's path after [`crate::activate::still_made`] cannot redirect
+/// the manifest write (same `/proc/self/fd` pinning as
+/// `activate::remove_entry`).
+///
+/// # Errors
+///
+/// [`WriteError`]: the first part that fails; the temporary file goes.
+pub(crate) fn write_in(dir: &std::os::fd::OwnedFd, manifest: &Manifest) -> Result<(), WriteError> {
+    use std::os::fd::AsRawFd as _;
+    let pinned = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    write(&pinned, manifest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,5 +409,31 @@ mod tests {
                 .starts_with(&format!("read generation manifest {}: ", path.display())),
             "{err}"
         );
+    }
+
+    /// `write_in` writes `manifest.json` into the pinned directory descriptor
+    /// even after its original path is moved away and replaced by a symlink.
+    #[test]
+    fn write_in_pins_the_manifest_to_the_held_descriptor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let made = dir.path().join("gen");
+        let moved = dir.path().join("moved");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&made).expect("gen");
+        std::fs::create_dir(&elsewhere).expect("elsewhere");
+        let fd = rustix::fs::open(
+            &made,
+            rustix::fs::OFlags::RDONLY
+                .union(rustix::fs::OFlags::DIRECTORY)
+                .union(rustix::fs::OFlags::NOFOLLOW)
+                .union(rustix::fs::OFlags::CLOEXEC),
+            rustix::fs::Mode::empty(),
+        )
+        .expect("open");
+        std::fs::rename(&made, &moved).expect("move");
+        std::os::unix::fs::symlink(&elsewhere, &made).expect("link");
+        write_in(&fd, &sb_go()).expect("write_in");
+        assert!(moved.join(FILE).is_file());
+        assert!(!elsewhere.join(FILE).exists());
     }
 }

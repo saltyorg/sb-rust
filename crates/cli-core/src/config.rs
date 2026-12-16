@@ -170,12 +170,9 @@ pub fn read_small(path: &Path) -> Result<Option<String>, ConfigError> {
 ///
 /// As [`read_small`]; [`ConfigError::Refused`] for a link at `path`.
 pub fn read_small_no_link(path: &Path) -> Result<Option<String>, ConfigError> {
-    let flags = read_flags() | rustix::fs::OFlags::NOFOLLOW;
-    match rustix::fs::open(path, flags, rustix::fs::Mode::empty()) {
-        // open(2) answers `ELOOP` for a link with `O_NOFOLLOW`.
-        Err(rustix::io::Errno::LOOP) => Err(ConfigError::Refused),
-        opened => read_opened(opened, Some(MAX_FILE_BYTES)),
-    }
+    read_bytes_nofollow(path, MAX_FILE_BYTES)?
+        .map(|bytes| String::from_utf8(bytes).map_err(|_| ConfigError::NotUtf8))
+        .transpose()
 }
 
 /// The inventory's text (localhost.yml), as [`read_small`] reads a file
@@ -1207,6 +1204,12 @@ mod tests {
         assert!(matches!(
             read_small_no_link(&big),
             Err(ConfigError::TooBig(MAX_FILE_BYTES))
+        ));
+        let bad_utf8 = dir.path().join("bad-utf8");
+        std::fs::write(&bad_utf8, [0xff, 0xfe]).expect("write");
+        assert!(matches!(
+            read_small_no_link(&bad_utf8),
+            Err(ConfigError::NotUtf8)
         ));
     }
 

@@ -33,6 +33,7 @@ const SUFFIX: &[u8] = b".default";
 const READ: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
     .union(OFlags::CLOEXEC);
 
 /// How a root that may be a link is opened ([`RootLink::Follow`]): a
@@ -99,6 +100,7 @@ struct Entry {
 /// read; `... <root> must not be a symlink` for a root that is one when
 /// `link` refuses it.
 fn defaults(root: &Path, link: RootLink) -> anyhow::Result<Option<(Held, Vec<Entry>)>> {
+    let root: PathBuf = root.components().collect();
     let listed = |err: Errno| {
         anyhow!(
             "error listing default config files: {}",
@@ -109,13 +111,13 @@ fn defaults(root: &Path, link: RootLink) -> anyhow::Result<Option<(Held, Vec<Ent
         RootLink::Refuse => DEFAULTS,
         RootLink::Follow => FOLDER,
     };
-    let root_fd = match rustix::fs::open(root, flags, Mode::empty()) {
+    let root_fd = match rustix::fs::open(&root, flags, Mode::empty()) {
         Err(Errno::NOENT) => return Ok(None),
         // open(2) answers `ENOTDIR` (or `ELOOP`) for a link with
         // `O_NOFOLLOW | O_DIRECTORY`; `lstat` names the link.
         Err(Errno::LOOP | Errno::NOTDIR)
             if link == RootLink::Refuse
-                && std::fs::symlink_metadata(root).is_ok_and(|meta| meta.is_symlink()) =>
+                && std::fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_symlink()) =>
         {
             return Err(anyhow!(
                 "error listing default config files: {} must not be a symlink",
@@ -474,5 +476,38 @@ mod tests {
             "{err}"
         );
         assert!(std::fs::symlink_metadata(&config).is_err());
+    }
+
+    /// A regular file where the root should be fails with `Not a directory`,
+    /// never the symlink refusal.
+    #[test]
+    fn a_regular_file_root_with_refuse_reports_not_a_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, "x").expect("write");
+        let err = defaults(&file, RootLink::Refuse).expect_err("not a dir");
+        assert_eq!(
+            err.to_string(),
+            "error listing default config files: Not a directory (os error 20)"
+        );
+    }
+
+    /// A symlinked root passed with a trailing slash is still refused.
+    #[test]
+    fn a_linked_root_with_trailing_slash_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(target.join("defaults")).expect("defaults");
+        let link = dir.path().join("saltbox");
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+        let with_slash = PathBuf::from(format!("{}/", link.display()));
+        let err = defaults(&with_slash, RootLink::Refuse).expect_err("refused");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "error listing default config files: {} must not be a symlink",
+                link.display()
+            )
+        );
     }
 }

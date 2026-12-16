@@ -639,7 +639,6 @@ async fn stale_wrappers_go() {
 /// the other commands get their wrappers, and the manifest leaves it out.
 #[tokio::test]
 async fn a_command_a_wrapper_cant_hold_is_skipped_with_a_notice() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let odd = tree.root.path().join("templates/bin/ansible odd");
     sb_cli_core::testing::write_program(&odd, "#!/bin/sh\n");
@@ -677,7 +676,6 @@ async fn a_command_a_wrapper_cant_hold_is_skipped_with_a_notice() {
 /// path names.
 #[tokio::test]
 async fn a_release_swapped_during_the_build_fails_it() {
-    let _spawns = SPAWNS.lock().await;
     for op in ["python-install", "venv---python"] {
         let tree = Tree::new();
         tree.swap(op);
@@ -712,7 +710,6 @@ async fn a_release_swapped_during_the_build_fails_it() {
 /// never written over or removed.
 #[tokio::test]
 async fn a_manifest_naming_another_program_is_rebuilt() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let mut listed = active.manifest.clone();
@@ -742,7 +739,6 @@ async fn a_manifest_naming_another_program_is_rebuilt() {
 /// stays empty, and the reconcile fails naming it.
 #[tokio::test]
 async fn a_linked_releases_is_refused_before_the_build() {
-    let _spawns = SPAWNS.lock().await;
     for python in [true, false] {
         let tree = Tree::new();
         let releases = if python {
@@ -776,7 +772,6 @@ async fn a_linked_releases_is_refused_before_the_build() {
 /// new generation and removes the old one.
 #[tokio::test]
 async fn a_linked_srv_keeps_its_venv_and_cleans_up() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let old = tree.healthy();
     let srv = tree.root.path().join("srv");
@@ -817,7 +812,6 @@ fn has_run(tree: &Tree, path: &Path) -> bool {
 /// `releases/`, and the moved generation is left where it is.
 #[tokio::test]
 async fn a_generation_moved_out_of_releases_is_rebuilt() {
-    let _spawns = SPAWNS.lock().await;
     let tree = Tree::new();
     let active = tree.healthy();
     let moved = tree.root.path().join("elsewhere");
@@ -848,7 +842,6 @@ async fn a_generation_moved_out_of_releases_is_rebuilt() {
 /// and records it.
 #[tokio::test]
 async fn a_python_outside_its_release_is_never_run_or_reused() {
-    let _spawns = SPAWNS.lock().await;
     for (what, force) in [
         ("release", Force::None),
         ("release", Force::Venv),
