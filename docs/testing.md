@@ -90,10 +90,15 @@ and every `cargo-mutants` pass.
 ## 5. Gate scripts and non-Rust tests
 
 - Fast, offline script tests (`install/tests/policy.sh` on `x86_64`,
-  `scripts/ci-rehearsal/test_job.py`, `scripts/floor-guard.test.mjs`,
+  `scripts/ci-rehearsal/test_job.py`, the parallel Python gate tests under
+  `scripts/tests/` run via `python3 scripts/tests/run.py`,
   `scripts/release.test.sh`, `scripts/install-gitleaks.test.sh`) run in
   `scripts/check.sh fast` whenever the files they cover change (and on a clean
   tree).
+- Keep gate scripts and their test harnesses in Python 3.10+ stdlib only (zero
+  third-party packages, no Node.js runtime dependency; ADR-041). Keep each test
+  method focused and parallel-safe (unique temp directories, markers, and
+  probe filenames) so `scripts/tests/run.py` can execute them concurrently.
 - `CONSTRAINTS.md` specifies `minimum` local versions for developer/gate tools
   so upgrading host tools does not break sibling branches; `.github/workflows/`
   keeps exact version pins for deterministic CI.

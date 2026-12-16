@@ -65,7 +65,7 @@ the change (ADR-016):
   (`https://microsoft.github.io/rust-guidelines/agents/all.txt`, cached under
   `target/agent-guides/ms-rust-guidelines.txt`), `docs/testing.md`, the Public
   repository rules below, and any non-blocking removals reported by
-  `node scripts/floor-guard.mjs --base <base>`. Findings cite guideline ids
+  `python3 scripts/floor-guard.py --base <base>`. Findings cite guideline ids
   (`M-...`) where applicable; this file, `CONSTRAINTS.md`, and the specs win
   where they conflict.
 - **Brief reviewers with the range and the goal, not your conclusions.** Tell

@@ -60,6 +60,6 @@ each crate's own documentation (`agent-skills:source-driven-development`).
 - **Review subagents:** use `agent-skills:code-reviewer`, `.claude/agents/library-reviewer.md`,
   and `agent-skills:security-auditor`. `.claude/hooks/reviewer-guidelines.sh`
   (`SubagentStart`) injects the Pragmatic Rust Guidelines cache, public-repo
-  checks, `docs/testing.md`, and the `floor-guard.mjs` reminder automatically.
+  checks, `docs/testing.md`, and the `floor-guard.py` reminder automatically.
 - **Floor-guard approval:** ask the maintainer via `AskUserQuestion` before
   writing a `Floor-approved:` line.

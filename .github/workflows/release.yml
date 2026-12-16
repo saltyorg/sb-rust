@@ -129,10 +129,6 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: rustup toolchain install && rustup show active-toolchain
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          package-manager-cache: false
       # `fallback: none` everywhere: a tool install-action has no
       # checksummed release for fails, never reaching cargo-binstall
       # unchecked (ci.yml; https://github.com/taiki-e/install-action/blob/v2.91.1/README.md, "Inputs").
@@ -177,10 +173,6 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: rustup toolchain install && rustup show active-toolchain
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          package-manager-cache: false
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152,hyperfine@2.0.0,zizmor@1.33.1,uv@0.13.15

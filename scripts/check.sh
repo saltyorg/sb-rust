@@ -485,15 +485,13 @@ fast() {
   # the manifests' [lints], so a later `disallowed_methods = "allow"` there
   # can't turn the rule off.
   cargo clippy --workspace --lib --bins --locked --quiet -- -D warnings -D clippy::disallowed_methods
-  need node
-  step "floor guard's own tests"
+  need python3
+  step "gate scripts' tests (scripts/tests/)"
   if ((scripts_changed)); then
-    # The dot reporter: one character a test, then each failure in full (the
-    # failure report is as Node 24 prints it; the page describes the dots
-    # only): https://nodejs.org/docs/latest-v24.x/api/test.html#test-reporters
-    # In the sandbox too: the tests run check.sh in scratch repositories
-    # under their TMPDIR, and its own sandboxes nest inside this one.
-    in_sandbox node --test --test-reporter=dot scripts/floor-guard.test.mjs
+    # Parallel stdlib unittest runner (ADR-041): one dot a test, then each
+    # failure in full. In the sandbox too: the tests run check.sh in scratch
+    # repositories under their TMPDIR, and its own sandboxes nest inside this one.
+    in_sandbox python3 scripts/tests/run.py
   else
     skip "nothing under scripts/ changed since $base"
   fi
@@ -569,7 +567,7 @@ fast() {
     skip "nothing under .github/ changed since $base"
   fi
   step "floor guard"
-  node scripts/floor-guard.mjs --base "$base"
+  python3 scripts/floor-guard.py --base "$base"
   step "secrets (gitleaks, redacted)"
   need gitleaks
   { git diff "${diff_flags[@]}" "$base" --; git ls-files -z --others --exclude-standard | xargs -0 -r cat; } |
@@ -1547,22 +1545,24 @@ mutation_check() {
     skip "no mutants in the changed code"
     return
   fi
-  node -e '
-    const [min, ...files] = process.argv.slice(1);
-    let caught = 0, missed = 0, timeout = 0;
-    for (const f of files) {
-      const d = require(require("path").resolve(f));
-      if (![d.caught, d.missed, d.timeout].every(Number.isInteger)) {
-        console.error("check: " + f + " has no caught, missed and timeout counts");
-        process.exit(2);
-      }
-      caught += d.caught; missed += d.missed; timeout += d.timeout;
-    }
-    const tested = caught + missed + timeout;
-    const score = tested ? (100 * caught) / tested : 100;
-    console.log("caught " + caught + " of " + tested + " viable mutants: " + score.toFixed(1) + "%");
-    process.exit(score >= Number(min) ? 0 : 1);
-  ' "$MUTATION_MIN" "${outcomes[@]}"
+  python3 -c '
+import json, pathlib, sys
+min_score = float(sys.argv[1])
+caught = missed = timeout = 0
+for f in sys.argv[2:]:
+    d = json.loads(pathlib.Path(f).read_text(encoding="utf-8"))
+    vals = [d.get(k) for k in ("caught", "missed", "timeout")] if isinstance(d, dict) else []
+    if len(vals) != 3 or not all(isinstance(v, int) and not isinstance(v, bool) for v in vals):
+        print(f"check: {f} has no caught, missed and timeout counts", file=sys.stderr)
+        sys.exit(2)
+    caught += vals[0]
+    missed += vals[1]
+    timeout += vals[2]
+tested = caught + missed + timeout
+score = (100.0 * caught / tested) if tested else 100.0
+print(f"caught {caught} of {tested} viable mutants: {score:.1f}%")
+sys.exit(0 if score >= min_score else 1)
+' "$MUTATION_MIN" "${outcomes[@]}"
 }
 
 task() {
@@ -1674,21 +1674,30 @@ task() {
   # once, it adds nothing to a run's time.
   in_sandbox hyperfine --warmup 5 --runs 50 --export-json target/startup.json \
     'target/release/sb --help' 'target/release/sb version' >/dev/null
-  node -e '
-    const r = require("./target/startup.json").results;
-    let ok = true;
-    for (const x of r) {
-      // hyperfine 2.0 keeps wall-clock statistics under summary.
-      const ms = x.summary?.time_wall_clock?.median * 1000;
-      if (!Number.isFinite(ms)) {
-        console.error(x.command + ": no wall-clock median in the hyperfine output");
-        process.exit(2);
-      }
-      console.log(x.command + ": median " + ms.toFixed(2) + " ms");
-      if (ms > Number(process.argv[1])) ok = false;
-    }
-    process.exit(ok ? 0 : 1);
-  ' "$STARTUP_MAX_MS"
+  python3 -c '
+import json, math, pathlib, sys
+limit = float(sys.argv[1])
+data = json.loads(pathlib.Path("target/startup.json").read_text(encoding="utf-8"))
+results = data.get("results") if isinstance(data, dict) else None
+if not isinstance(results, list) or not results:
+    print("check: no results in the hyperfine output", file=sys.stderr)
+    sys.exit(2)
+ok = True
+for x in results:
+    # hyperfine 2.0 keeps wall-clock statistics under summary.
+    summary = x.get("summary") if isinstance(x, dict) else None
+    twc = summary.get("time_wall_clock") if isinstance(summary, dict) else None
+    med = twc.get("median") if isinstance(twc, dict) else None
+    cmd = x.get("command", "") if isinstance(x, dict) else ""
+    if not isinstance(med, (int, float)) or isinstance(med, bool) or not math.isfinite(med):
+        print(f"{cmd}: no wall-clock median in the hyperfine output", file=sys.stderr)
+        sys.exit(2)
+    ms = med * 1000.0
+    print(f"{cmd}: median {ms:.2f} ms")
+    if ms > limit:
+        ok = False
+sys.exit(0 if ok else 1)
+' "$STARTUP_MAX_MS"
 }
 
 # project_coverage: the ratchet's coverage floors (ADR-025), over the files
@@ -2004,7 +2013,7 @@ full() {
 # The tools each stage actually runs (ADR-040): fast's, then task's (skipping
 # diff-cover and cargo-mutants when they will not run), then full's (cross
 # and Docker only where the production build runs).
-tools=(node gitleaks)
+tools=(python3 gitleaks)
 if [[ $stage != fast ]] && ((documents_only == 0)); then
   tools+=(script cargo-llvm-cov cargo-nextest hyperfine)
   if ((${#changed_files[@]} > 0)); then
