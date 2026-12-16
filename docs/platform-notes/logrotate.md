@@ -59,7 +59,7 @@ pointed at a scratch directory and `logrotate -f` run by hand:
   `rolling.rs`), so runs that overlap each other append whole lines
   rather than overwrite.
 
-With ADR-038 (proposed 2026-12-15) sb opens `sb.log` itself, with `O_APPEND`
+With ADR-038 sb opens `sb.log` itself, with `O_APPEND`
 and `O_CREAT` as tracing-appender did (and `O_NOFOLLOW`), so the
 behaviour above holds; it wasn't measured again.
 

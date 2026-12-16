@@ -235,7 +235,7 @@ pub async fn body_within(response: reqwest::Response, cap: usize) -> Result<Vec<
         }
         Err(err) => Err(match err.downcast::<reqwest::Error>() {
             Ok(err) => transport_error(&err.without_url()),
-            Err(err) => err.to_string(),
+            Err(err) => remote_text(&err.to_string()),
         }),
     }
 }
@@ -256,11 +256,15 @@ pub fn remote_text(text: &str) -> String {
 
 /// A transport error with its causes on one line (`a: b: c`; cli-core's
 /// `chain`), raw: hide secrets in it, then show it with `remote_text`.
+/// Consecutive identical messages are collapsed (`reqwest::Body::from`
+/// wraps a streaming response's body error in a second `Kind::Body`,
+/// which otherwise repeats `"request or response body error"` twice).
 pub fn error_chain(err: &reqwest::Error) -> String {
-    sb_cli_core::exit::chain(err)
+    let mut parts: Vec<String> = sb_cli_core::exit::chain(err)
         .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
+        .collect();
+    parts.dedup();
+    parts.join(": ")
 }
 
 /// A transport error with its causes, one line, shown as remote text.
@@ -481,6 +485,11 @@ mod tests {
         let cause = "end of file before message length reached";
         assert!(whole.ends_with(cause), "{whole}");
         assert!(within.ends_with(cause), "{within}");
+        assert_eq!(
+            within.matches("request or response body error").count(),
+            1,
+            "{within}"
+        );
         assert!(!within.contains("127.0.0.1"), "{within}");
         assert!(!within.contains("larger than"), "{within}");
     }

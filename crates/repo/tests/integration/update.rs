@@ -1401,6 +1401,26 @@ async fn init_from_remote_names_a_branch_missing_on_the_remote() {
 }
 
 #[tokio::test]
+async fn init_from_remote_a_url_starting_with_a_dash_is_never_an_option() {
+    let fixture = Fixture::new();
+    let bin = tempfile::tempdir().expect("bin");
+    let root = fixture.dir.path().join("saltbox");
+    std::fs::create_dir(&root).expect("mkdir");
+    let repo = Repo::open("Saltbox", &root)
+        .expect("open")
+        .with_git(arguments_git(bin.path()));
+    let ran = init(&repo, "--fetch", "master").await;
+    assert!(ran.error.is_some());
+    let log = std::fs::read_to_string(bin.path().join("args.log")).expect("log");
+    let add = log
+        .lines()
+        .find(|line| line.starts_with("remote add "))
+        .expect("a remote add");
+    assert_eq!(add, "remote add -- origin --fetch");
+    assert_eq!(git(&root, &["remote", "get-url", "origin"]), "--fetch");
+}
+
+#[tokio::test]
 async fn init_from_remote_checks_the_branch_name_first() {
     let fixture = Fixture::new();
     let root = fixture.dir.path().join("saltbox");

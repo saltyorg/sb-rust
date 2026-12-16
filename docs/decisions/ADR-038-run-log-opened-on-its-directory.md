@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-15); awaits the maintainer's acceptance.
+Accepted (the maintainer, 2026-12-16)
 
 ## Date
 

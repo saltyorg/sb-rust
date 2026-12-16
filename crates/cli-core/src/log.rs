@@ -30,6 +30,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::OFlags;
+use rustix::io::Errno;
 use tracing::span::EnteredSpan;
 use tracing_log::AsLog;
 use tracing_subscriber::Layer;
@@ -215,7 +216,7 @@ impl RunLog {
         if meta.st_uid != crate::root::effective_uid() {
             return Err(refused("belongs to another user; not logging there"));
         }
-        if meta.st_mode & 0o777 != 0o700 {
+        if meta.st_mode & 0o7777 != 0o700 {
             if !holds_only_sb_logs(&dir_fd)? {
                 return Err(refused(
                     "holds files that aren't sb's logs; not making it root-only",
@@ -242,8 +243,8 @@ impl RunLog {
             rustix::fs::Mode::from_raw_mode(0o644),
         )
         .map_err(|err| {
-            // A link (ELOOP) or a FIFO without a reader (ENXIO).
-            if err == rustix::io::Errno::LOOP || err == rustix::io::Errno::NXIO {
+            // A link (ELOOP), a FIFO without a reader (ENXIO), or a directory (EISDIR).
+            if matches!(err, Errno::LOOP | Errno::NXIO | Errno::ISDIR) {
                 refused("has an sb.log that isn't a regular file; not logging there")
             } else {
                 err.into()
@@ -1185,6 +1186,31 @@ mod tests {
             dir.path(),
             "has an sb.log that isn't a regular file; not logging there",
         );
+    }
+
+    /// A directory at `sb.log` gets the same non-regular-file refusal.
+    #[test]
+    fn a_directory_at_sb_log_is_refused() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        std::fs::create_dir(dir.path().join("sb.log")).expect("mkdir");
+        assert_refused(
+            dir.path(),
+            "has an sb.log that isn't a regular file; not logging there",
+        );
+    }
+
+    /// Special mode bits (such as setgid on a 0o2700 directory) are cleared
+    /// to plain 0o700, checking that only sb's logs are inside first.
+    #[test]
+    fn special_mode_bits_on_the_directory_are_cleared() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o2700))
+            .expect("chmod");
+        let _run = RunLog::open(dir.path()).expect("opens");
+        let mode = std::fs::metadata(dir.path()).expect("stat").mode() & 0o7777;
+        assert_eq!(mode, 0o700);
     }
 
     /// A file where the directory should be is refused by name.

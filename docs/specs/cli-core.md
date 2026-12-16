@@ -638,8 +638,8 @@ Each command's shape is in its module's spec: `version` above;
 Rust 1.100.1, edition 2024 (`rust-toolchain.toml`). From the capability
 map's stack: clap 4 (derive), colorchoice-clap, anstream/anstyle, console,
 tokio (signals, cancellation via `tokio-util`'s `CancellationToken`),
-tracing + tracing-subscriber (tracing-appender until 1.0.0; ADR-038,
-proposed 2026-12-15), rustix (euid; the run log's `openat`), std's
+tracing + tracing-subscriber (tracing-appender until 1.0.0; ADR-038),
+rustix (euid; the run log's `openat`), std's
 `File::try_lock` and procfs (the run lock's `flock`, its parent pids
 and Saltbox's backup playbook process;
 2026-11-18), serde and
@@ -844,7 +844,7 @@ boundaries that callers match on.
   opened on the directory without following a link, non-blocking (a
   FIFO there can't hold the open) and without taking a controlling
   terminal, and must be a regular file of the running user with no
-  other name (ADR-038, proposed 2026-12-15).
+  other name (ADR-038).
 - One log file, `sb.log`, rotated by Saltbox's logrotate instead of daily
   files that sb prunes (maintainer, 2026-10-30): one path to follow,
   compressed history, handled like Saltbox's other logs. No signal from

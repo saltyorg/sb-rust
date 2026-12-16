@@ -1,4 +1,7 @@
 /target/
+# cargo-mutants writes here when run without `-o`; never committed.
+/mutants.out/
+/mutants.out.old/
 # insta writes these when a snapshot differs; never committed.
 *.pending-snap
 *.snap.new

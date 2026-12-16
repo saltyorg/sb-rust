@@ -393,11 +393,12 @@ impl Repo {
                     .git()
                     .arg("remote")
                     .arg("add")
+                    .arg("--")
                     .arg("origin")
                     .shown_value(url);
                 self.change(step, add)
                     .await
-                    .with_context(|| ran(&format!("remote add origin {url}")))
+                    .with_context(|| ran(&format!("remote add -- origin {url}")))
             })
             .await?;
             let fetching = "Fetching repository branches";
