@@ -272,7 +272,7 @@ else
     docs/* | tasks/*) ;;
     *) documents_only=0 ;;
     esac
-    case $f in scripts/*) scripts_changed=1 ;; esac
+    case $f in scripts/* | .claude/hooks/*) scripts_changed=1 ;; esac
     case $f in scripts/* | .github/*) release_changed=1 ;; esac
     case $f in .github/* | scripts/workflow-schemas.test.sh) github_changed=1 ;; esac
     case $f in install/*) install_changed=1 ;; esac

@@ -405,8 +405,8 @@ refused passed a b
 workflow=$(dirname -- "$script")/../.github/workflows/release.yml
 grep -Fq 'actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push&per_page=100' "$workflow" ||
   fail "release.yml's plan doesn't ask for ci.yml's push runs on main"
-grep -Fq 'actions/workflows/conformance.yml/runs?head_sha=${GITHUB_SHA}&per_page=100' "$workflow" ||
-  fail "release.yml's plan doesn't ask for conformance.yml's runs"
+grep -Fq 'actions/workflows/conformance.yml/runs?head_sha=${GITHUB_SHA}&branch=main&per_page=100' "$workflow" ||
+  fail "release.yml's plan doesn't ask for conformance.yml's runs on main"
 for w in ci.yml conformance.yml; do
   grep -Eq "scripts/release\.sh passed $w <<<\"\\\$runs\"" "$workflow" || fail "release.yml's plan doesn't judge $w's runs with release.sh passed"
 done

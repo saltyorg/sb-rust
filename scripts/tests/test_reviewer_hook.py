@@ -57,7 +57,9 @@ class ReviewerGuidelinesHookTest(unittest.TestCase):
                     check=False,
                 )
 
-            good = "# Pragmatic Rust Guidelines\nM-DESIGN-FOR-AI: an invented guideline\n"
+            good = (
+                "# Pragmatic Rust Guidelines\nM-DESIGN-FOR-AI: an invented guideline\n"
+            )
             res = hook_run(good, 0)
             self.assertEqual(res.returncode, 0, res.stderr)
             args = args_file.read_text(encoding="utf-8").splitlines()

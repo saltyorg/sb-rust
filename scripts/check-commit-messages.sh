@@ -55,7 +55,7 @@ status=0
 # never sees git's status, so a range git can't list (an `after` that
 # isn't a commit) would pass as one with no commits. `--` ends the
 # revisions, so the range is never read as a path.
-commits=$(git log --format='%h%x1f%p%x1f%s' "$range" --) || {
+commits=$(git log --format='%h%x1f%p%x1f%s' --end-of-options "$range" --) || {
   echo "check-commit-messages: cannot list the commits of $range" >&2
   exit 2
 }

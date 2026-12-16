@@ -234,23 +234,28 @@ class Workflow(unittest.TestCase):
         # loads the job and evaluates each step's name, env and condition
         # as a tag push gives them.
         data = job.load(RELEASE)
-        run = job.Job(
-            data, "containers", "ubuntu-26.04", Path("/src"), "0" * 40, tag="1.0.0"
-        )
         shell = ((data.get("defaults") or {}).get("run") or {}).get("shell")
-        ctx = run.contexts(run.env_for(data.get("env"), run.job.get("env")))
-        for step in run.job["steps"]:
-            with self.subTest(step=step.get("name") or step.get("uses")):
-                if "uses" in step:
-                    _, _, ref = job.uses_parts(step["uses"])
-                    self.assertRegex(ref, r"^[0-9a-f]{40}$")
-                else:
-                    job.shell_argv(step.get("shell") or shell, Path("/x.sh"))
-                    job.interpolate(step["run"], ctx)
-                job.interpolate(step.get("name", ""), ctx)
-                for value in (step.get("env") or {}).values():
-                    job.interpolate(value, ctx)
-                job.condition(step.get("if"), ctx, "success")
+        for label, _ in job.runners(data, "containers"):
+            run = job.Job(
+                data, "containers", label, Path("/src"), "0" * 40, tag="1.0.0"
+            )
+            ctx = run.contexts(run.env_for(data.get("env"), run.job.get("env")))
+            for step in run.job["steps"]:
+                with self.subTest(
+                    label=label, step=step.get("name") or step.get("uses")
+                ):
+                    self.assertTrue(("run" in step) != ("uses" in step))
+                    if "uses" in step:
+                        _, _, ref = job.uses_parts(step["uses"])
+                        self.assertRegex(ref, r"^[0-9a-f]{40}$")
+                    else:
+                        job.shell_argv(step.get("shell") or shell, Path("/x.sh"))
+                        job.interpolate(step["run"], ctx)
+                    job.interpolate(step.get("name", ""), ctx)
+                    for value in (step.get("env") or {}).values():
+                        job.interpolate(value, ctx)
+                    job.condition(step.get("if"), ctx, "success")
+                    job.condition(step.get("if"), ctx, "failure")
 
     def test_a_steps_outputs_are_its_context(self) -> None:
         data = {

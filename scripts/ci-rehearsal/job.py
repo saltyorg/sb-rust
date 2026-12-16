@@ -511,6 +511,7 @@ class Job:
         self.status = "success"
         self.paths: list[str] = []
         self.exported: dict[str, str] = {}
+        self.last_exported: dict[str, str] = {}
         self.summary: list[tuple[str, str, float]] = []
         self.skipped_posts: list[str] = []
 
@@ -682,11 +683,14 @@ class Job:
         self.chown(folder)
         return files
 
-    def take_commands(self, files: dict[str, Path]) -> None:
-        self.exported.update(read_env_file(files["GITHUB_ENV"].read_text()))
+    def take_commands(self, files: dict[str, Path]) -> dict[str, str]:
+        written = read_env_file(files["GITHUB_ENV"].read_text())
+        self.exported.update(written)
         for line in files["GITHUB_PATH"].read_text().splitlines():
             if line.strip():
                 self.paths.append(line.strip())
+        self.last_exported = written
+        return written
 
     def execute(self, argv: list[str], env: dict[str, str], cwd: Path) -> int:
         files = self.command_files(env)
@@ -869,14 +873,12 @@ class Job:
         # reaches its later steps, as each step's file commands reach the
         # steps after it (the runner's file commands:
         # https://docs.github.com/actions/reference/workflows-and-actions/workflow-commands).
-        exported, paths = dict(self.exported), len(self.paths)
+        composite_exported: dict[str, str] = {}
+        paths = len(self.paths)
         for step in steps:
-            base = {
-                **env,
-                **{k: v for k, v in self.exported.items() if exported.get(k) != v},
-            }
+            base = {**env, **composite_exported}
             if len(self.paths) > paths:
-                base["PATH"] = ":".join([*reversed(self.paths[paths:]), env["PATH"]])
+                base["PATH"] = ":".join([*reversed(self.paths[paths:]), base["PATH"]])
             ctx = self.contexts(base, extra)
             if not condition(step.get("if"), ctx, "success"):
                 continue
@@ -895,7 +897,9 @@ class Job:
             # The step's own `env` is in its `env` context, as a job's
             # step's is (env_for).
             text = interpolate(step["run"], {**ctx, "env": step_env})
+            self.last_exported = {}
             status = self.script(text, step.get("shell"), step_env, self.workspace)
+            composite_exported.update(self.last_exported)
             if status != 0:
                 return status
         return 0
