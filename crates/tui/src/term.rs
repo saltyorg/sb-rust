@@ -499,12 +499,18 @@ impl Tui {
         } else {
             self.task.abort();
             let _ = (&mut self.task).await;
+            // No answer can come to a query that wasn't written: skip the
+            // wait for one.
             let asked = self.query();
-            let answered =
-                sb_cli_core::spawn::blocking(move || drain_until_answered(answer_wait)).await;
+            let answered = match asked {
+                Ok(()) => sb_cli_core::spawn::blocking(move || drain_until_answered(answer_wait))
+                    .await
+                    .is_ok_and(|answered| matches!(answered, Ok(true))),
+                Err(_) => false,
+            };
             tracing::info!(
                 asked = asked.is_ok(),
-                answered = matches!(answered, Ok(Ok(true))),
+                answered,
                 millis = started.elapsed().as_millis(),
                 "exit drain"
             );
