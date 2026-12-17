@@ -322,9 +322,18 @@ impl JournalFile {
             .metadata()
             .map_err(|e| self.io("metadata", e))?
             .len();
+        let h = self.parse_header(&buf, n, len)?;
+        self.limit.set(h.size.saturating_add(h.arena_size).min(len));
+        self.header = h;
+        Ok(())
+    }
+
+    /// The header in `buf`'s first `n` bytes, read before the file's
+    /// length was `len`.
+    fn parse_header(&self, buf: &[u8; 272], n: usize, len: u64) -> Result<Header> {
         self.check(n >= 208, || "header too short".into())?;
         self.check(&buf[0..8] == SIGNATURE, || "not a journal file".into())?;
-        let incompatible = le32(&buf, 12);
+        let incompatible = le32(buf, 12);
         // A flag this sb doesn't know: a systemd newer than the releases
         // it was built for wrote the file (the scheduled matrix's rows and
         // canaries look for a new release's flags first: rules.rs
@@ -337,34 +346,34 @@ impl JournalFile {
                  (incompatible flags {incompatible:#x}, unknown {unknown:#x}): a newer sb is needed to read it"
             )
         })?;
-        let size = le64(&buf, 88);
+        let size = le64(buf, 88);
         let h = Header {
-            compatible: le32(&buf, 8),
+            compatible: le32(buf, 8),
             incompatible,
             state: buf[16],
-            file_id: id(&buf, 24),
-            machine_id: id(&buf, 40),
-            tail_entry_boot_id: id(&buf, 56),
-            seqnum_id: id(&buf, 72),
+            file_id: id(buf, 24),
+            machine_id: id(buf, 40),
+            tail_entry_boot_id: id(buf, 56),
+            seqnum_id: id(buf, 72),
             size,
-            arena_size: le64(&buf, 96),
-            data_hash_table_offset: le64(&buf, 104),
-            data_hash_table_size: le64(&buf, 112),
-            field_hash_table_offset: le64(&buf, 120),
-            field_hash_table_size: le64(&buf, 128),
-            tail_object_offset: le64(&buf, 136),
-            n_entries: le64(&buf, 152),
-            entry_array_offset: le64(&buf, 176),
-            tail_entry_realtime: le64(&buf, 192),
-            tail_entry_monotonic: le64(&buf, 200),
+            arena_size: le64(buf, 96),
+            data_hash_table_offset: le64(buf, 104),
+            data_hash_table_size: le64(buf, 112),
+            field_hash_table_offset: le64(buf, 120),
+            field_hash_table_size: le64(buf, 128),
+            tail_object_offset: le64(buf, 136),
+            n_entries: le64(buf, 152),
+            entry_array_offset: le64(buf, 176),
+            tail_entry_realtime: le64(buf, 192),
+            tail_entry_monotonic: le64(buf, 200),
             // `JOURNAL_HEADER_CONTAINS(h, tail_entry_offset)`: the field
-            // ends at 272, the header's whole size.
-            tail_entry_offset: (size >= 272).then(|| le64(&buf, 264)),
+            // ends at 272, the header's whole size; and only if it was
+            // read: the file can grow to its header's size between the
+            // read and the length.
+            tail_entry_offset: (size >= 272 && n >= 272).then(|| le64(buf, 264)),
         };
         self.check(h.size >= 208 && h.size <= len, || "bad header size".into())?;
-        self.limit.set(h.size.saturating_add(h.arena_size).min(len));
-        self.header = h;
-        Ok(())
+        Ok(h)
     }
 
     /// Whether journald will never write the file again: archived, or

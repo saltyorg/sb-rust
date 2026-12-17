@@ -1297,6 +1297,25 @@ fn the_tail_header_fields_are_read() {
     assert_eq!(f.header.tail_entry_offset, None);
 }
 
+/// A header read short of 272 bytes (the file was growing: journald's
+/// header write not yet whole) has no `tail_entry_offset`, even when its
+/// size says it holds one: the bytes at 264 weren't read.
+#[test]
+fn a_header_read_short_has_no_tail_entry_offset() {
+    let (mut c, _l) = journal(1);
+    c.set(264, 0x1234);
+    let (_t, f) = c.write();
+    let mut buf = [0u8; 272];
+    buf.copy_from_slice(&c.b[..272]);
+    let len = c.b.len() as u64;
+    let whole = f.parse_header(&buf, 272, len).expect("parses");
+    assert_eq!(whole.tail_entry_offset, Some(0x1234));
+    let short = f.parse_header(&buf, 240, len).expect("parses");
+    assert_eq!(short.tail_entry_offset, None);
+    assert_eq!(short.n_entries, whole.n_entries);
+    assert!(f.parse_header(&buf, 207, len).is_err(), "too short");
+}
+
 /// One crafted file for the tail rule: entries of boots 0xa then 0xb
 /// (monotonic 10 and 20, realtime 100 and 200), the header's
 /// `tail_entry_*` fields naming a third, made-up tail (boot 0xc,
