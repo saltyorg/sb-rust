@@ -26,6 +26,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::StatusCode;
 use sb_config::http::Proxy;
 use sb_docker::connect::Listing;
 use serde_json::{Value, json};
@@ -420,14 +421,14 @@ pub async fn traefik(containers: &Containers, paint: &Paint) -> Out {
 
 /// The answer's status and body (at most sb-config's 1 MiB), or why
 /// there is none, on the run's Traefik client.
-async fn fetch(containers: &Containers, url: &str) -> Result<(u16, Vec<u8>), String> {
+async fn fetch(containers: &Containers, url: &str) -> Result<(StatusCode, Vec<u8>), String> {
     let client = containers.client().await.as_ref().map_err(Clone::clone)?;
     let response = client
         .get(url)
         .send()
         .await
         .map_err(|err| sb_config::http::error_chain(&err.without_url()))?;
-    let status = response.status().as_u16();
+    let status = response.status();
     Ok((status, sb_config::http::body(response).await?))
 }
 
@@ -552,8 +553,11 @@ async fn certificates_at(containers: &Containers, paint: &Paint, now: jiff::Time
         }
     };
     let first = match first {
-        Ok((200, body)) => first_expiry(&body),
-        Ok((status, _)) => Err(format!("traefik's certificates not listed (HTTP {status})")),
+        Ok((StatusCode::OK, body)) => first_expiry(&body),
+        Ok((status, _)) => Err(format!(
+            "traefik's certificates not listed (HTTP {})",
+            status.as_u16()
+        )),
         Err(err) => Err(format!("traefik's certificates not reached: {err}")),
     };
     let (line, counted) =
@@ -580,21 +584,31 @@ fn first_expiry(body: &[u8]) -> Result<jiff::Timestamp, String> {
         .map_err(|err| format!("traefik's certificate date not read: {err}"))
 }
 
+/// The error line for an answer from Traefik that isn't what was asked
+/// for (Difference 11).
+fn unexpected(status: StatusCode, paint: &Paint) -> Out {
+    Out::error(paint.error(&format!(
+        "Error: unexpected answer from Traefik (HTTP {})",
+        status.as_u16()
+    )))
+}
+
 /// The line for the overview's answer and the first `notAfter`, and
 /// whether it counts certificates (a run-log warning about the date is
 /// only worth it then).
 fn certificates_line(
-    status: u16,
+    status: StatusCode,
     body: &[u8],
     first: Option<jiff::Timestamp>,
     now: jiff::Timestamp,
     paint: &Paint,
 ) -> (Out, bool) {
+    // A failed answer is no overview, whatever its body reads as.
+    if !status.is_success() {
+        return (unexpected(status, paint), false);
+    }
     let Ok(overview) = serde_json::from_slice::<Overview>(body) else {
-        let line = paint.error(&format!(
-            "Error: unexpected answer from Traefik (HTTP {status})"
-        ));
-        return (Out::error(line), false);
+        return (unexpected(status, paint), false);
     };
     let Some(counted) = overview.certificates else {
         return (Out::value(String::new(), json!({})), false);
@@ -696,7 +710,7 @@ fn expiry(left: jiff::SignedDuration, paint: &Paint) -> String {
 
 /// The routers line for Traefik's answer: each router with an error, or
 /// disabled, needs attention (sb-go's `GetTraefikInfo`).
-fn routers(status: u16, body: &[u8], paint: &Paint) -> Out {
+fn routers(status: StatusCode, body: &[u8], paint: &Paint) -> Out {
     let none = || {
         let line = "Traefik is running with no routers configured".to_string();
         let value = json!({
@@ -708,15 +722,17 @@ fn routers(status: u16, body: &[u8], paint: &Paint) -> Out {
         });
         Out::value(line, value)
     };
+    // A failed answer, even an empty one, says nothing of the routers.
+    if !status.is_success() {
+        return unexpected(status, paint);
+    }
     let text = String::from_utf8_lossy(body);
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed == "[]" {
         return none();
     }
     let Ok(routers) = serde_json::from_str::<Vec<Router>>(trimmed) else {
-        return Out::error(paint.error(&format!(
-            "Error: unexpected answer from Traefik (HTTP {status})"
-        )));
+        return unexpected(status, paint);
     };
     if routers.is_empty() {
         return none();
@@ -1400,6 +1416,10 @@ mod tests {
 
     // --- certificates (decision 27) ---
 
+    fn http(status: u16) -> StatusCode {
+        StatusCode::from_u16(status).unwrap()
+    }
+
     /// The run's clock in the certificates tests.
     fn now() -> jiff::Timestamp {
         "2026-11-17T12:00:00Z".parse().expect("now")
@@ -1763,7 +1783,7 @@ mod tests {
         let body =
             br#"[{"name":"a@docker","status":"enabled"},{"name":"b@docker","status":"disabled"}]"#;
         assert_eq!(
-            routers(200, body, &Paint::plain()).json,
+            routers(http(200), body, &Paint::plain()).json,
             crate::Json::Value(json!({
                 "running": true,
                 "total": 2,
@@ -1773,11 +1793,11 @@ mod tests {
             }))
         );
         assert_eq!(
-            routers(502, b"<html>", &Paint::plain()).json,
+            routers(http(502), b"<html>", &Paint::plain()).json,
             crate::Json::Error("Error: unexpected answer from Traefik (HTTP 502)".to_owned())
         );
         assert!(matches!(
-            routers(200, b"[]", &Paint::plain()).json,
+            routers(http(200), b"[]", &Paint::plain()).json,
             crate::Json::Value(value) if value["total"] == 0
         ));
     }
@@ -1788,7 +1808,8 @@ mod tests {
     fn certificates_value_has_the_counts_and_the_first_date() {
         let overview = br#"{"certificates":{"total":3,"warnings":1,"errors":1}}"#;
         let first: jiff::Timestamp = after(-2 * DAY - 60).parse().unwrap();
-        let (out, counted) = certificates_line(200, overview, Some(first), now(), &Paint::plain());
+        let (out, counted) =
+            certificates_line(http(200), overview, Some(first), now(), &Paint::plain());
         assert!(counted);
         assert_eq!(
             out.json,
@@ -1804,7 +1825,7 @@ mod tests {
         );
         let days = |seconds: i64| {
             let at: jiff::Timestamp = after(seconds).parse().unwrap();
-            certificates_line(200, overview, Some(at), now(), &Paint::plain())
+            certificates_line(http(200), overview, Some(at), now(), &Paint::plain())
                 .0
                 .json
         };
@@ -1823,7 +1844,7 @@ mod tests {
         }
         let none = br#"{"certificates":{"total":0,"warnings":0,"errors":0}}"#;
         assert_eq!(
-            certificates_line(200, none, None, now(), &Paint::plain())
+            certificates_line(http(200), none, None, now(), &Paint::plain())
                 .0
                 .json,
             crate::Json::Value(json!({
@@ -1836,10 +1857,47 @@ mod tests {
             }))
         );
         assert_eq!(
-            certificates_line(200, b"{}", None, now(), &Paint::plain())
+            certificates_line(http(200), b"{}", None, now(), &Paint::plain())
                 .0
                 .json,
             crate::Json::Empty
         );
+    }
+
+    /// An answer that isn't a success is the error line, whatever its
+    /// body: a JSON error isn't an overview without certificates, nor an
+    /// empty one a Traefik without routers.
+    #[test]
+    fn traefiks_failed_answers_are_errors() {
+        let (out, counted) = certificates_line(
+            http(401),
+            br#"{"message":"x"}"#,
+            None,
+            now(),
+            &Paint::plain(),
+        );
+        assert!(!counted);
+        assert_eq!(
+            out.json,
+            crate::Json::Error("Error: unexpected answer from Traefik (HTTP 401)".to_owned())
+        );
+        assert_eq!(
+            routers(http(500), b"", &Paint::plain()).json,
+            crate::Json::Error("Error: unexpected answer from Traefik (HTTP 500)".to_owned())
+        );
+        assert_eq!(
+            routers(http(404), b"[]", &Paint::plain()).json,
+            crate::Json::Error("Error: unexpected answer from Traefik (HTTP 404)".to_owned())
+        );
+        // Any success reads its body.
+        assert!(matches!(
+            routers(http(299), b"[]", &Paint::plain()).json,
+            crate::Json::Value(value) if value["total"] == 0
+        ));
+        let none = br#"{"certificates":{"total":0,"warnings":0,"errors":0}}"#;
+        assert!(matches!(
+            certificates_line(http(299), none, None, now(), &Paint::plain()).0.json,
+            crate::Json::Value(value) if value["total"] == 0
+        ));
     }
 }

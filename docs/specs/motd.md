@@ -591,8 +591,9 @@ Traefik's API (v3.7.0 and later; Saltbox pins `traefik:v3.7`), shown with
   - The overview has no `certificates` (Traefik before v3.7.0, or no TLS
     manager): hidden.
   - `total` is 0: `Traefik is serving no certificates`.
-  - The overview isn't the expected JSON: `Error: unexpected answer from
-    Traefik (HTTP <code>)` in the error colour (Difference 11's text).
+  - The overview's status isn't a success (2xx), or its body isn't the
+    expected JSON: `Error: unexpected answer from Traefik (HTTP <code>)`
+    in the error colour (Difference 11's text).
   - The certificates request fails, or its `notAfter` doesn't parse: the
     counts alone, without `, next expires …`, and a warning in the run log.
 - **No domain is shown** (no `sans`, no `commonName`), so `--share` has
@@ -725,9 +726,10 @@ never reach stdout, stderr or the run log.
       list) needs attention, listed by its short ID as `inspect failed`
       (M41; sb-go ran no inspect, and raised with the maintainer). It
       stays as listed (2026-11-15).
-11. **Traefik:** a non-JSON answer reads `Error: unexpected answer from
-    Traefik (HTTP <code>)`. sb-go's `curl -s` hid connection errors and
-    showed "Failed to parse".
+11. **Traefik:** a non-JSON answer, or any answer whose status isn't a
+    success (2xx), an empty one included, reads `Error: unexpected answer
+    from Traefik (HTTP <code>)`. sb-go's `curl -s` hid connection errors
+    and showed "Failed to parse".
 12. **qBittorrent counts every state.** allocating, moving,
     checkingResumeData and unknown are counted under their nearest sb-go
     group (moving and allocating as Downloading, checkingResumeData as
