@@ -99,6 +99,36 @@ impl DisplayText {
         Self::parse(bytes, colour, column, None).0
     }
 
+    /// Returns `bytes` as a borrowed `&str` when sanitization would not change
+    /// them.
+    ///
+    /// Returns `Some` for valid UTF-8 with no C0 controls other than `\n`, no
+    /// DEL, and no C1 controls, with at most one trailing `\n` stripped so
+    /// `s.split('\n')` yields the exact same lines as [`DisplayText::lines`].
+    /// Returns `None` when full escape/control sanitization is needed.
+    ///
+    /// Why not a fast path in `anstyle-parse`: it has none; it is a
+    /// byte-by-byte DEC state machine
+    /// (<https://docs.rs/anstyle-parse/1.0.0/anstyle_parse/struct.Parser.html>).
+    #[must_use]
+    pub fn plain_slice(bytes: &[u8]) -> Option<&str> {
+        // C0 but newline, and DEL; ESC, CR and tab are among them.
+        if bytes.iter().any(|&b| (b < 0x20 && b != b'\n') || b == 0x7f) {
+            return None;
+        }
+        let text = std::str::from_utf8(bytes).ok()?;
+        // C1 (U+0080 to U+009F) is C2 80 to C2 9F in UTF-8. `contains` first,
+        // as in `parse_full`: most text holds no C2 byte.
+        if bytes.contains(&0xc2)
+            && bytes
+                .windows(2)
+                .any(|pair| matches!(pair, [0xc2, 0x80..=0x9f]))
+        {
+            return None;
+        }
+        Some(text.strip_suffix('\n').unwrap_or(text))
+    }
+
     /// The parse: [`plain`]'s copy when `bytes` hold nothing to change
     /// and no resume is asked for, else [`DisplayText::parse_full`].
     fn parse(
@@ -267,34 +297,18 @@ const STAND_IN: char = '\u{80}';
 /// the library: anstyle-parse has none; it is a state machine that sees
 /// each byte (<https://docs.rs/anstyle-parse/1.0.0/anstyle_parse/struct.Parser.html>).
 fn plain(bytes: &[u8]) -> Option<DisplayText> {
-    // C0 but newline, and DEL; ESC, CR and tab are among them.
-    if bytes.iter().any(|&b| (b < 0x20 && b != b'\n') || b == 0x7f) {
-        return None;
-    }
-    let text = std::str::from_utf8(bytes).ok()?;
-    // C1 (U+0080 to U+009F) is C2 80 to C2 9F in UTF-8. `contains` first,
-    // as in `parse_full`: most text holds no C2 byte.
-    if bytes.contains(&0xc2)
-        && bytes
-            .windows(2)
-            .any(|pair| matches!(pair, [0xc2, 0x80..=0x9f]))
-    {
-        return None;
-    }
+    let text = DisplayText::plain_slice(bytes)?;
     let mut lines = Vec::new();
     let mut start = 0;
     for (at, _) in text.match_indices('\n') {
         lines.push(start..at);
         start = at + 1;
     }
-    let mut text = text.to_owned();
-    if start == text.len() && !lines.is_empty() {
-        // A final newline adds no line (`Sink::finish`).
-        text.pop();
-    } else {
-        lines.push(start..text.len());
-    }
-    Some(DisplayText { text, lines })
+    lines.push(start..text.len());
+    Some(DisplayText {
+        text: text.to_owned(),
+        lines,
+    })
 }
 
 /// The 8-bit C1 forms as their 7-bit `ESC` forms, the rest of C1 dropped
@@ -1264,5 +1278,36 @@ mod tests {
             !rest.chars().any(char::is_control),
             "{input:?} gave {line:?}"
         );
+    }
+
+    #[test]
+    fn plain_slice_matches_from_bytes_lines_for_plain_and_rejects_controls() {
+        for bytes in [
+            b"".as_slice(),
+            b"hello",
+            b"hello\n",
+            b"a\nb\n",
+            b"a\n\n",
+            b"\n",
+            "café\nnaïve".as_bytes(),
+        ] {
+            let slice = DisplayText::plain_slice(bytes).expect("plain");
+            let full = DisplayText::parse_full(bytes, false, 0, None).0;
+            assert_eq!(
+                slice.split('\n').collect::<Vec<_>>(),
+                full.lines().collect::<Vec<_>>(),
+                "{bytes:?}"
+            );
+        }
+        for rejected in [
+            b"\x1b[31mred\x1b[0m".as_slice(),
+            b"a\rb",
+            b"a\tb",
+            b"a\x7fb",
+            b"\xc2\x9b31m",
+            b"\xff",
+        ] {
+            assert_eq!(DisplayText::plain_slice(rejected), None, "{rejected:?}");
+        }
     }
 }

@@ -2722,7 +2722,7 @@ fn a_search_asks_the_source_to_read_the_rest_of_the_log() {
     };
     assert_eq!(search.older, Some(position(40)));
     assert_eq!(search.newer, None, "following: nothing newer to read");
-    assert_eq!(search.matcher.count(&line(3, "m4 m4")), 2);
+    assert_eq!(search.matcher.count(b"m4 m4"), 2);
     assert!(
         h.header().contains("/m4 10/10+  searching…"),
         "{}",

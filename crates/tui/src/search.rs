@@ -15,6 +15,106 @@ use std::ops::Range;
 use ratatui::style::Style;
 use ratatui::text::{Line as TextLine, Span};
 
+/// A pre-compiled smart-case search query: computes case-sensitivity and the
+/// lowered form once instead of per log line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Query {
+    raw: String,
+    case_sensitive: bool,
+    lowered: String,
+    ascii_lowered: bool,
+}
+
+impl Default for Query {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+impl Query {
+    pub(crate) fn new(query: &str) -> Self {
+        let case_sensitive = query.chars().any(char::is_uppercase);
+        let lowered = if case_sensitive {
+            String::new()
+        } else {
+            query.to_lowercase()
+        };
+        let ascii_lowered = lowered.is_ascii();
+        Self {
+            raw: query.to_owned(),
+            case_sensitive,
+            lowered,
+            ascii_lowered,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.raw.is_empty()
+    }
+
+    /// Count non-overlapping matches of this query in `plain` without
+    /// allocating a `Vec<Range<usize>>` (and with zero heap allocations on
+    /// ASCII lines).
+    pub(crate) fn count(&self, plain: &str) -> usize {
+        if self.raw.is_empty() {
+            return 0;
+        }
+        if self.case_sensitive {
+            return plain.match_indices(&self.raw).count();
+        }
+        if plain.is_ascii() {
+            if !self.ascii_lowered {
+                return 0;
+            }
+            return count_ascii_caseless(plain.as_bytes(), self.lowered.as_bytes());
+        }
+        // Non-ASCII line: lower once without building the byte-offset map
+        // (every match in `lowered` corresponds to one match in `plain`).
+        let mut lowered = String::with_capacity(plain.len());
+        for c in plain.chars() {
+            for lower in c.to_lowercase() {
+                lowered.push(lower);
+            }
+        }
+        lowered.match_indices(&self.lowered).count()
+    }
+}
+
+/// Non-overlapping ASCII case-insensitive substring count with zero
+/// allocations. Caller guarantees both slices are ASCII and `lower_needle` is
+/// non-empty and already ASCII-lowercased.
+///
+/// Why not `aho-corasick` (`AhoCorasickBuilder::ascii_case_insensitive`,
+/// <https://docs.rs/aho-corasick/1.1.5/aho_corasick/struct.AhoCorasickBuilder.html#method.ascii_case_insensitive>)
+/// or `memchr::memchr2` (<https://docs.rs/memchr/2.8.3/memchr/fn.memchr2.html>):
+/// `aho-corasick` constructs an NFA/DFA automaton and returns a fallible
+/// `BuildError` for single-pattern interactive queries, and neither crate is a
+/// direct dependency of `sb-tui`; this 20-line std `eq_ignore_ascii_case` loop
+/// is infallible and zero-allocation.
+fn count_ascii_caseless(haystack: &[u8], lower_needle: &[u8]) -> usize {
+    let nlen = lower_needle.len();
+    if nlen > haystack.len() {
+        return 0;
+    }
+    let first = lower_needle[0];
+    let first_upper = first.to_ascii_uppercase();
+    let rest = &lower_needle[1..];
+    let last = haystack.len() - nlen;
+    let mut count = 0;
+    let mut i = 0;
+    while i <= last {
+        let b = haystack[i];
+        if (b == first || b == first_upper) && haystack[i + 1..i + nlen].eq_ignore_ascii_case(rest)
+        {
+            count += 1;
+            i += nlen;
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
 /// Smart case (decided.md A-Q5): a query with an upper-case letter is
 /// matched exactly, any other ignoring case. `plain` is what the screen
 /// shows (`DisplayText` with colour off). The matches are byte ranges of
@@ -250,5 +350,49 @@ mod tests {
         let mut untouched = TextLine::from(vec![Span::raw("nothing here")]);
         highlight(&mut untouched, "zz", hit());
         assert_eq!(pieces(&untouched), [("nothing here".into(), Style::new())]);
+    }
+
+    #[test]
+    fn compiled_query_count_covers_ascii_unicode_and_edge_cases() {
+        assert_eq!(Query::default(), Query::new(""));
+        assert!(Query::default().is_empty());
+        assert!(Query::new("").is_empty());
+        assert!(!Query::new("a").is_empty());
+        for (plain, query) in [
+            ("Error: error ERROR eRRor", "error"),
+            ("Error: error ERROR eRRor", "Error"),
+            ("abc", "abc"),
+            ("ABC", "abc"),
+            ("aaaa", "aa"),
+            ("abc", ""),
+            ("abc", "abcd"),
+            ("ascii only", "é"),
+            ("xİy KELVIN \u{212A}m", "i̇y"),
+            ("xİy KELVIN \u{212A}m", "km"),
+            ("xİy KELVIN \u{212A}m", "kelvin"),
+            ("Straße STRASSE", "ß"),
+            ("ΟΔΥΣΣΕΥΣ σ ς", "σ"),
+        ] {
+            assert_eq!(
+                Query::new(query).count(plain),
+                matches(plain, query).len(),
+                "plain={plain:?} query={query:?}"
+            );
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: 64,
+            failure_persistence: None,
+            ..Default::default()
+        })]
+        #[test]
+        fn compiled_query_count_matches_range_len(
+            plain in "[a-zA-Z0-9 .:_\\-İß\u{212A}é\u{03A3}σς]{0,40}",
+            query in "[a-zA-Z0-9 .:_\\-İß\u{212A}é\u{03A3}σς]{0,8}",
+        ) {
+            proptest::prop_assert_eq!(Query::new(&query).count(&plain), matches(&plain, &query).len());
+        }
     }
 }

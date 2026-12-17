@@ -160,22 +160,25 @@ pub struct Search {
     pub newer: Option<Position>,
 }
 
-/// How many matches of the viewer's search a line holds, as the screen
-/// shows it (`line::hits`): the same test inside the buffer and out.
-/// Compared by identity.
+type MatchFn = dyn Fn(&[u8]) -> usize + Send + Sync;
+
+/// How many matches of the viewer's search a raw log message holds, as the
+/// screen shows it (`line::hits_bytes`): the same test inside the buffer and
+/// out, without allocating a full [`Line`] or scanning origin fields for
+/// non-matching records. Compared by identity.
 #[derive(Clone)]
-pub struct Matcher(Arc<dyn Fn(&Line) -> usize + Send + Sync>);
+pub struct Matcher(Arc<MatchFn>);
 
 impl Matcher {
     #[must_use]
-    pub fn new(matches: impl Fn(&Line) -> usize + Send + Sync + 'static) -> Self {
+    pub fn new(matches: impl Fn(&[u8]) -> usize + Send + Sync + 'static) -> Self {
         Self(Arc::new(matches))
     }
 
-    /// The matches in `line`.
+    /// The matches in raw `message` bytes.
     #[must_use]
-    pub fn count(&self, line: &Line) -> usize {
-        (self.0)(line)
+    pub fn count(&self, message: &[u8]) -> usize {
+        (self.0)(message)
     }
 }
 
@@ -477,9 +480,9 @@ mod tests {
     /// shows nothing of what it holds.
     #[test]
     fn matchers_are_compared_by_identity() {
-        let matcher = Matcher::new(|_: &Line| 1);
+        let matcher = Matcher::new(|_: &[u8]| 1);
         assert_eq!(matcher, matcher.clone());
-        assert_ne!(matcher, Matcher::new(|_: &Line| 1));
+        assert_ne!(matcher, Matcher::new(|_: &[u8]| 1));
         assert_eq!(format!("{matcher:?}"), "Matcher");
     }
 

@@ -563,6 +563,7 @@ pub struct Viewer {
     /// and the one `n` and `N` move from: an entry's index and the match
     /// within it.
     query: String,
+    compiled_query: crate::search::Query,
     total: usize,
     current: Option<(usize, usize)>,
     /// The whole-log search of the query in effect (tui spec, "Whole-log
@@ -661,6 +662,7 @@ impl Viewer {
             searching: None,
             overlay: Overlay::default(),
             query: String::new(),
+            compiled_query: crate::search::Query::default(),
             total: 0,
             current: None,
             whole: None,
@@ -932,10 +934,10 @@ impl Viewer {
     /// `line` as an entry, counted in the bytes and the search's matches.
     fn line_entry(&mut self, line: Line) -> Entry {
         self.bytes += line.message.len() + line.origin.len();
-        let hits = if self.query.is_empty() {
+        let hits = if self.compiled_query.is_empty() {
             0
         } else {
-            line::hits(&line, &self.format, &self.query)
+            line::hits_bytes(&line.message, self.format.record_cap, &self.compiled_query)
         };
         self.total += hits;
         let id = self.next_id;
@@ -1481,12 +1483,13 @@ impl Viewer {
     /// first from the window's top (or the last above it), shown only when
     /// it isn't in sight.
     fn search(&mut self, query: String) {
+        self.compiled_query = crate::search::Query::new(&query);
         self.query = query;
         self.total = 0;
-        let (format, query) = (&self.format, &self.query);
+        let record_cap = self.format.record_cap;
         for entry in &mut self.entries {
             if let Entry::Line(line, hits, _) = entry {
-                *hits = line::hits(line, format, query);
+                *hits = line::hits_bytes(&line.message, record_cap, &self.compiled_query);
                 self.total += *hits;
             }
         }
@@ -1504,7 +1507,7 @@ impl Viewer {
     /// the buffer's matches as its middle, and the source asked to read
     /// the older side from the buffer's oldest edge, and the newer side
     /// from its newest when it doesn't reach the end and isn't following.
-    /// The source matches with the screen's own count (`line::hits`).
+    /// The source matches with the screen's own count (`line::hits_bytes`).
     fn start_whole(&mut self) {
         self.stop_whole();
         self.searches += 1;
@@ -1537,10 +1540,10 @@ impl Viewer {
             newer.is_some(),
             crate::source::MATCHES,
         ));
-        let (format, query) = (self.format.clone(), self.query.clone());
+        let (record_cap, compiled) = (self.format.record_cap, self.compiled_query.clone());
         self.source.send(Request::Search(Search {
             id: self.searches,
-            matcher: Matcher::new(move |line| line::hits(line, &format, &query)),
+            matcher: Matcher::new(move |message| line::hits_bytes(message, record_cap, &compiled)),
             older,
             newer,
         }));
@@ -1585,6 +1588,7 @@ impl Viewer {
     fn clear_search(&mut self) {
         self.stop_whole();
         self.query.clear();
+        self.compiled_query = crate::search::Query::default();
         self.total = 0;
         self.current = None;
         for entry in &mut self.entries {

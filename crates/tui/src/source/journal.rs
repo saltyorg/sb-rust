@@ -711,13 +711,13 @@ impl SideScan {
             let mut found = Vec::new();
             let mut reached = None;
             for record in &records {
-                let line = line(record);
-                reached = line.time.or(reached);
-                let count = matcher.count(&line);
+                let time = record.realtime();
+                reached = time.or(reached);
+                let count = matcher.count(record.message().unwrap_or_default());
                 if count > 0 {
                     found.push(Found {
-                        position: line.position,
-                        time: line.time,
+                        position: position(record.cursor()),
+                        time,
                         count,
                     });
                 }

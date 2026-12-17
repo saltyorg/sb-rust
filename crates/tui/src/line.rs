@@ -132,12 +132,28 @@ fn searchable(line: &Line, format: &Format) -> DisplayText {
     DisplayText::from_bytes(shown(line, format).0, false)
 }
 
-/// The matches of `query` in `line`'s message ([`search::matches`]).
-pub(crate) fn hits(line: &Line, format: &Format, query: &str) -> usize {
-    searchable(line, format)
+/// The matches of a compiled `query` in raw message `bytes` capped at
+/// `record_cap` ([`search::Query::count`]), borrowing `bytes` directly via
+/// [`DisplayText::plain_slice`] whenever no escape/control sanitization is
+/// needed.
+pub(crate) fn hits_bytes(bytes: &[u8], record_cap: usize, query: &search::Query) -> usize {
+    if query.is_empty() {
+        return 0;
+    }
+    let shown = &bytes[..bytes.len().min(record_cap)];
+    if let Some(plain) = DisplayText::plain_slice(shown) {
+        return plain.split('\n').map(|l| query.count(l)).sum();
+    }
+    DisplayText::from_bytes(shown, false)
         .lines()
-        .map(|l| search::matches(l, query).len())
+        .map(|l| query.count(l))
         .sum()
+}
+
+/// The matches of `query` in `line`'s message ([`search::matches`]).
+#[cfg(test)]
+pub(crate) fn hits(line: &Line, format: &Format, query: &str) -> usize {
+    hits_bytes(&line.message, format.record_cap, &search::Query::new(query))
 }
 
 /// Where the `nth` match of `query` in `line` starts on screen: the
@@ -741,7 +757,10 @@ mod tests {
     #[test]
     fn a_match_across_the_logs_colours_is_lit_whole() {
         let line = service_line(b"\x1b[32m[Info]\x1b[0m Housekeeping");
-        let text = searched(&line, &format(Profile::TrueColor), "info] house", hit());
+        let f = format(Profile::TrueColor);
+        assert_eq!(hits(&line, &f, "info] house"), 1);
+        assert_eq!(hits(&line, &f, "32m"), 0, "escape codes aren't searched");
+        let text = searched(&line, &f, "info] house", hit());
         let lit: Vec<(String, Option<Color>)> = text.lines[0]
             .spans
             .iter()

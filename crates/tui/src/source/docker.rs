@@ -781,13 +781,13 @@ impl SideRead {
                 return ControlFlow::Break(());
             }
             unsent += entry.bytes.len();
-            let line = line(&entry);
-            reached = line.time.or(reached);
-            let count = matcher.count(&line);
+            let time = Timestamp::from_nanosecond(entry.position.time_ns).ok();
+            reached = time.or(reached);
+            let count = matcher.count(message_bytes(&entry));
             if count > 0 {
                 found.push(Found {
-                    position: line.position,
-                    time: line.time,
+                    position: Position(Inner::Docker(entry.position)),
+                    time,
                     count,
                 });
             }
@@ -840,6 +840,15 @@ impl SideRead {
     }
 }
 
+/// A log entry's raw message bytes without the trailing newline Docker adds.
+fn message_bytes(entry: &LogLine) -> &[u8] {
+    let mut message = entry.bytes.as_slice();
+    if let Some(rest) = message.strip_suffix(b"\n") {
+        message = rest.strip_suffix(b"\r").unwrap_or(rest);
+    }
+    message
+}
+
 /// A log entry as the viewer's line: its time, the stream as its origin,
 /// and its bytes without the newline Docker ends a line with.
 fn line(entry: &LogLine) -> Line {
@@ -848,14 +857,10 @@ fn line(entry: &LogLine) -> Line {
         LogStream::Stderr => "stderr",
         LogStream::Tty => "tty",
     };
-    let mut message = entry.bytes.as_slice();
-    if let Some(rest) = message.strip_suffix(b"\n") {
-        message = rest.strip_suffix(b"\r").unwrap_or(rest);
-    }
     Line::new(
         Timestamp::from_nanosecond(entry.position.time_ns).ok(),
         origin.as_bytes(),
-        message,
+        message_bytes(entry),
         Position(Inner::Docker(entry.position)),
     )
 }

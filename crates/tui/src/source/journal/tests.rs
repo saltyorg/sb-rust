@@ -986,7 +986,7 @@ fn by_position(j: &Journal, n: usize) -> std::collections::HashMap<Position, Str
 
 /// The viewer's stand-in match: one in a message ending `00`.
 fn hundreds() -> Matcher {
-    Matcher::new(|line: &Line| usize::from(line.message.ends_with(b"00")))
+    Matcher::new(|message: &[u8]| usize::from(message.ends_with(b"00")))
 }
 
 fn search_settings(step: usize, matches: usize) -> Settings {
@@ -1112,7 +1112,7 @@ async fn a_stopped_search_goes_quiet() {
     let (_t, j) = journal_of(3_000);
     let mut v = Viewer::on(Arc::clone(&j), every_entry(), search_settings(1, 10_000));
     let tail = v.page(Request::Tail).await;
-    let slow = Matcher::new(|_: &Line| {
+    let slow = Matcher::new(|_: &[u8]| {
         std::thread::sleep(Duration::from_millis(2));
         0
     });

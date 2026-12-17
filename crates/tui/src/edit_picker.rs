@@ -250,7 +250,8 @@ impl EditPicker {
             .selected()
             .and_then(|row| self.shown.get(row))
             .copied();
-        let hit = |text: &str| !crate::search::matches(text, &query).is_empty();
+        let compiled = crate::search::Query::new(&query);
+        let hit = |text: &str| compiled.count(text) > 0;
         self.shown = (0..self.items.len())
             .filter(|&i| query.is_empty() || hit(self.items[i].title) || hit(self.items[i].shown))
             .collect();

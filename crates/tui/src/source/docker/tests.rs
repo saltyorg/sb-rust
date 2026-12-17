@@ -968,7 +968,7 @@ async fn the_watch_ends_with_its_receiver() {
 
 /// The viewer's stand-in match: one in a line whose number ends `0`.
 fn tens() -> Matcher {
-    Matcher::new(|line: &Line| usize::from(line.message.ends_with(b"0")))
+    Matcher::new(|message: &[u8]| usize::from(message.ends_with(b"0")))
 }
 
 impl Viewer {
@@ -1193,7 +1193,7 @@ async fn a_stopped_search_goes_quiet() {
     let tail = v.page(Request::Tail).await;
     v.handle.send(Request::Search(Search {
         id: 6,
-        matcher: Matcher::new(|_: &Line| 0),
+        matcher: Matcher::new(|_: &[u8]| 0),
         older: tail.oldest.clone(),
         newer: None,
     }));
