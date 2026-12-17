@@ -9,12 +9,14 @@ use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use rustix::fs::{AtFlags, Mode, OFlags};
 use sb_cli_core::exit::Exit;
 use sb_exec::Cmd;
 use sb_term_ui::{DisplayText, Labels, Runner, Step};
@@ -27,6 +29,19 @@ use crate::{Ansible, Kind, Repo};
 /// The cache's file name at the Saltbox root (sb-go layout; Saltbox's
 /// `.gitignore` lists it).
 pub const FILE: &str = "cache.json";
+
+/// How the Saltbox root is opened for the write: a directory only, its
+/// path followed.
+const ROOT_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+
+/// How the write's temporary file is made: new, never through a link.
+const CREATE_FLAGS: OFlags = OFlags::WRONLY
+    .union(OFlags::CREATE)
+    .union(OFlags::EXCL)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 
 /// `--list-tags`' line (sb-go ansible/ansible.go, `PrepareAnsibleListTags`):
 /// the first `TASK TAGS: [...]`.
@@ -460,31 +475,64 @@ impl TagCache {
         self.write()
     }
 
-    /// The whole file, atomically: a temporary file in the same directory,
-    /// mode 0644 set explicitly (completion reads it without sudo, under
-    /// any umask), synced, then renamed over the old one
-    /// (<https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.persist>).
-    /// Why not tempfile's `Builder::permissions`: the umask narrows it
-    /// (its docs, and crates/host's `apt` sources write). The directory
-    /// isn't synced after the rename: after a power loss the old file or
-    /// the new one is there, and either is a valid cache (a corrupt one
-    /// is rebuilt).
+    /// The whole file, atomically, beneath a handle on its directory
+    /// ([`write_beneath`]): the Saltbox root is opened once and the
+    /// temporary file and the rename go through that handle, never by
+    /// path, so the checkout swapped meanwhile gets nothing. The root's
+    /// path is followed as sb-go follows it (a checkout reached through a
+    /// link is written in; its owner's playbooks run as root anyway:
+    /// ansible spec, Known limits).
     fn write(&self) -> Result<(), RebuildError> {
         let failed = |cause| RebuildError::Write {
             path: self.path.clone(),
             cause,
         };
         let dir = self.path.parent().unwrap_or(Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+        let held = rustix::fs::open(dir, ROOT_FLAGS, Mode::empty())
+            .map_err(|errno| failed(errno.into()))?;
         let bytes = serde_json::to_vec(&self.entries).expect("JSON values serialize");
-        file.write_all(&bytes).map_err(failed)?;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o644))
-            .map_err(failed)?;
-        file.as_file().sync_all().map_err(failed)?;
-        file.persist(&self.path).map_err(|err| failed(err.error))?;
-        Ok(())
+        write_beneath(&held, &bytes).map_err(failed)
     }
+}
+
+/// `bytes` as [`FILE`] in the directory `dir` holds: a new temporary file
+/// beside it (`O_CREAT | O_EXCL | O_NOFOLLOW`, a name of sb's own with
+/// the pid and a random part, as sb-config's default copies), mode 0644
+/// set explicitly (completion reads it without sudo, under any umask;
+/// why not the open's mode alone: the umask narrows it), synced, then
+/// renamed over the old one (`renameat`), all through `dir`
+/// (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.openat.html>,
+/// <https://docs.rs/rustix/1.1.6/rustix/fs/fn.renameat.html>). Why not
+/// tempfile's `NamedTempFile`: it creates and renames by path and has no
+/// directory-handle form. The temporary file is removed on every failure.
+/// The directory isn't synced after the rename: after a power loss the
+/// old file or the new one is there, and either is a valid cache (a
+/// corrupt one is rebuilt).
+fn write_beneath(dir: &OwnedFd, bytes: &[u8]) -> std::io::Result<()> {
+    let temporary = format!(
+        ".{FILE}.{}.{:016x}.sb-tmp",
+        std::process::id(),
+        fastrand::u64(..)
+    );
+    let fd = rustix::fs::openat(
+        dir,
+        temporary.as_str(),
+        CREATE_FLAGS,
+        Mode::from_raw_mode(0o644),
+    )?;
+    let mut file = std::fs::File::from(fd);
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o644)))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            rustix::fs::renameat(dir, temporary.as_str(), dir, FILE).map_err(std::io::Error::from)
+        });
+    drop(file);
+    if written.is_err() {
+        let _ = rustix::fs::unlinkat(dir, temporary.as_str(), AtFlags::empty());
+    }
+    written
 }
 
 /// A tag listing started at once with another repository's (ansible
@@ -1027,6 +1075,56 @@ mod tests {
         assert_eq!(text, r#"{"/srv/git/saltbox":{"commit":"c","tags":["a"]}}"#);
         // Only the file: no temporary file left beside it.
         assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 1);
+    }
+
+    /// The file goes into the directory the handle holds, whatever its
+    /// path names by the time of the write: a root swapped for another
+    /// directory after it was opened gets nothing, and no temporary file
+    /// is left in either.
+    #[test]
+    fn the_file_is_written_beneath_the_held_root() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("saltbox");
+        std::fs::create_dir(&root).expect("root");
+        let held = rustix::fs::open(
+            &root,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
+            rustix::fs::Mode::empty(),
+        )
+        .expect("held");
+        let moved = dir.path().join("moved");
+        std::fs::rename(&root, &moved).expect("move");
+        std::fs::create_dir(&root).expect("swapped in");
+        write_beneath(&held, b"{}").expect("written");
+        assert_eq!(
+            std::fs::read_to_string(moved.join(FILE)).expect("in the held root"),
+            "{}"
+        );
+        let mode = std::fs::metadata(moved.join(FILE)).expect("meta").mode();
+        assert_eq!(mode & 0o777, 0o644);
+        assert_eq!(std::fs::read_dir(&root).expect("swapped").count(), 0);
+        assert_eq!(std::fs::read_dir(&moved).expect("held").count(), 1);
+    }
+
+    /// A rename that fails (a directory where the file goes) is the
+    /// write's error, and the temporary file goes with it.
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join(FILE)).expect("a directory in its place");
+        std::fs::write(dir.path().join(FILE).join("inside"), "x").expect("inside");
+        let held = rustix::fs::open(
+            dir.path(),
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
+            rustix::fs::Mode::empty(),
+        )
+        .expect("held");
+        write_beneath(&held, b"{}").expect_err("a directory can't be replaced");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(left, [FILE]);
     }
 
     /// A write that can't happen names the file.

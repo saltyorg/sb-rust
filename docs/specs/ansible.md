@@ -337,10 +337,13 @@ nothing from ops, so it lands here.
   stderr's last lines (exec's `Failed`). Every writer uses this one
   listing: sb-go's `list` added a no-op `sanity_check` skip (the real tag
   is `sanity-check`, already `always`-tagged), which changed nothing.
-- **Write:** only when an entry changed: the whole file to a
-  `tempfile::NamedTempFile` in the same directory, mode set to 0644
-  explicitly (completion runs unprivileged and reads it: cli-core spec,
-  startup step 3), synced, then `persist` over the old file.
+- **Write:** only when an entry changed: the Saltbox root opened once,
+  then, through that handle and never by path, the whole file to a new
+  temporary file beside `cache.json` (`O_CREAT | O_EXCL | O_NOFOLLOW`, a
+  name of sb's own), mode set to 0644 explicitly (completion runs
+  unprivileged and reads it: cli-core spec, startup step 3), synced,
+  then renamed over the old file (`renameat`); the temporary file goes
+  on any failure.
 - **An unreadable or corrupt file** is treated as empty: logged, rebuilt
   and written over (sb-go fails `install` and `list` with "error creating
   cache").
@@ -489,7 +492,8 @@ and sb-repo.
 | Child processes | `sb-exec` (`Cmd`, `attached`, `capture`, `Ran::pass_through`) | workspace | yes | docs/specs/exec.md |
 | Suggestions | `strsim` (`levenshtein`) | 0.11.1 | yes (through clap) | https://docs.rs/strsim/0.11.1/strsim/fn.levenshtein.html |
 | Cache JSON | `serde` + `serde_json` | 1.0.229 / 1.0.154 | yes | https://docs.rs/serde_json/1.0.154/serde_json/ |
-| Atomic write | `tempfile` (`NamedTempFile::persist`) | 3.27.0 | yes | https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.persist |
+| Atomic write beneath the root's handle (`open`, `openat`, `renameat`, `unlinkat`) | `rustix` | 1.1.6 | yes | https://docs.rs/rustix/1.1.6/rustix/fs/fn.renameat.html |
+| The temporary file's random name part | `fastrand` | 2.5.0 | yes | https://docs.rs/fastrand/2.5.0/fastrand/fn.u64.html |
 | `TASK TAGS:` match | `regex` | 1.13.1 | yes | https://docs.rs/regex/1.13.1/regex/ |
 | Tag columns | `uutils_term_grid` | 0.8.1 (2026-10-23) | **no: new** | https://docs.rs/uutils_term_grid/0.8.1/term_grid/ |
 | Tag width (padding to the shared column width) | `unicode-width` (`UnicodeWidthStr::width`) | 0.2.3 | yes (cli-core's) | https://docs.rs/unicode-width/0.2.3/unicode_width/trait.UnicodeWidthStr.html |
@@ -863,6 +867,10 @@ for validate-config.
   value with spaces or quotes can't be pasted back as it is.
 - A secret given in an `-e` value is on the screen and in the run log
   (decision 17); `@file` keeps it out.
+- The tag cache's Saltbox root is opened as sb-go opens it, following a
+  link: a checkout reached through a link gets `cache.json` where the
+  link points. Only the checkout's owner can make it a link, and their
+  playbooks already run as root (2026-12-17).
 - Mod tags are runnable but not validated or completed (sb-go).
 
 ## Verification notes

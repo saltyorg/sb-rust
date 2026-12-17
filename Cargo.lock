@@ -3221,9 +3221,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "fastrand",
  "indicatif",
  "insta",
  "regex",
+ "rustix",
  "sb-cli-core",
  "sb-exec",
  "sb-host",

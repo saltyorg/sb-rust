@@ -21,8 +21,12 @@ sb-term-ui.workspace = true
 sb-repo.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 regex.workspace = true
+# cache.json written beneath a handle on the Saltbox root (openat,
+# renameat), its temporary file named with a random part, as sb-config's
+# default copies.
+rustix.workspace = true
+fastrand.workspace = true
 tokio-util.workspace = true
 # sb list reads Saltbox's and Sandbox's HEADs at once (`join!`; sb-exec
 # has the feature on already).
@@ -43,6 +47,8 @@ uutils_term_grid.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
+# Temporary Saltbox roots for the tag cache's tests.
+tempfile.workspace = true
 # sb list's outputs as snapshots (spec, Testing strategy).
 insta.workspace = true
 # A real Shutdown and runtime for the attached runs, with the fake
