@@ -175,6 +175,13 @@ pub(crate) struct Login {
     pub end: End,
 }
 
+/// sb's bound on the lines whose logouts the walk keeps at once
+/// (`newest_login`), not `last`'s: a real wtmp has a handful (`pts/N`), and
+/// only a crafted one, with many lines and no login, comes near it. Why
+/// not an LRU map (the `lru` crate): a new dependency of motd, to forget
+/// one line at a time where only a crafted file forgets any.
+pub(crate) const LOGOUT_LINES_MAX: usize = 4096;
+
 /// The newest login in `records` (newest first), as `last`'s
 /// `process_wtmp_file` finds its first: a shutdown, a boot, or a run level
 /// `0` or `6` (`ut_pid & 255`) forgets the logouts seen so far and makes an
@@ -215,6 +222,11 @@ pub(crate) fn newest_login(
                 return Some(Login { record, end });
             }
             DEAD_PROCESS if !record.line.is_empty() => {
+                // Past the bound the logouts kept so far, the newest, are
+                // forgotten: those nearest the login come last.
+                if logouts.len() >= LOGOUT_LINES_MAX && !logouts.contains_key(&record.line) {
+                    logouts.clear();
+                }
                 logouts.insert(record.line.clone(), record.time);
             }
             _ => {}

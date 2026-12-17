@@ -247,6 +247,38 @@ fn a_boot_clears_the_pending_logouts() {
     assert_eq!(end_of(&file, false), Some(End::Crash(AT + 600)));
 }
 
+/// The logouts kept are bounded: past `LOGOUT_LINES_MAX` lines they are
+/// forgotten and the walk goes on, so a wtmp of millions of lines without
+/// a login holds no more. The login is still found, with the logouts
+/// nearest it (the last seen) kept.
+#[test]
+fn the_logouts_kept_are_bounded() {
+    let file = |others: usize| {
+        let mut file = vec![login(1201, "pts/0", "sbuser", "192.0.2.9", AT)];
+        for i in 0..others {
+            let at = AT + 1 + i64::try_from(i).unwrap();
+            file.push(logout(1201, &format!("pts/{}", i + 1), at));
+        }
+        file.push(logout(1201, "pts/0", AT + 1_000_000));
+        file
+    };
+    // Its own line's logout and the others fit.
+    let fits = file(wtmp::LOGOUT_LINES_MAX - 1);
+    assert_eq!(end_of(&fits, false), Some(End::Logout(AT + 1_000_000)));
+    // A line already kept, met again at the bound, forgets nothing.
+    let mut again = fits.clone();
+    again.insert(1, logout(1201, "pts/1", AT));
+    assert_eq!(end_of(&again, false), Some(End::Logout(AT + 1_000_000)));
+    // One line more: the newest logouts, its own among them, are
+    // forgotten.
+    let over = file(wtmp::LOGOUT_LINES_MAX);
+    assert_eq!(end_of(&over, false), Some(End::StillLoggedIn));
+    // A logout nearer the login is kept past the bound.
+    let mut near = over.clone();
+    near.insert(1, logout(1201, "pts/0", AT + 1));
+    assert_eq!(end_of(&near, false), Some(End::Logout(AT + 1)));
+}
+
 /// The user-name mapping and the run level branch, each alone: `~` with
 /// `shutdown` is a shutdown whatever its pid; `runlevel` is one only at
 /// level `0` or `6` (`ut_pid & 255`), so level 3 leaves the login open.

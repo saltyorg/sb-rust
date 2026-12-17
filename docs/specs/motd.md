@@ -396,7 +396,10 @@ mount points.
      the boot that the records after it belonged to: the logouts seen so
      far are forgotten, and a login older than it ended `down` after a
      shutdown, else `crash`, at that record's time.
-  3. A `DEAD_PROCESS` with a line is a logout, kept by its line.
+  3. A `DEAD_PROCESS` with a line is a logout, kept by its line. sb
+     keeps at most 4,096 lines at once (`last` keeps every one): a
+     logout on a new line past them forgets those kept so far, the
+     newest, and the walk goes on. A real wtmp has a handful (`pts/N`).
   4. The first `USER_PROCESS` is the last login. Its end is the nearest
      newer logout kept for its line; else, after a boot ended (2), `down` or `crash`; else it is
      open: still logged in, unless `last`'s `is_phantom` says it's gone.
