@@ -7,16 +7,26 @@ full list of differences is in each module's spec under `docs/specs/`
 
 ## The upgrade
 
-Once sb is declared ready for production, a final sb-go release will
-update itself to sb's newest regular release (never a prerelease) from
-[saltyorg/sb-rust](https://github.com/saltyorg/sb-rust), so `sb update`
-moves you across, and replaces sb-go's shell-completion files in place.
-Until sb has a regular release, sb-go keeps updating to sb-go.
+sb-go 0.2.0 moves you across. Its `sb update` replaces sb-go with sb's
+newest stable release (never a prerelease) from
+[saltyorg/sb-rust](https://github.com/saltyorg/sb-rust); `sb self-update`
+does the same after asking, or without asking with `--yes`. It then
+replaces sb-go's shell-completion files in place, or tells you to run
+`sudo sb completion install` when it can't. If the new sb can't be
+downloaded or fails its checks, sb-go says so, updates from its own
+releases that time, and tries again on the next run.
 
-To switch before then, run this repository's `install/install.sh` with
-`--repair` (install.saltbox.dev still serves sb-go's installer until the
-new one is published), then `sudo sb completion install`: sb-go's
-completion files call a command sb doesn't have.
+An older sb-go takes three runs of `sb update`: the first updates sb-go
+to 0.2.0, the second moves you to sb, and the third updates Saltbox.
+
+To switch by hand instead, run the installer with `--repair`, then
+`sudo sb completion install`: sb-go's completion files call a command sb
+doesn't have.
+
+```sh
+curl -sL https://install.saltbox.dev | sudo -H bash -s -- --repair
+sudo sb completion install
+```
 
 ## Changes that could trip you up
 

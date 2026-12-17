@@ -14,8 +14,7 @@ x86_64 only; a hand-installed arm64 sb updates itself on its channel.
 
 ## Install
 
-Once this installer is published at install.saltbox.dev, which today still
-serves sb-go's, a fresh Ubuntu host installs with:
+A fresh Ubuntu host installs with:
 
 ```sh
 curl -sL https://install.saltbox.dev | sudo -H bash && cd /srv/git/saltbox
