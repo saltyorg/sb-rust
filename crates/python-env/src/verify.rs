@@ -308,7 +308,7 @@ fn within(root: &Path, path: &Path) -> Option<PathBuf> {
 
 /// A file opened to read: never waiting on a FIFO, never a controlling
 /// terminal. (Constants, as the flag sets below: bitflags' `union`.)
-const READ: OFlags = OFlags::RDONLY
+pub(crate) const READ: OFlags = OFlags::RDONLY
     .union(OFlags::NONBLOCK)
     .union(OFlags::NOCTTY)
     .union(OFlags::CLOEXEC);

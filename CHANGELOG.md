@@ -95,7 +95,9 @@ are tagged `X.Y.Z-rc.N`.
 - **The Ansible environment's pin files** (`.python-version`,
   `.uv-version`) and its manifest are read only as plain files of at
   most 1 MiB: a link, a FIFO or a device there is an error instead of
-  being read until it ends.
+  being read until it ends. The requirements lock beside them is hashed
+  only as a plain file too: a link, a FIFO or a device there is an
+  error instead of hanging `sb update`.
 - **`sb logs`' follow** reads a journal file's new entries 512 at a
   time and keeps its place when a burst fills a poll, where it read the
   whole backlog's list at once and, after a full poll, walked the list

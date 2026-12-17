@@ -197,13 +197,31 @@ pub fn check_uv_minimum(minimum: &str, provided: &str) -> Result<(), ToolchainEr
 }
 
 /// The sha256 of the file at `path`, lower-case hex: release's streaming
-/// `sha256_file` (release spec amendment R8) in hex.
+/// `sha256_reader` (release spec amendment R8) in hex. The lock sits in
+/// the Saltbox user's checkout and root reads it, so, as for the pin
+/// files (decision 26), it is opened never through a link at `path`
+/// (`O_NOFOLLOW`), without blocking on a FIFO (`O_NONBLOCK`) or taking a
+/// terminal (`O_NOCTTY`), and must be a regular file, checked on the
+/// handle (rustix's `open`,
+/// <https://docs.rs/rustix/1.1.6/rustix/fs/fn.open.html>). Saltbox keeps
+/// the lock as a plain file. Any length: Ansible's lock is read whole by
+/// `uv pip sync` anyway.
 ///
 /// # Errors
 ///
-/// The file's read error.
+/// The open's error (`ELOOP` for a link), a file that isn't regular, or
+/// the read's error.
 pub fn file_sha256(path: &Path) -> io::Result<String> {
-    sb_release::sha256_file(path).map(hex::encode)
+    use rustix::fs::{Mode, OFlags};
+    let flags = crate::verify::READ.union(OFlags::NOFOLLOW);
+    let file = std::fs::File::from(rustix::fs::open(path, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    sb_release::sha256_reader(file).map(hex::encode)
 }
 
 /// The checkout's pins (sb-go's `Reconcile`, its first lines): both pin
@@ -740,5 +758,46 @@ mod tests {
         std::fs::write(&path, vec![b'a'; 200_000]).expect("write");
         let digest = file_sha256(&path).expect("digest");
         assert_eq!(digest, hex::encode(Sha256::digest(vec![b'a'; 200_000])));
+    }
+
+    /// The lock sits in the Saltbox user's checkout: a link there (even
+    /// to a regular file) and a FIFO are refused, the FIFO without
+    /// blocking.
+    #[test]
+    fn a_lock_that_is_a_link_or_a_fifo_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("real.txt"), "abc").expect("real");
+        for case in ["link", "fifo"] {
+            let path = dir.path().join(case);
+            if case == "link" {
+                std::os::unix::fs::symlink("real.txt", &path).expect("link");
+            } else {
+                rustix::fs::mknodat(
+                    rustix::fs::CWD,
+                    &path,
+                    rustix::fs::FileType::Fifo,
+                    rustix::fs::Mode::from_raw_mode(0o600),
+                    0,
+                )
+                .expect("mkfifo");
+            }
+            let (sent, received) = std::sync::mpsc::channel();
+            let _reader = std::thread::spawn(move || {
+                let _ = sent.send(file_sha256(&path));
+            });
+            let read = received
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("the read ended without blocking");
+            let err = read.expect_err(case);
+            if case == "link" {
+                assert_eq!(
+                    err.raw_os_error(),
+                    Some(rustix::io::Errno::LOOP.raw_os_error()),
+                    "{err}"
+                );
+            } else {
+                assert!(err.to_string().contains("not a regular file"), "{err}");
+            }
+        }
     }
 }

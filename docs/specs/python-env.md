@@ -121,8 +121,10 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
     (<v>) provides`. A list with no 3.12: `this Saltbox branch has no
     pinned Python, and this sb's uv (<v>) offers no Python 3.12; run sb
     self-update`.
-- The lock's sha256 (sb-release's `sha256_file`: sha2, or aws-lc on an
-  `x86_64` CPU without SHA instructions) and `git rev-parse HEAD` in the checkout
+- The lock's sha256 (sb-release's `sha256_reader`: sha2, or aws-lc on an
+  `x86_64` CPU without SHA instructions; the lock opened never through a
+  link at its path, without blocking, and refused unless it is a regular
+  file, as for the pins, difference 26) and `git rev-parse HEAD` in the checkout
   (capture, 10 s; sb-go has none) go into the manifest. git runs without
   an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
   `GIT_COMMON_DIR`, object store, other repository-local or `GIT_TRACE*`
@@ -760,7 +762,9 @@ moved), so `ops` callers and the tests can read them.
     the Saltbox user owns (a link to `/dev/zero` would fill memory). sb
     refuses a link at the path, a file that isn't regular and one over
     1 MiB, with the read error. Saltbox keeps `.python-version` and
-    `.uv-version` as plain files, and sb writes the manifest.
+    `.uv-version` as plain files, and sb writes the manifest. The lock
+    is hashed under the same open (no link, no blocking, regular files
+    only) at any length, as `uv pip sync` reads it whole (2026-12-17).
 
 ### Scope
 
@@ -1157,6 +1161,12 @@ developer's host. Every path is a `Layout` field on a `tempfile` root.
   runs as root anyway. A local writer can also keep a fact that reports
   a newer version (decision 2 keeps a newer one). Added with module
   build M19, from its security review.
+- **The lock is hashed from one open and read again by `uv pip sync`**
+  by its path, which follows a link: a lock replaced between the two
+  gives a manifest whose `lock_sha256` describes the file sb hashed, not
+  the one uv installed. Only the checkout's owner can replace it, and
+  they can edit the lock and the playbooks Ansible runs as root anyway
+  (2026-12-17).
 - **No lock between concurrent sb runs** (sb-go has none). *Amended
   2026-11-18: the host-wide run lock waits for the other run (cli-core
   spec, "Run lock").*
