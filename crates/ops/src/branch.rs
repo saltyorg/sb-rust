@@ -234,6 +234,7 @@ pub async fn run(
         branch: name,
         owner: &owner,
         notice: decision.notice.as_deref(),
+        discards: decision.discards,
     };
     let result = switch(&mut runner, &switching, checkouts, tools).await;
     runner.finish();
@@ -241,7 +242,7 @@ pub async fn run(
 }
 
 /// The switch [`switch`] makes: the checkout, to which branch, its owner
-/// after it, and the local changes notice.
+/// after it, the local changes notice, and whether it discards any.
 #[derive(Debug, Clone, Copy)]
 struct Switching<'a> {
     checkout: Checkout,
@@ -249,6 +250,7 @@ struct Switching<'a> {
     branch: &'a str,
     owner: &'a str,
     notice: Option<&'a str>,
+    discards: bool,
 }
 
 /// The switch under sb-go's labels (spec, steps 3 to 5): "Switching
@@ -273,6 +275,7 @@ async fn switch(
         branch,
         owner,
         notice,
+        discards,
     } = *switching;
     let repo_name = repo.name();
     let labels = Labels::new(
@@ -285,11 +288,20 @@ async fn switch(
             if let Some(notice) = notice {
                 step.info(notice);
             }
+            let mut cache = TagCache::load(checkouts.root());
+            // Before the reset discards local changes, as `update` does
+            // (ops spec, step 9a): the entry may hold local roles' tags
+            // under the commit, and a switch to the same commit whose
+            // rebuild then fails mustn't leave it valid.
+            if discards {
+                cache
+                    .forget(&checkouts.playbooks(checkout))
+                    .context("error dropping the tags cache's stale entry")?;
+            }
             update(step, repo, branch, owner).await?;
             if checkout == Checkout::Saltbox {
                 reconcile_runtime(step, tools.python, Some(owner)).await?;
             }
-            let mut cache = TagCache::load(checkouts.root());
             tags(
                 step,
                 &mut cache,

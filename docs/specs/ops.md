@@ -1248,7 +1248,12 @@ the mock-ups; decisions 36 to 38). sb-go printed none of this.
 4. Saltbox only: python-env's `reconcile_runtime`, the same call as
    `update`'s step 7 (decision 21).
 5. "Updating <Repo> tags cache" (ansible's `TagCache::refresh`), always,
-   as sb-go.
+   as sb-go. *Added 2026-12-17:* when the switch discards local changes,
+   the checkout's entry is dropped from the file (ansible's `forget`)
+   before step 3's reset, as `update`'s step 9a does: a switch to the
+   commit it is on, whose local roles the reset discards, leaves no
+   entry valid if a later step fails. One that discards nothing keeps
+   it, so a mistyped branch costs no listing.
 
 No prompt: the argument is the answer (decision 20).
 

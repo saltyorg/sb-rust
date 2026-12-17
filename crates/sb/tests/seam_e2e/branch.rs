@@ -353,6 +353,59 @@ fn local_changes_need_discard_local_without_a_terminal() {
     assert!(!root.join("notes.txt").exists());
 }
 
+/// A switch discarding local changes drops the checkout's tags cache
+/// entry before the reset, as `update` does (ops spec, step 9a): switched
+/// to the branch it is on, HEAD doesn't move, so an entry left in place
+/// by a failed rebuild would still pass as fresh for the discarded tree.
+#[test]
+fn a_switch_that_discards_drops_the_tags_cache_entry_first() {
+    if !root_gate::requested() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tools = Tools::new(dir.path());
+    let (root, _) = saltbox(dir.path(), "nobody");
+    // Ignored, as Saltbox's .gitignore has it, so the reset's clean keeps
+    // the cache file.
+    std::fs::write(
+        root.join(".git/info/exclude"),
+        format!("/{}\n", sb_ansible::CACHE_FILE),
+    )
+    .expect("exclude");
+    tools
+        .sb()
+        .args(["branch", "master", "--color=never"])
+        .env("SB_SALTBOX_DIR", &root)
+        .assert()
+        .success();
+    let saltbox = sb_ansible::Repo::saltbox(&root);
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    let entry = sb_ansible::TagCache::load(&root).entry(&saltbox);
+    assert_eq!(entry.expect("the tags cached").commit, head);
+    // A switch that discards nothing and fails keeps it.
+    tools
+        .sb()
+        .args(["branch", "missing", "--color=never"])
+        .env("SB_SALTBOX_DIR", &root)
+        .assert()
+        .code(1);
+    let kept = sb_ansible::TagCache::load(&root).entry(&saltbox);
+    assert_eq!(kept.expect("the entry kept").commit, head);
+    dirty(&root);
+    // The rebuild fails: a stand-in ansible-playbook that lists nothing.
+    let failing = dir.path().join("failing").join("ansible-playbook");
+    std::fs::create_dir_all(failing.parent().expect("dir")).expect("dir");
+    sb_cli_core::testing::write_program(&failing, "#!/bin/sh\nexit 1\n");
+    let mut cmd = tools.sb();
+    cmd.args(["branch", "master", "--discard-local", "--color=never"])
+        .env("SB_SALTBOX_DIR", &root)
+        .env("SB_ANSIBLE_PLAYBOOK", &failing);
+    without_terminal(&cmd).assert().code(1);
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
+    assert!(!root.join("notes.txt").exists());
+    assert_eq!(sb_ansible::TagCache::load(&root).entry(&saltbox), None);
+}
+
 /// On a terminal the question on the alternate screen; `n` switches
 /// nothing, sb ends well after its warning, the checkout as it was.
 #[test]
