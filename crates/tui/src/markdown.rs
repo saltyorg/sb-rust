@@ -334,7 +334,9 @@ fn on_screen(style: Style, profile: Profile) -> Style {
 }
 
 /// `text` sanitized by `DisplayText` (colour off) on one line, its lines
-/// joined by a space.
+/// joined by a space (also the restore form's failure reasons). An escape
+/// sequence goes with its payload; ratatui's buffer drops only the
+/// control characters and would show the rest.
 pub(crate) fn one_line(text: &str) -> String {
     DisplayText::from_bytes(text.as_bytes(), false)
         .lines()

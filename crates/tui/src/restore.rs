@@ -49,6 +49,7 @@ use tui_scrollview::ScrollViewState;
 use zeroize::Zeroizing;
 
 use crate::hints::{Group, Hint, Key, Keys, Meaning, Overlay};
+use crate::markdown::one_line;
 use crate::split;
 use crate::term::{App, Ending, Flow, Tui};
 
@@ -1220,18 +1221,6 @@ fn field(masked: bool) -> TextArea<'static> {
     }
     area.set_cursor_line_style(Style::new());
     area
-}
-
-/// A failure's reason as one line of text: term-ui's `DisplayText`,
-/// colour off, as the service's address and the files are shown, its
-/// lines joined by a space. An escape sequence goes with its payload;
-/// ratatui's buffer drops only the control characters and would show the
-/// rest.
-fn one_line(reason: &str) -> String {
-    DisplayText::from_bytes(reason.as_bytes(), false)
-        .lines()
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// `path`'s lines as the viewer shows them: each made safe (term-ui's
