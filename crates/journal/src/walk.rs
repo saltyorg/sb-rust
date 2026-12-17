@@ -545,7 +545,7 @@ fn decode(
         End::Newest => Either::Left((0..picked.len()).rev()),
         End::Oldest => Either::Right(0..picked.len()),
     };
-    let mut payloads = Payloads::with_scratch(payload_limit, std::mem::take(scratch));
+    let mut payloads = Payloads::with_scratch(std::mem::take(scratch));
     let mut left = payload_limit;
     for (i, at) in order.enumerate() {
         let c = &picked[at];
@@ -1239,9 +1239,11 @@ fn lists(f: &JournalFile, d: &DataRef, entry: u64, errors: &mut ReadErrors) -> b
 /// The DATA payloads one page has read, keyed by (file index, offset): a
 /// field, `None` for a payload without `=` (skipped), the objects that
 /// failed, so another entry listing one isn't decoded again, and those
-/// that went over the whole limit (`whole`) on their own, which can never
-/// fit: an entry listing one is refused without decoding it again, so a
-/// page skipping several such entries decodes the object once.
+/// that went over what was left (`over`), with the most room each went
+/// over: an object needs more than that, so an entry meeting it with no
+/// more room left is refused without decoding it again, and a page
+/// skipping several such entries decodes the object once. One that went
+/// over the whole limit can never fit.
 ///
 /// The keys hash with foldhash's `RandomState`, hashbrown's default
 /// (<https://docs.rs/foldhash/0.2.0/foldhash/fast/struct.RandomState.html>):
@@ -1252,22 +1254,14 @@ fn lists(f: &JournalFile, d: &DataRef, entry: u64, errors: &mut ReadErrors) -> b
 pub(crate) struct Payloads {
     fields: HashMap<(usize, u64), Option<Field>, RandomState>,
     failed: HashSet<(usize, u64), RandomState>,
-    too_large: HashSet<(usize, u64), RandomState>,
-    whole: usize,
+    over: HashMap<(usize, u64), usize, RandomState>,
     scratch: DecompressScratch,
 }
 
 impl Payloads {
-    /// An empty cache for reads within `whole` bytes each.
-    pub(crate) fn within(whole: usize) -> Self {
-        Self::with_scratch(whole, DecompressScratch::default())
-    }
-
-    /// An empty cache for reads within `whole` bytes each, reusing an
-    /// existing decompression scratch.
-    fn with_scratch(whole: usize, scratch: DecompressScratch) -> Self {
+    /// An empty cache, reusing an existing decompression scratch.
+    fn with_scratch(scratch: DecompressScratch) -> Self {
         Self {
-            whole,
             scratch,
             ..Self::default()
         }
@@ -1330,24 +1324,30 @@ fn record_items(
         if payloads.failed.contains(&(file, item)) {
             return Err(f.error(crate::KnownBad { item }.into()));
         }
-        if payloads.too_large.contains(&(file, item)) {
-            let over = ReadErrorKind::OverLimit {
-                context: format!("data {item:#x} (read before)"),
-                over: crate::OverLimit { limit: *left },
-            };
-            return Err(in_fields(cursor.seqnum, f.error(over)));
-        }
         let allowed = *left;
         let field = match payloads.fields.entry((file, item)) {
             hash_map::Entry::Occupied(o) => o.into_mut(),
             hash_map::Entry::Vacant(v) => {
+                // It needs more than the room it went over before.
+                if payloads
+                    .over
+                    .get(&(file, item))
+                    .is_some_and(|&room| allowed <= room)
+                {
+                    let over = ReadErrorKind::OverLimit {
+                        context: format!("data {item:#x} (read before)"),
+                        over: crate::OverLimit { limit: allowed },
+                    };
+                    return Err(in_fields(cursor.seqnum, f.error(over)));
+                }
                 match f.data_payload_spending_with(item, left, &mut payloads.scratch) {
                     Ok(p) => v.insert(Field::new(p)),
                     Err(err) => {
-                        if !err.is_over_limit() {
+                        if err.is_over_limit() {
+                            let room = payloads.over.entry((file, item)).or_default();
+                            *room = (*room).max(allowed);
+                        } else {
                             payloads.failed.insert((file, item));
-                        } else if allowed == payloads.whole {
-                            payloads.too_large.insert((file, item));
                         }
                         return Err(in_fields(cursor.seqnum, err));
                     }
@@ -2260,6 +2260,33 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].cursor.seqnum, 100);
         assert_eq!(j.errors.shown.len(), 1, "{:?}", texts(&j.errors));
+    }
+
+    /// Entries listing a small field and then one object that decodes
+    /// past what the field leaves: the newest is skipped after decoding
+    /// it, and the others, which meet it with no more room, are skipped
+    /// without decoding it again; the entries before them are shown.
+    #[test]
+    fn an_object_over_what_was_left_is_decoded_once() {
+        let bytes = xz_expanding();
+        let mut c = with_entries(2, |c| {
+            let small = c.data(b"S=s");
+            let bomb = c.data_raw(1, &bytes, 0);
+            vec![vec![small, bomb]; 3]
+        });
+        let (t, _f) = c.write();
+        let mut j = one(t.path());
+        j.payload_limit = 1000;
+        assert_eq!(messages(&j.tail(&[], 10, None)), ["m0", "m1"]);
+        let shown = texts(&j.errors);
+        assert_eq!(shown.len(), 3, "{shown:?}");
+        assert!(shown[0].contains(": xz: "), "{shown:?}");
+        for later in &shown[1..] {
+            assert!(later.contains(" (read before): payload over"), "{shown:?}");
+            // Not decoded again: no xz stage (the temp path can hold "xz").
+            assert!(!later.contains(": xz: "), "{shown:?}");
+        }
+        assert!(j.errors.shown.iter().all(ReadError::is_too_large));
     }
 
     /// An error between two copies of one offset (two values of a term

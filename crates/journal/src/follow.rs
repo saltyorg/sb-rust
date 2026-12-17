@@ -530,7 +530,7 @@ impl Follow {
         let boots = self.boots();
         let mut streams: Vec<Vec<Candidate>> = Vec::new();
         let mut decoded: HashMap<(usize, u64), Record> = HashMap::new();
-        let mut payloads = Payloads::within(limit);
+        let mut payloads = Payloads::default();
         let mut reached = false;
         let shown = &mut self.shown;
         for (i, f) in self.files.iter_mut().enumerate() {

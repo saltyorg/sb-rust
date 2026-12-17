@@ -491,7 +491,11 @@ Limits by design:
    entry at a page's edge, or an unreadable one, doesn't count as
    beyond the page (`more_older`/`more_newer`), where journalctl, which
    shows it, has an entry there: the page's `oldest_chosen` and
-   `newest_chosen` page past it (page-M1, page-M2).
+   `newest_chosen` page past it (page-M1, page-M2). An entry skipped as
+   over the limit leaves the whole limit to the next one, so the work is
+   bounded per entry. A DATA object that went over the room it had is
+   remembered for the page (or the wake, following): an entry meeting it
+   with no more room left is refused without decoding it again.
 6. **xz decoding has a 64 MiB decoder-memory bound** (journald's xz
    dictionary is 1 MiB).
 7. **Unit names:** only "no dot → `.service`" mangling; other forms are
