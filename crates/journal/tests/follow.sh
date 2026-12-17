@@ -83,8 +83,12 @@ image=$2
 # all: every scenario; tmpfs: the flush ones, /run/log being a tmpfs.
 mode=${3:-all}
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null
-apt-get install -y -qq systemd >/dev/null 2>&1
+# shellcheck source=lib.sh
+. /lib.sh
+apt_install systemd || {
+  echo "  FAIL  $image ($rel rules, $mode): apt_install failed" >&2
+  exit 2
+}
 echo "$image ($rel rules, /run/log on $(stat -f -c %T /run/log 2>/dev/null || stat -f -c %T /run)): $(journalctl --version | head -1)"
 systemd-machine-id-setup >/dev/null 2>&1
 mid=$(cat /etc/machine-id)
@@ -94,8 +98,6 @@ done
 fail=0
 bad() { fail=1; echo "  FAIL  $1"; }
 
-# shellcheck source=lib.sh
-. /lib.sh
 stop_jd() { # signal
   kill "-$1" "$jdpid" 2>/dev/null; wait "$jdpid" 2>/dev/null
 }

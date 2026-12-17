@@ -68,8 +68,12 @@ max_tail=$4
 max_back=$5
 max_forward=$6
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null
-apt-get install -y -qq systemd systemd-journal-remote >/dev/null 2>&1
+# shellcheck source=lib.sh
+. /lib.sh
+apt_install systemd systemd-journal-remote || {
+  echo "  FAIL  $image ($rel rules): apt_install failed" >&2
+  exit 2
+}
 # shellcheck source=checks.sh
 . /checks.sh
 remote=$(first_of /usr/lib/systemd/systemd-journal-remote /lib/systemd/systemd-journal-remote)
@@ -114,8 +118,6 @@ boot_checks "$rel" "$remote"
 # Live: the release's own journald, run standalone.
 mkdir -p /var/log/journal
 jd=$(first_of /usr/lib/systemd/systemd-journald /lib/systemd/systemd-journald)
-# shellcheck source=lib.sh
-. /lib.sh
 start_jd "$jd" sb-probe
 journalctl --flush >/dev/null 2>&1 || bad "journalctl --flush"
 # The flush must at least have created the persistent journal. Run
@@ -154,7 +156,7 @@ check "live journald by identifier" e.json a.json
 # local journal. 26.04's journalctl takes that user's coredumps or
 # root's, and sb-journal given --coredump-uid the same; 22.04's and
 # 24.04's take root's only.
-apt-get install -y -qq systemd-coredump >/dev/null 2>&1 || bad "coredump row: systemd-coredump doesn't install"
+apt_install systemd-coredump || bad "coredump row: systemd-coredump doesn't install"
 coredump_uid
 if [ -z "$cuid" ] || [ "$cuid" = 0 ]; then
   bad "coredump row: no systemd-coredump user (${cuid:-none}); the local rule isn't checked"

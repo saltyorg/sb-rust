@@ -47,8 +47,9 @@ inner() {
 set -eu -o pipefail
 rel=$1
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null
-apt-get install -y -qq systemd-journal-remote >/dev/null 2>&1
+# shellcheck source=lib.sh
+. /lib.sh
+apt_install systemd-journal-remote
 remote=/usr/lib/systemd/systemd-journal-remote
 [ -x "$remote" ] || remote=/lib/systemd/systemd-journal-remote
 cd /tmp
@@ -75,6 +76,6 @@ for rel in 22.04 24.04; do
   containers+=("$c")
   docker rm -f "$c" >/dev/null 2>&1 || true
   docker run -d --name "$c" --memory 2g --cpus 2 -v "$bin:/sbj:ro" -v "$out:/out" \
-    "ubuntu:$rel" sleep 1800 >/dev/null
+    -v "$PWD/crates/journal/tests/lib.sh:/lib.sh:ro" "ubuntu:$rel" sleep 1800 >/dev/null
   docker exec -i "$c" bash -s -- "$rel" "$(id -u):$(id -g)" < <(inner)
 done

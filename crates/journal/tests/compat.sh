@@ -76,12 +76,14 @@ setup() {
   cat <<'EOS'
 set -u -o pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null
-apt-get install -y -qq systemd systemd-journal-remote >/dev/null 2>&1
-# shellcheck source=checks.sh
-. /checks.sh
 # shellcheck source=lib.sh
 . /lib.sh
+apt_install systemd systemd-journal-remote || {
+  echo "  FAIL  ${3:-$1} (compat $*): apt_install failed" >&2
+  exit 2
+}
+# shellcheck source=checks.sh
+. /checks.sh
 remote=$(first_of /usr/lib/systemd/systemd-journal-remote /lib/systemd/systemd-journal-remote)
 jd=$(first_of /usr/lib/systemd/systemd-journald /lib/systemd/systemd-journald)
 coredump_uid

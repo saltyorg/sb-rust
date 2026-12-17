@@ -49,8 +49,12 @@ inner() {
 set -u -o pipefail
 rel=$1 lines=$2 image=$3
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null
-apt-get install -y -qq systemd jq >/dev/null 2>&1
+# shellcheck source=lib.sh
+. /lib.sh
+apt_install systemd jq || {
+  echo "  FAIL  $image ($rel rules): apt_install failed" >&2
+  exit 2
+}
 echo "$image ($rel rules): $(journalctl --version | head -1), $lines lines per writer"
 fail=0
 bad() { fail=1; echo "  FAIL  $1"; }
@@ -72,8 +76,6 @@ systemd-machine-id-setup >/dev/null 2>&1
 for jd in /usr/lib/systemd/systemd-journald /lib/systemd/systemd-journald; do
   [ -x "$jd" ] && break
 done
-# shellcheck source=lib.sh
-. /lib.sh
 start_jd "$jd" sb-probe
 journalctl --flush >/dev/null 2>&1 || bad "journalctl --flush"
 mid=$(cat /etc/machine-id)
