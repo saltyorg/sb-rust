@@ -201,8 +201,8 @@ impl Systemd {
         }
     }
 
-    /// Ask the bus `bus` instead (tests: sb-host's `bus::testing`).
-    #[cfg(any(test, feature = "testing"))]
+    /// Ask the bus `bus` instead (e.g. a [`Bus::shared`] handle or a test's
+    /// `bus::testing::FakeBus`).
     #[must_use]
     pub fn with_bus(mut self, bus: Bus) -> Self {
         self.bus = bus;

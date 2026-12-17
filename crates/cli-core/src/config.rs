@@ -116,6 +116,44 @@ pub fn read_bytes_nofollow(path: &Path, cap: usize) -> Result<Option<Vec<u8>>, C
     }
 }
 
+/// Whether `path` is already a regular (non-symlink) file with exact mode
+/// `mode` and exact bytes `expected`.
+///
+/// Opens once with `O_NOFOLLOW` and checks file type, mode, and length on the
+/// opened descriptor before reading, avoiding both a separate `lstat` and a
+/// check-then-open race.
+#[must_use]
+pub fn file_matches_nofollow(path: &Path, mode: u32, expected: &[u8]) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let Ok(fd) = rustix::fs::open(
+        path,
+        read_flags().union(rustix::fs::OFlags::NOFOLLOW),
+        rustix::fs::Mode::empty(),
+    ) else {
+        return false;
+    };
+    let file = std::fs::File::from(fd);
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if !metadata.file_type().is_file()
+        || metadata.permissions().mode() & 0o7777 != mode
+        || metadata.len() != expected.len() as u64
+    {
+        return false;
+    }
+    let mut bytes = Vec::with_capacity(expected.len().saturating_add(1));
+    if file
+        .take((expected.len() as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return false;
+    }
+    bytes == expected
+}
+
 /// The bytes of an opened file: a regular file (checked on the handle, so
 /// there's no race) of at most `cap` bytes (`None`: any length).
 fn read_opened_bytes(
@@ -1670,5 +1708,28 @@ mod tests {
                 "cached: {text}"
             );
         }
+    }
+
+    #[test]
+    fn file_matches_nofollow_checks_type_mode_length_and_bytes() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = file(dir.path(), "stub", "same");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert!(file_matches_nofollow(&path, 0o644, b"same"));
+        assert!(!file_matches_nofollow(&path, 0o755, b"same"));
+        assert!(!file_matches_nofollow(&path, 0o644, b"diff"));
+        assert!(!file_matches_nofollow(&path, 0o644, b"shorter"));
+        assert!(!file_matches_nofollow(
+            &dir.path().join("missing"),
+            0o644,
+            b"same"
+        ));
+        assert!(!file_matches_nofollow(dir.path(), 0o755, b""));
+
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).expect("symlink");
+        assert!(!file_matches_nofollow(&link, 0o644, b"same"));
     }
 }

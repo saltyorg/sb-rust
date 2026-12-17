@@ -435,10 +435,11 @@ pub async fn report(
     colours: Colours<'_>,
     load: impl FnOnce() -> config::Loaded,
 ) -> Result<Report, Error> {
+    let bus = sb_host::bus::Bus::shared();
     let sources = Sources {
         docker: DockerSettings::from_env(),
-        systemd: Systemd::new(),
-        logins: logins::Sources::from_env(),
+        systemd: Systemd::new().with_bus(bus.clone()),
+        logins: logins::Sources::from_env_with_bus(bus),
         banner: banner::Tools::system(),
     };
     report_from(options, colours, sources, load).await
@@ -622,10 +623,11 @@ pub async fn report_json(
     options: &Options,
     load: impl FnOnce() -> config::Loaded,
 ) -> Result<Report, Error> {
+    let bus = sb_host::bus::Bus::shared();
     let sources = Sources {
         docker: DockerSettings::from_env(),
-        systemd: Systemd::new(),
-        logins: logins::Sources::from_env(),
+        systemd: Systemd::new().with_bus(bus.clone()),
+        logins: logins::Sources::from_env_with_bus(bus),
         banner: banner::Tools::system(),
     };
     report_json_from(options, sources, load).await

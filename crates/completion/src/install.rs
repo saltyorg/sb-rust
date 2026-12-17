@@ -661,29 +661,37 @@ fn identifies(data: &[u8], shell: Shell, name: &str) -> bool {
     // Go's `bytes.Contains`; std has no substring search on bytes.
     // https://docs.rs/memchr/2.8.3/memchr/memmem/fn.find.html
     let has = |text: &str| memchr::memmem::find(data, text.as_bytes()).is_some();
-    let shell_name = shell.name();
-    if has(&marker(shell, name))
-        || has(&format!("# sb-go completion {shell_name} {name}\n"))
-        || has(&format!(
-            "# sb-go managed completion v1 {shell_name} {name} "
-        ))
-    {
-        return true;
+    if has("# sb") {
+        let shell_name = shell.name();
+        if has(&marker(shell, name))
+            || has(&format!("# sb-go completion {shell_name} {name}\n"))
+            || has(&format!(
+                "# sb-go managed completion v1 {shell_name} {name} "
+            ))
+        {
+            return true;
+        }
     }
     if has("# Custom tag completion for 'install' command with comma-separated support")
         && has(&format!("_{name}_custom_install_tags()"))
     {
         return true;
     }
+    let name_bytes = name.as_bytes();
     match shell {
         Shell::Bash => {
-            data.starts_with(format!("# bash completion for {name} ").as_bytes())
+            data.strip_prefix(b"# bash completion for ")
+                .and_then(|rest| rest.strip_prefix(name_bytes))
+                .is_some_and(|rest| rest.starts_with(b" "))
                 && has(&format!("_{name}_install_completion()"))
         }
         Shell::Zsh => {
-            data.starts_with(
-                format!("#compdef {name}\n\n# {name} zsh completion script\n").as_bytes(),
-            ) && has(&format!("_{name}_install_tags()"))
+            data.strip_prefix(b"#compdef ")
+                .and_then(|rest| rest.strip_prefix(name_bytes))
+                .and_then(|rest| rest.strip_prefix(b"\n\n# "))
+                .and_then(|rest| rest.strip_prefix(name_bytes))
+                .is_some_and(|rest| rest.starts_with(b" zsh completion script\n"))
+                && has(&format!("_{name}_install_tags()"))
         }
         Shell::Fish => false,
     }
@@ -810,6 +818,9 @@ fn make_dir(dir: &Path) -> std::io::Result<()> {
 /// 0644, synced, then renamed over it (sb-go's `atomicWrite`; tempfile's
 /// `persist`, <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.persist>).
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if sb_cli_core::config::file_matches_nofollow(path, 0o644, data) {
+        return Ok(());
+    }
     let dir = path.parent().unwrap_or(Path::new("/"));
     let mut file = tempfile::Builder::new()
         .prefix(".sb-completion-")
@@ -1607,5 +1618,37 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.path()).expect("list").count(), 1);
         let missing = root.path().join("no/such/sb.bash");
         assert!(write_atomic(&missing, b"x").is_err());
+    }
+
+    #[test]
+    fn write_atomic_skips_unchanged_0644_file_but_replaces_wrong_mode_or_symlink() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let root = tempfile::tempdir().expect("temp dir");
+        let path = root.path().join("sb.bash");
+        write_atomic(&path, b"same").expect("initial");
+        let ino = std::fs::symlink_metadata(&path).expect("meta").ino();
+        // Identical regular 0644 file: skipped in place (same inode).
+        write_atomic(&path, b"same").expect("skip");
+        assert_eq!(std::fs::symlink_metadata(&path).expect("meta").ino(), ino);
+        // Wrong permissions: replaced and restored to 0644.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        write_atomic(&path, b"same").expect("fix mode");
+        let meta = std::fs::symlink_metadata(&path).expect("meta");
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
+        assert_ne!(meta.ino(), ino);
+        // Symlink to identical target: replaced with a regular file.
+        let target = root.path().join("target");
+        std::fs::write(&target, b"same").expect("target");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let link = root.path().join("link.bash");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        write_atomic(&link, b"same").expect("replace link");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("meta")
+                .file_type()
+                .is_file()
+        );
     }
 }

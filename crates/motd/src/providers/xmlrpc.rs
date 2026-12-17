@@ -22,9 +22,11 @@
 //! another XML-RPC crate: map
 //! policy 3 (thin clients); none is in the tree.
 
+use std::borrow::Cow;
+
 use quick_xml::Writer;
 use quick_xml::escape::resolve_xml_entity;
-use quick_xml::events::{BytesDecl, BytesText, Event};
+use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::reader::Reader;
 
 /// How deep an answer may nest values: rTorrent's deepest is a list of
@@ -261,17 +263,18 @@ pub fn response(body: &str) -> Result<Vec<Value>, Error> {
     };
     walk.reader.config_mut().expand_empty_elements = true;
     walk.open("methodResponse")?;
-    match walk.next_start()?.as_str() {
+    let root = walk.next_start()?;
+    match root.local_name().as_ref() {
         "params" => {
             let mut params = Vec::new();
             loop {
                 match walk.significant()? {
-                    Tag::Start(name) if name == "param" => {
+                    Tag::Start(start) if start.local_name().as_ref() == "param" => {
                         walk.open("value")?;
                         params.push(walk.value(0)?);
                         walk.close("param")?;
                     }
-                    Tag::End(name) if name == "params" => break,
+                    Tag::End(end) if end.local_name().as_ref() == "params" => break,
                     other => return Err(unexpected(&other)),
                 }
             }
@@ -305,42 +308,52 @@ fn fault_of(fault: &Value) -> Error {
     }
 }
 
-/// An element boundary or a run of text in the answer.
+/// An element boundary or a run of text in the answer, borrowing directly
+/// from the response body where possible to avoid per-tag heap allocations.
 #[derive(Debug, PartialEq)]
-enum Tag {
-    Start(String),
-    End(String),
-    Text(String),
+enum Tag<'a> {
+    Start(BytesStart<'a>),
+    End(BytesEnd<'a>),
+    Text(Cow<'a, str>),
 }
 
-fn unexpected(tag: &Tag) -> Error {
+fn unexpected(tag: &Tag<'_>) -> Error {
     Error::Unexpected(match tag {
-        Tag::Start(name) => format!("<{name}>"),
-        Tag::End(name) => format!("</{name}>"),
+        Tag::Start(start) => format!("<{}>", start.local_name().as_ref()),
+        Tag::End(end) => format!("</{}>", end.local_name().as_ref()),
         Tag::Text(_) => "text out of place".to_string(),
     })
 }
 
 /// Whether `tag` is text of spaces and line ends only, which XML-RPC's
 /// layout may put between elements.
-fn blank(tag: &Tag) -> bool {
+fn blank(tag: &Tag<'_>) -> bool {
     matches!(tag, Tag::Text(text) if text.trim().is_empty())
+}
+
+/// Appends `piece` to an optional `Cow`, borrowing directly when it is the
+/// first piece and allocating only when multiple pieces or entities join.
+fn push_text<'a>(slot: &mut Option<Cow<'a, str>>, piece: Cow<'a, str>) {
+    match slot {
+        None => *slot = Some(piece),
+        Some(existing) => existing.to_mut().push_str(&piece),
+    }
 }
 
 /// The reader, walked tag by tag, with at most one tag read ahead.
 struct Walk<'a> {
     reader: Reader<&'a [u8]>,
-    pending: Option<Tag>,
+    pending: Option<Tag<'a>>,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
     /// The next tag: a run of text and references joined into one text,
     /// comments and the declaration passed over.
-    fn next_tag(&mut self) -> Result<Tag, Error> {
+    fn next_tag(&mut self) -> Result<Tag<'a>, Error> {
         if let Some(tag) = self.pending.take() {
             return Ok(tag);
         }
-        let mut text: Option<String> = None;
+        let mut text: Option<Cow<'a, str>> = None;
         loop {
             let event = self
                 .reader
@@ -348,28 +361,30 @@ impl Walk<'_> {
                 .map_err(|err| Error::Unexpected(format!("not XML: {err}")))?;
             let tag = match event {
                 Event::Text(t) => {
-                    text.get_or_insert_with(String::new)
-                        .push_str(&t.xml10_content());
+                    push_text(&mut text, t.xml10_content());
                     continue;
                 }
                 Event::CData(t) => {
-                    text.get_or_insert_with(String::new)
-                        .push_str(&t.xml10_content());
+                    push_text(&mut text, t.xml10_content());
                     continue;
                 }
                 Event::GeneralRef(r) => {
-                    let resolved = match r.resolve_char_ref() {
-                        Ok(Some(c)) => c.to_string(),
-                        Ok(None) => resolve_xml_entity(&r)
-                            .ok_or_else(|| Error::Unexpected(format!("&{};", &*r)))?
-                            .to_string(),
+                    match r.resolve_char_ref() {
+                        Ok(Some(c)) => text
+                            .get_or_insert_with(|| Cow::Owned(String::new()))
+                            .to_mut()
+                            .push(c),
+                        Ok(None) => {
+                            let resolved = resolve_xml_entity(&r)
+                                .ok_or_else(|| Error::Unexpected(format!("&{};", &*r)))?;
+                            push_text(&mut text, Cow::Borrowed(resolved));
+                        }
                         Err(err) => return Err(Error::Unexpected(format!("not XML: {err}"))),
-                    };
-                    text.get_or_insert_with(String::new).push_str(&resolved);
+                    }
                     continue;
                 }
-                Event::Start(start) => Tag::Start(name(start.local_name().as_ref())),
-                Event::End(end) => Tag::End(name(end.local_name().as_ref())),
+                Event::Start(start) => Tag::Start(start),
+                Event::End(end) => Tag::End(end),
                 Event::Eof => return Err(Error::Unexpected("the answer ends early".to_string())),
                 // `expand_empty_elements` makes an empty element a start
                 // and an end, so none comes.
@@ -388,7 +403,7 @@ impl Walk<'_> {
     }
 
     /// The next tag that isn't blank text.
-    fn significant(&mut self) -> Result<Tag, Error> {
+    fn significant(&mut self) -> Result<Tag<'a>, Error> {
         loop {
             let tag = self.next_tag()?;
             if !blank(&tag) {
@@ -397,10 +412,10 @@ impl Walk<'_> {
         }
     }
 
-    /// The next significant tag, which must start an element; its name.
-    fn next_start(&mut self) -> Result<String, Error> {
+    /// The next significant tag, which must start an element.
+    fn next_start(&mut self) -> Result<BytesStart<'a>, Error> {
         match self.significant()? {
-            Tag::Start(name) => Ok(name),
+            Tag::Start(start) => Ok(start),
             other => Err(unexpected(&other)),
         }
     }
@@ -408,7 +423,7 @@ impl Walk<'_> {
     /// The next significant tag, which must start `element`.
     fn open(&mut self, element: &str) -> Result<(), Error> {
         match self.significant()? {
-            Tag::Start(name) if name == element => Ok(()),
+            Tag::Start(start) if start.local_name().as_ref() == element => Ok(()),
             other => Err(unexpected(&other)),
         }
     }
@@ -416,19 +431,19 @@ impl Walk<'_> {
     /// The next significant tag, which must end `element`.
     fn close(&mut self, element: &str) -> Result<(), Error> {
         match self.significant()? {
-            Tag::End(name) if name == element => Ok(()),
+            Tag::End(end) if end.local_name().as_ref() == element => Ok(()),
             other => Err(unexpected(&other)),
         }
     }
 
     /// The text up to the end of `element` (none: empty), kept as it is.
-    fn text_of(&mut self, element: &str) -> Result<String, Error> {
+    fn text_of(&mut self, element: &str) -> Result<Cow<'a, str>, Error> {
         match self.next_tag()? {
             Tag::Text(text) => {
                 self.close(element)?;
                 Ok(text)
             }
-            Tag::End(name) if name == element => Ok(String::new()),
+            Tag::End(end) if end.local_name().as_ref() == element => Ok(Cow::Borrowed("")),
             other => Err(unexpected(&other)),
         }
     }
@@ -443,29 +458,36 @@ impl Walk<'_> {
         let typed = match first {
             // An untyped value is a string (the spec).
             Tag::Text(text) => match self.next_tag()? {
-                Tag::End(name) if name == "value" => return Ok(Value::Str(text)),
-                Tag::Start(name) if text.trim().is_empty() => name,
+                Tag::End(end) if end.local_name().as_ref() == "value" => {
+                    return Ok(Value::Str(text.into_owned()));
+                }
+                Tag::Start(start) if text.trim().is_empty() => start,
                 other => return Err(unexpected(&other)),
             },
-            Tag::End(name) if name == "value" => return Ok(Value::Str(String::new())),
-            Tag::Start(name) => name,
+            Tag::End(end) if end.local_name().as_ref() == "value" => {
+                return Ok(Value::Str(String::new()));
+            }
+            Tag::Start(start) => start,
             other @ Tag::End(_) => return Err(unexpected(&other)),
         };
-        let value = match typed.as_str() {
+        let kind = typed.local_name();
+        let value = match kind.as_ref() {
             "int" | "i4" | "i8" => {
-                let text = self.text_of(&typed)?;
+                let text = self.text_of(kind.as_ref())?;
                 Value::Int(text.trim().parse().map_err(|_| {
-                    Error::Unexpected(format!("<{typed}> that isn't a whole number"))
+                    Error::Unexpected(format!("<{}> that isn't a whole number", kind.as_ref()))
                 })?)
             }
-            "string" => Value::Str(self.text_of("string")?),
+            "string" => Value::Str(self.text_of("string")?.into_owned()),
             "array" => {
                 self.open("data")?;
                 let mut items = Vec::new();
                 loop {
                     match self.significant()? {
-                        Tag::Start(name) if name == "value" => items.push(self.value(depth + 1)?),
-                        Tag::End(name) if name == "data" => break,
+                        Tag::Start(start) if start.local_name().as_ref() == "value" => {
+                            items.push(self.value(depth + 1)?);
+                        }
+                        Tag::End(end) if end.local_name().as_ref() == "data" => break,
                         other => return Err(unexpected(&other)),
                     }
                 }
@@ -476,14 +498,14 @@ impl Walk<'_> {
                 let mut members = Vec::new();
                 loop {
                     match self.significant()? {
-                        Tag::Start(name) if name == "member" => {
+                        Tag::Start(start) if start.local_name().as_ref() == "member" => {
                             self.open("name")?;
-                            let key = self.text_of("name")?;
+                            let key = self.text_of("name")?.into_owned();
                             self.open("value")?;
                             members.push((key, self.value(depth + 1)?));
                             self.close("member")?;
                         }
-                        Tag::End(name) if name == "struct" => break,
+                        Tag::End(end) if end.local_name().as_ref() == "struct" => break,
                         other => return Err(unexpected(&other)),
                     }
                 }
@@ -494,11 +516,6 @@ impl Walk<'_> {
         self.close("value")?;
         Ok(value)
     }
-}
-
-/// An element's local name as text.
-fn name(local: &str) -> String {
-    local.to_string()
 }
 
 #[cfg(test)]
@@ -612,6 +629,23 @@ mod tests {
         assert_eq!(params[1].int(), None);
         assert_eq!(Value::Int(3).int(), Some(3));
         assert_eq!(Value::Int(3).str(), None);
+    }
+
+    #[test]
+    fn leading_char_refs_and_cdata_decode_into_strings() {
+        let body = "<methodResponse><params>\
+            <param><value><string>&#x41;bc</string></value></param>\
+            <param><value><string><![CDATA[raw <&> text]]></string></value></param>\
+            <param><value><string>pre<![CDATA[ & ]]>post</string></value></param>\
+            </params></methodResponse>";
+        assert_eq!(
+            response(body).expect("response"),
+            vec![
+                Value::Str("Abc".into()),
+                Value::Str("raw <&> text".into()),
+                Value::Str("pre & post".into()),
+            ]
+        );
     }
 
     #[test]

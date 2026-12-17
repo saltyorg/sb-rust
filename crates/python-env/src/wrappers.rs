@@ -134,7 +134,11 @@ fn publish_with(
     let mut written = Vec::with_capacity(names.len());
     for name in names {
         let path = wrapper_path(&layout.wrappers, name)?;
-        let temporary = write_temporary(layout, name, &path)?;
+        let text = content(layout, name);
+        if sb_cli_core::config::file_matches_nofollow(&path, 0o755, text.as_bytes()) {
+            continue;
+        }
+        let temporary = write_temporary(layout, &text, &path)?;
         written.push((path, temporary));
     }
     let mut kept = Vec::with_capacity(written.len());
@@ -186,9 +190,8 @@ fn sweep(dir: &Path) {
     });
 }
 
-/// `name`'s wrapper text in a new temporary file beside `path`, mode 0755.
-fn write_temporary(layout: &Layout, name: &str, path: &Path) -> Result<TempPath, WrapperError> {
-    let text = content(layout, name);
+/// `text` in a new temporary file beside `path`, mode 0755.
+fn write_temporary(layout: &Layout, text: &str, path: &Path) -> Result<TempPath, WrapperError> {
     // Opened, written and closed (`into_temp_path` closes it,
     // <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.into_temp_path>)
     // under cli-core's fork lock, so no child sb starts meanwhile holds it
@@ -837,5 +840,64 @@ mod tests {
             .collect();
         assert_eq!(left, Vec::<String>::new());
         drop(dir);
+    }
+
+    /// Unchanged 0755 regular wrappers are skipped without temp files or
+    /// renames, while wrong permissions or symlinks are still replaced.
+    #[test]
+    fn unchanged_wrappers_skip_rewrite_but_wrong_mode_or_symlink_replaces() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let (_dir, layout) = tree();
+        let set = names(&["ansible", "certbot"]);
+        write_all(&layout, &set).expect("initial");
+        let ansible = layout.wrappers.join("ansible");
+        let ino = std::fs::symlink_metadata(&ansible).expect("meta").ino();
+
+        let mut renames = 0;
+        let published = publish_with(&layout, &set, |temporary, path| {
+            renames += 1;
+            temporary.persist(path).map_err(|err| err.error)
+        })
+        .expect("skip unchanged");
+        published.commit();
+        assert_eq!(renames, 0);
+        assert_eq!(
+            std::fs::symlink_metadata(&ansible).expect("meta").ino(),
+            ino
+        );
+
+        // Wrong mode forces a replacement back to 0755.
+        std::fs::set_permissions(&ansible, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let published = publish_with(&layout, &set, |temporary, path| {
+            renames += 1;
+            temporary.persist(path).map_err(|err| err.error)
+        })
+        .expect("fix mode");
+        published.commit();
+        assert_eq!(renames, 1);
+        assert_eq!(
+            std::fs::symlink_metadata(&ansible)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o755
+        );
+
+        // A symlink pointing to identical content is replaced with a regular file.
+        let target = layout.wrappers.join("target-wrapper");
+        std::fs::write(&target, content(&layout, "certbot")).expect("target");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let certbot = layout.wrappers.join("certbot");
+        std::fs::remove_file(&certbot).expect("rm");
+        std::os::unix::fs::symlink(&target, &certbot).expect("symlink");
+        write_all(&layout, &set).expect("replace link");
+        assert!(
+            std::fs::symlink_metadata(&certbot)
+                .expect("meta")
+                .file_type()
+                .is_file()
+        );
     }
 }

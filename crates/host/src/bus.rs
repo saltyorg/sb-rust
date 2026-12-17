@@ -1,31 +1,70 @@
 //! The system bus, for the service list and logind's sessions (ADR-032):
-//! one zbus connection per call, found as zbus finds the system bus
+//! a zbus connection per call (or shared across one command via
+//! [`Bus::shared`]), found as zbus finds the system bus
 //! (`DBUS_SYSTEM_BUS_ADDRESS`, else `/var/run/dbus/system_bus_socket`:
 //! <https://docs.rs/zbus/6.5.0/zbus/connection/struct.Builder.html#method.system>),
 //! and a round of calls under a time limit and the caller's token.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
-/// Where the system bus is: zbus's system bus (`Bus::default()`), or a
-/// test's fake one. Why not zbus's `Builder::method_timeout`
+/// Where the system bus is: zbus's system bus (`Bus::default()`), a
+/// shared system bus ([`Bus::shared`]), or a test's fake one. Why not
+/// zbus's `Builder::method_timeout`
 /// (<https://docs.rs/zbus/6.5.0/zbus/connection/struct.Builder.html#method.method_timeout>):
 /// it limits each method call, not the connection and its `Hello`, and
 /// takes no token; [`round`] limits both.
 #[derive(Debug, Clone, Default)]
 pub struct Bus {
     address: Option<String>,
+    /// Shared across clones so callers like motd's systemd and logind
+    /// sections open one connection and complete one `Hello` handshake.
+    /// `tokio::sync::OnceCell::get_or_try_init` is cancel-safe and does
+    /// not cache errors
+    /// (<https://docs.rs/tokio/1.54.1/tokio/sync/struct.OnceCell.html#method.get_or_try_init>);
+    /// cloning `zbus::Connection` clones its internal `Arc`
+    /// (<https://docs.rs/zbus/6.6.0/zbus/connection/struct.Connection.html>).
+    shared: Option<Arc<OnceCell<zbus::Connection>>>,
 }
 
 impl Bus {
+    /// The system bus, reusing one connection across clones of this handle.
+    ///
+    /// Intended for a single short command (such as `sb motd`, where systemd
+    /// and logind run concurrently with at most 80 + 32 = 112 in-flight
+    /// replies, under dbus-daemon's default 128 `max_replies_per_connection`);
+    /// once connected, the cached `zbus::Connection` is not evicted on
+    /// disconnect.
+    #[must_use]
+    pub fn shared() -> Self {
+        Self {
+            address: None,
+            shared: Some(Arc::new(OnceCell::new())),
+        }
+    }
+
     /// The bus at a D-Bus `address` instead (tests: [`testing::FakeBus`]).
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn at(address: impl Into<String>) -> Self {
         Self {
             address: Some(address.into()),
+            shared: None,
+        }
+    }
+
+    /// The bus at a D-Bus `address`, reusing one connection across clones
+    /// (tests: [`testing::FakeBus::shared_bus`]).
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn shared_at(address: impl Into<String>) -> Self {
+        Self {
+            address: Some(address.into()),
+            shared: Some(Arc::new(OnceCell::new())),
         }
     }
 
@@ -43,6 +82,13 @@ impl Bus {
     }
 
     async fn connect_inner(&self) -> Result<zbus::Connection, String> {
+        match &self.shared {
+            Some(cell) => cell.get_or_try_init(|| self.open()).await.cloned(),
+            None => self.open().await,
+        }
+    }
+
+    async fn open(&self) -> Result<zbus::Connection, String> {
         let builder = match &self.address {
             None => zbus::connection::Builder::system(),
             Some(address) => zbus::connection::Builder::address(address.as_str()),
@@ -98,3 +144,6 @@ pub(crate) async fn bounded<F: Future>(calls: Vec<F>) -> Vec<F::Output> {
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+
+#[cfg(test)]
+mod tests;

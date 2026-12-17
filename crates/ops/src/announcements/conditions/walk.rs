@@ -309,13 +309,24 @@ impl<'p> Walk<'p> {
                 }
             };
         }
+        if self.budget == 0 {
+            self.unknown = true;
+            return None;
+        }
+        let entries = match std::fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(err) if gone(&err) => return None,
+            Err(_) => {
+                self.unknown = true;
+                return None;
+            }
+        };
         let regex = self.regex_at(index)?;
-        // Sorted, so the same tree gives the same match and record.
-        let names = self.names(&path)?;
+        // Sorted after filtering, so the same tree gives the same match and
+        // record without sorting non-matching entries.
+        let names = self.matching_names(entries, &regex);
         for name in names {
-            if regex.is_match(name.as_bytes())
-                && let Some(found) = self.visit(path.join(&name), index + 1)
-            {
+            if let Some(found) = self.visit(path.join(&name), index + 1) {
                 return Some(found);
             }
         }
@@ -338,23 +349,14 @@ impl<'p> Walk<'p> {
         found
     }
 
-    /// `path`'s entries, sorted, each counted against the budget; none
-    /// when it isn't a directory (that branch fails) or can't be read
-    /// (unknown). Past the budget the rest are left unread, and no other
-    /// directory is opened: unknown.
-    fn names(&mut self, path: &Path) -> Option<Vec<OsString>> {
-        if self.budget == 0 {
-            self.unknown = true;
-            return None;
-        }
-        let entries = match std::fs::read_dir(path) {
-            Ok(entries) => entries,
-            Err(err) if gone(&err) => return None,
-            Err(_) => {
-                self.unknown = true;
-                return None;
-            }
-        };
+    /// The entries in `entries` matching `regex`, sorted, with every read
+    /// entry counted against the budget. Past the budget the rest are left
+    /// unread, and no other directory is opened: unknown.
+    fn matching_names(
+        &mut self,
+        entries: std::fs::ReadDir,
+        regex: &regex::bytes::Regex,
+    ) -> Vec<OsString> {
         let mut names = Vec::new();
         for entry in entries {
             if self.budget == 0 {
@@ -363,11 +365,16 @@ impl<'p> Walk<'p> {
             }
             self.budget -= 1;
             match entry {
-                Ok(entry) => names.push(entry.file_name()),
+                Ok(entry) => {
+                    let name = entry.file_name();
+                    if regex.is_match(name.as_bytes()) {
+                        names.push(name);
+                    }
+                }
                 Err(_) => self.unknown = true,
             }
         }
         names.sort();
-        Some(names)
+        names
     }
 }

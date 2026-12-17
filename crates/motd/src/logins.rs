@@ -50,10 +50,19 @@ impl Sources {
     /// (none on a release sb doesn't know).
     #[must_use]
     pub fn from_env() -> Self {
-        Self::from_vars(
+        Self::from_env_with_bus(sb_host::bus::Bus::default())
+    }
+
+    /// As [`Sources::from_env`], using `bus` for logind so callers like
+    /// motd can share one system-bus connection with systemd.
+    #[must_use]
+    pub fn from_env_with_bus(bus: sb_host::bus::Bus) -> Self {
+        let mut sources = Self::from_vars(
             |name| std::env::var_os(name),
             sb_host::ubuntu_release().ok(),
-        )
+        );
+        sources.logind = Logind::new().with_bus(bus);
+        sources
     }
 
     fn from_vars(

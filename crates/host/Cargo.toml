@@ -51,8 +51,9 @@ serde_json = { workspace = true, optional = true }
 jiff.workspace = true
 # The blocking pool's results for the journal's blocking reads (journal
 # spec, assumption 3; the pool itself through cli-core's `spawn`): the
-# workspace entry (`rt`, `time`); `macros` for the service list's `join!`.
-tokio = { workspace = true, features = ["macros"] }
+# workspace entry (`rt`, `time`); `macros` for the service list's `join!`;
+# `sync` for `Bus::shared`'s `OnceCell`.
+tokio = { workspace = true, features = ["macros", "sync"] }
 # The follow's wake wait (`journal::FollowWait`): `event`'s `poll` on the
 # wake descriptor and a stop `eventfd`, under `spawn_blocking`, in place
 # of tokio's `AsyncFd` (journal spec, decision 12); `thread`'s

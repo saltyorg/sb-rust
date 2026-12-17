@@ -17,6 +17,7 @@
 //! `org.freedesktop.systemd1` and `org.freedesktop.login1` reach it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -146,6 +147,7 @@ impl World {
 struct Shared {
     world: Mutex<World>,
     calls: Mutex<Vec<String>>,
+    connections: AtomicUsize,
 }
 
 impl Shared {
@@ -233,6 +235,7 @@ impl FakeBus {
         let shared = Arc::new(Shared {
             world: Mutex::new(world),
             calls: Mutex::new(Vec::new()),
+            connections: AtomicUsize::new(0),
         });
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let served = Arc::clone(&shared);
@@ -262,6 +265,18 @@ impl FakeBus {
     #[must_use]
     pub fn bus(&self) -> Bus {
         Bus::at(&self.address)
+    }
+
+    /// A [`Bus`] that shares one connection to it across clones.
+    #[must_use]
+    pub fn shared_bus(&self) -> Bus {
+        Bus::shared_at(&self.address)
+    }
+
+    /// How many client connections the fake bus accepted.
+    #[must_use]
+    pub fn connections(&self) -> usize {
+        self.shared.connections.load(Ordering::Relaxed)
     }
 
     /// The calls it took, in order: the member, then its arguments.
@@ -309,6 +324,7 @@ fn serve(
                 _ = &mut stopped => break,
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
+                    shared.connections.fetch_add(1, Ordering::Relaxed);
                     let shared = Arc::clone(shared);
                     tokio::spawn(async move {
                         let Ok(stream) = stream.into_std() else { return };

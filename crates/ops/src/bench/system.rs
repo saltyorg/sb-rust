@@ -545,11 +545,11 @@ pub async fn gather(
 }
 
 /// This host's [`Facts`] but the network's, which bench shows at once
-/// (ops spec, decision 47): the files and sysinfo on the blocking pool;
+/// (ops spec, decision 47): the files and sysinfo on the blocking pool,
 /// the mounts there within `disks_limit` (cli-core's `spawn::blocking`,
-/// which keeps the run's span); then `zpool` and `systemd-detect-virt`
-/// through exec within 5 s each. A value that can't be read is logged and
-/// shown blank.
+/// which keeps the run's span), and `zpool` and `systemd-detect-virt`
+/// through exec within 5 s each, all run concurrently. A value that can't
+/// be read is logged and shown blank.
 ///
 /// # Errors
 ///
@@ -558,11 +558,17 @@ pub async fn gather(
 /// blocking task panicked.
 pub async fn gather_local(sources: &Sources, token: &CancellationToken) -> anyhow::Result<Facts> {
     let files = sources.clone();
-    let mut facts = sb_cli_core::spawn::blocking(move || read_host(&files)).await??;
-    let df = df_usage(sources.disks, sources.disks_limit, token).await;
-    let pools = zpools(&sources.zpool, token).await;
+    // Run the four independent local probes concurrently (`tokio::try_join!`,
+    // <https://docs.rs/tokio/1.54.1/tokio/macro.try_join.html>) so a fast
+    // `read_host` error cancels the remaining probes immediately.
+    let (mut facts, df, pools, virtualization) = tokio::try_join!(
+        async { sb_cli_core::spawn::blocking(move || read_host(&files)).await? },
+        async { Ok::<_, anyhow::Error>(df_usage(sources.disks, sources.disks_limit, token).await) },
+        async { Ok::<_, anyhow::Error>(zpools(&sources.zpool, token).await) },
+        async { Ok::<_, anyhow::Error>(detect_virt(&sources.detect_virt, token).await) },
+    )?;
     facts.disk = df.map(|df| df.plus(facts.swap).plus(pools));
-    facts.virtualization = detect_virt(&sources.detect_virt, token).await;
+    facts.virtualization = virtualization;
     if token.is_cancelled() {
         anyhow::bail!("interrupted");
     }
@@ -733,11 +739,14 @@ fn read_host(sources: &Sources) -> anyhow::Result<Facts> {
             .inspect_err(|err| logged("load average")(err))
             .ok()
             .map(|avg| (avg.one, avg.five, avg.fifteen)),
-        os: os(
-            os_release.as_deref(),
-            read_file(&sources.lsb_release, logged("lsb-release")).as_deref(),
-            read_file(&sources.redhat_release, logged("redhat-release")).as_deref(),
-        ),
+        os: if let Some(text) = os_release.as_deref() {
+            os(Some(text), None, None)
+        } else if let Some(lsb) = read_file(&sources.lsb_release, logged("lsb-release")) {
+            os(None, Some(&lsb), None)
+        } else {
+            let redhat = read_file(&sources.redhat_release, logged("redhat-release"));
+            os(None, None, redhat.as_deref())
+        },
         arch,
         kernel: System::kernel_version()
             .inspect_err(|err| logged("kernel version")(err))
@@ -1656,5 +1665,38 @@ Region               Saxony"
         assert_eq!(sources.zpool, Path::new("zpool"));
         assert_eq!(sources.disks_limit, Duration::from_secs(5));
         assert!((sources.disks)().is_some_and(|listed| !listed.is_empty()));
+    }
+
+    #[test]
+    fn read_host_uses_first_present_os_file_without_falling_through() {
+        let dir = tempfile::tempdir().expect("dir");
+        let base = sources(dir.path());
+        // Present os-release without PRETTY_NAME decides None (does not fall
+        // through to lsb-release).
+        std::fs::write(&base.os_release, "NAME=Example\n").expect("os-release");
+        std::fs::write(&base.lsb_release, "DISTRIB_DESCRIPTION=\"Fallback OS\"\n").expect("lsb");
+        assert_eq!(read_host(&base).expect("host").os, None);
+
+        // Absent os-release falls back to lsb-release (without reading redhat).
+        let no_os = Sources {
+            os_release: dir.path().join("missing-os"),
+            ..base.clone()
+        };
+        assert_eq!(
+            read_host(&no_os).expect("host").os.as_deref(),
+            Some("Fallback OS")
+        );
+
+        // Absent os-release and lsb-release falls back to redhat-release.
+        std::fs::write(&base.redhat_release, "Example Enterprise 9\n").expect("redhat");
+        let only_redhat = Sources {
+            os_release: dir.path().join("missing-os"),
+            lsb_release: dir.path().join("missing-lsb"),
+            ..base
+        };
+        assert_eq!(
+            read_host(&only_redhat).expect("host").os.as_deref(),
+            Some("Example Enterprise 9")
+        );
     }
 }

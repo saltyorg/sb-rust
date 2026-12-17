@@ -16,7 +16,7 @@
 //! (<https://docs.rs/clap_complete/4.6.11/clap_complete/env/trait.EnvCompleter.html>).
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use clap_complete::engine::CompletionCandidate;
@@ -197,6 +197,11 @@ fn format(
     ifs: Option<&str>,
     buf: &mut dyn Write,
 ) -> std::io::Result<()> {
+    // Buffer writes (`std::io::BufWriter`,
+    // <https://doc.rust-lang.org/std/io/struct.BufWriter.html>) so a
+    // line-buffered stdout (`StdoutLock`) emits one write per completion
+    // reply instead of one per candidate line.
+    let mut out = BufWriter::new(buf);
     let separator = ifs.unwrap_or("\n");
     for (i, candidate) in candidates.iter().enumerate() {
         let value = candidate.get_value().to_string_lossy();
@@ -211,27 +216,27 @@ fn format(
             })
         };
         match shell {
-            Shell::Bash | Shell::Zsh if i != 0 => write!(buf, "{separator}")?,
+            Shell::Bash | Shell::Zsh if i != 0 => write!(out, "{separator}")?,
             _ => {}
         }
         match shell {
-            Shell::Bash => write!(buf, "{value}")?,
+            Shell::Bash => write!(out, "{value}")?,
             Shell::Zsh => {
-                write!(buf, "{}", value.replace('\\', "\\\\").replace(':', "\\:"))?;
+                write!(out, "{}", value.replace('\\', "\\\\").replace(':', "\\:"))?;
                 if let Some(help) = help() {
-                    write!(buf, ":{}", help.replace('\\', "\\\\"))?;
+                    write!(out, ":{}", help.replace('\\', "\\\\"))?;
                 }
             }
             Shell::Fish => {
-                write!(buf, "{value}")?;
+                write!(out, "{value}")?;
                 if let Some(help) = help() {
-                    write!(buf, "\t{help}")?;
+                    write!(out, "\t{help}")?;
                 }
-                writeln!(buf)?;
+                writeln!(out)?;
             }
         }
     }
-    Ok(())
+    out.flush()
 }
 
 #[cfg(test)]
