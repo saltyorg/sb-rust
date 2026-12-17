@@ -103,11 +103,13 @@ impl Counts {
                 continue;
             }
             counts.active += 1;
-            match state.method.unwrap_or_default().to_lowercase().as_str() {
-                "directplay" => counts.direct_play += 1,
-                "directstream" => counts.direct_stream += 1,
-                "transcode" => counts.transcode += 1,
-                _ => {}
+            let method = state.method.as_deref().unwrap_or_default();
+            if method.eq_ignore_ascii_case("directplay") {
+                counts.direct_play += 1;
+            } else if method.eq_ignore_ascii_case("directstream") {
+                counts.direct_stream += 1;
+            } else if method.eq_ignore_ascii_case("transcode") {
+                counts.transcode += 1;
             }
         }
         counts

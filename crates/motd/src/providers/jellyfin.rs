@@ -5,7 +5,11 @@
 //! status other than 2xx (its generated client's `GenericOpenAPIError`),
 //! after sb-go's `failed to get sessions: `.
 
+use std::fmt;
 use std::sync::Arc;
+
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use super::{Answer, DEFAULT_TIMEOUT, Shared, Summary, streams};
 use crate::config::{AppSection, Instance};
@@ -32,8 +36,62 @@ pub async fn jellyfin(section: Option<&AppSection>, shared: &Arc<Shared>, paint:
 /// One session, as jellyfin-go reads it: a field is there when the JSON
 /// names it, even as `null` (its `Nullable*` types set `isSet` in
 /// `UnmarshalJSON`, and `HasNowPlayingItem`/`HasTranscodingInfo` ask
-/// `IsSet`), so the session is read as a map of its fields.
-type Session = serde_json::Map<String, serde_json::Value>;
+/// `IsSet`). Custom serde `Visitor` skips every other field via
+/// `IgnoredAny` without allocating a `serde_json::Value` tree
+/// (<https://docs.rs/serde/1.0.230/serde/de/trait.Visitor.html#method.visit_map>).
+#[derive(Debug, Default)]
+struct Session {
+    now_playing: bool,
+    transcoding: Option<TranscodingInfo>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TranscodingInfo {
+    #[serde(rename = "IsVideoDirect")]
+    video_direct: Option<bool>,
+    #[serde(rename = "IsAudioDirect")]
+    audio_direct: Option<bool>,
+}
+
+#[derive(Deserialize)]
+enum SessionField {
+    NowPlayingItem,
+    TranscodingInfo,
+    #[serde(other)]
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Session {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SessionVisitor;
+        impl<'de> Visitor<'de> for SessionVisitor {
+            type Value = Session;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Jellyfin session object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut session = Session::default();
+                while let Some(key) = map.next_key::<SessionField>()? {
+                    match key {
+                        SessionField::NowPlayingItem => {
+                            let _: IgnoredAny = map.next_value()?;
+                            session.now_playing = true;
+                        }
+                        SessionField::TranscodingInfo => {
+                            let info: Option<TranscodingInfo> = map.next_value()?;
+                            session.transcoding = Some(info.unwrap_or_default());
+                        }
+                        SessionField::Other => {
+                            let _: IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(session)
+            }
+        }
+        deserializer.deserialize_map(SessionVisitor)
+    }
+}
 
 async fn ask(shared: &Shared, instance: &Instance, paint: &Paint) -> Answer {
     fetch(shared, instance)
@@ -85,19 +143,14 @@ impl Counts {
     fn of(sessions: Vec<Session>) -> Self {
         let mut counts = Counts::default();
         for session in sessions {
-            if !session.contains_key("NowPlayingItem") {
+            if !session.now_playing {
                 continue;
             }
             counts.active += 1;
-            let direct = |info: &serde_json::Value, key: &str| {
-                info.get(key)
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false)
-            };
-            match session.get("TranscodingInfo") {
+            match session.transcoding {
                 None => counts.direct_play += 1,
-                Some(info) if !direct(info, "IsVideoDirect") => counts.transcode += 1,
-                Some(info) if !direct(info, "IsAudioDirect") => counts.direct_stream += 1,
+                Some(info) if !info.video_direct.unwrap_or(false) => counts.transcode += 1,
+                Some(info) if !info.audio_direct.unwrap_or(false) => counts.direct_stream += 1,
                 Some(_) => counts.remux += 1,
             }
         }
@@ -141,14 +194,14 @@ mod tests {
             "/Sessions",
             Reply::json(
                 200,
-                r#"[{"NowPlayingItem":{}},
-                    {"NowPlayingItem":{},"TranscodingInfo":{"IsVideoDirect":false,"IsAudioDirect":true}},
+                r#"[{"Id":"s1","Client":"Web","Capabilities":{"PlayableMediaTypes":["Video"]},"NowPlayingItem":{"Name":"Movie"}},
+                    {"NowPlayingItem":{},"TranscodingInfo":{"IsVideoDirect":false,"IsAudioDirect":true,"VideoCodec":"h264"}},
                     {"NowPlayingItem":{},"TranscodingInfo":{"IsVideoDirect":true,"IsAudioDirect":false}},
                     {"NowPlayingItem":{},"TranscodingInfo":{"IsVideoDirect":true,"IsAudioDirect":true}},
                     {"NowPlayingItem":{},"TranscodingInfo":{}},
                     {"NowPlayingItem":null},
                     {"NowPlayingItem":{},"TranscodingInfo":null},
-                    {}]"#,
+                    {"Id":"idle"}]"#,
             ),
         );
         let one = section(vec![with_token("Jellyfin", fake.url(), "jf-token-canary")]);

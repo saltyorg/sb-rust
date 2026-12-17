@@ -723,10 +723,37 @@ enum Step {
     Wake,
 }
 
-/// `due`, or never.
-async fn sleep_until(due: Option<Instant>) {
-    match due {
-        Some(due) => tokio::time::sleep_until(due).await,
+/// Arm `sleep` for `deadline`, reusing the pinned timer when only the
+/// target instant changes, and dropping it immediately when `deadline` is
+/// `None` so an idle loop leaves no timer registered in Tokio's wheel
+/// (<https://docs.rs/tokio/1.54.2/tokio/time/struct.Sleep.html#method.reset>).
+fn arm_sleep(
+    mut sleep: std::pin::Pin<&mut Option<tokio::time::Sleep>>,
+    armed: &mut Option<Instant>,
+    deadline: Option<Instant>,
+) {
+    match deadline {
+        None => {
+            if armed.take().is_some() {
+                sleep.set(None);
+            }
+        }
+        Some(deadline) if *armed == Some(deadline) => {}
+        Some(deadline) => {
+            if let Some(existing) = sleep.as_mut().as_pin_mut() {
+                existing.reset(deadline);
+            } else {
+                sleep.set(Some(tokio::time::sleep_until(deadline)));
+            }
+            *armed = Some(deadline);
+        }
+    }
+}
+
+/// Wait on an armed pinned timer, or pend when none is armed.
+async fn wait_sleep(sleep: std::pin::Pin<&mut Option<tokio::time::Sleep>>) {
+    match sleep.as_pin_mut() {
+        Some(sleep) => sleep.await,
         None => std::future::pending().await,
     }
 }
@@ -776,6 +803,15 @@ where
     let mut key = false;
     // The frame waiting is a key's, for what the key asked its source for.
     let mut held = false;
+    // Reuse two stack-pinned `Option<Sleep>` timers across iterations instead
+    // of registering and deregistering on every event, dropping them on `None`
+    // so nothing lingers in Tokio's timer wheel
+    // (<https://docs.rs/tokio/1.54.2/tokio/time/struct.Sleep.html#method.reset>).
+    let draw_sleep: Option<tokio::time::Sleep> = None;
+    let tick_sleep: Option<tokio::time::Sleep> = None;
+    tokio::pin!(draw_sleep, tick_sleep);
+    let mut draw_armed: Option<Instant> = None;
+    let mut tick_armed: Option<Instant> = None;
     loop {
         let now = Instant::now();
         if changed && (due.is_none() || key) {
@@ -789,13 +825,15 @@ where
         }
         let late = due.is_some_and(|due| now >= due + frames.period);
         let tick = app.tick_at().map(|at| ticks.next(at));
+        arm_sleep(draw_sleep.as_mut(), &mut draw_armed, due);
+        arm_sleep(tick_sleep.as_mut(), &mut tick_armed, tick);
         let step = tokio::select! {
             biased;
             () = token.cancelled() => return Ok(Ending::Cancelled),
             () = std::future::ready(()), if late => Step::Draw,
             event = events.recv() => Step::Event(event),
-            () = sleep_until(due), if due.is_some() => Step::Draw,
-            () = sleep_until(tick), if tick.is_some() => Step::Tick,
+            () = wait_sleep(draw_sleep.as_mut()), if due.is_some() => Step::Draw,
+            () = wait_sleep(tick_sleep.as_mut()), if tick.is_some() => Step::Tick,
             () = wake.notified() => Step::Wake,
         };
         let flow = match step {
@@ -810,11 +848,17 @@ where
                 drawn = if late { Some(Instant::now()) } else { due };
                 changed = false;
                 due = None;
+                draw_sleep.set(None);
+                draw_armed = None;
                 waits = false;
                 held = false;
                 continue;
             }
-            Step::Tick => app.tick(),
+            Step::Tick => {
+                tick_sleep.set(None);
+                tick_armed = None;
+                app.tick()
+            }
             Step::Wake => {
                 let flow = app.wake();
                 // A held key's frame waits on past other changes (a busy

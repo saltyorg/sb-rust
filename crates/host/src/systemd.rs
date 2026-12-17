@@ -155,16 +155,19 @@ impl Service {
     }
 }
 
-/// Which matched services' two times are read.
+/// Which matched services' timestamps and timer next runs are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timed {
     /// Every one: the log picker shows when a failed or stopped one
     /// changed state (tui spec).
     All,
-    /// The active ones: motd shows a time for those alone
-    /// ([`Service::runtime`]), and each unit's times are two more calls
-    /// to systemd.
+    /// The active ones: reads both timestamps for active services and
+    /// timer next runs for every service with a timer.
     Active,
+    /// Runtime display (motd): reads `ActiveEnterTimestamp` only for active
+    /// services (skipping `StateChangeTimestamp`), and reads timer next runs
+    /// only for non-active services with a timer.
+    Runtime,
 }
 
 /// The service list couldn't be read, in sb-go's words (one text for the
@@ -230,7 +233,7 @@ impl Systemd {
     }
 
     /// The services `filters` match, sorted by name, without duplicates,
-    /// with both timestamps for the ones `timed` selects.
+    /// with timestamps and timer next runs as `timed` selects.
     ///
     /// - Loaded units come from `ListUnitsByPatterns`, `not-found` ones
     ///   dropped; unit files systemd hasn't loaded (a disabled leftover)
@@ -240,10 +243,13 @@ impl Systemd {
     ///   filter (`[]`).
     /// - A timer is `<name>.timer` from the same listing; its next run is
     ///   `list-timers`' (`calc_next_elapse`), for each unit its
-    ///   `Triggers` names, as `list-timers`' `activates`.
-    /// - Both timestamps are the `Unit` properties of the matched units
-    ///   `timed` selects, read on the paths the listing gave; a unit only
-    ///   on disk has none (systemctl's `show` gave `n/a`).
+    ///   `Triggers` names, as `list-timers`' `activates` (skipped for active
+    ///   services under [`Timed::Runtime`]).
+    /// - Timestamps are the `Unit` properties of the matched units `timed`
+    ///   selects (`ActiveEnterTimestamp` only under [`Timed::Runtime`], both
+    ///   under [`Timed::All`] and [`Timed::Active`]), read on the paths the
+    ///   listing gave; a unit only on disk has none (systemctl's `show` gave
+    ///   `n/a`).
     ///
     /// Both listings are scoped by the filters' patterns ([`Filter`]'s
     /// `<prefix>*` and exact names, as `.service` and `.timer` units), as
@@ -300,10 +306,16 @@ impl Systemd {
             .collect();
         let timers: Vec<&OwnedObjectPath> = found
             .values()
-            .filter(|service| service.timer.is_some())
+            .filter(|service| {
+                service.timer.is_some() && (timed != Timed::Runtime || service.active != "active")
+            })
             .filter_map(|service| path(format!("{}.timer", service.name)))
             .collect();
-        match self.read(&connection, &asked, &timers, token).await {
+        let read_state_change = timed != Timed::Runtime;
+        match self
+            .read(&connection, &asked, &timers, read_state_change, token)
+            .await
+        {
             Ok((stamps, next_runs)) => {
                 for (name, service) in &mut found {
                     if let Some(&(active_enter, state_change)) = stamps.get(name) {
@@ -379,13 +391,14 @@ impl Systemd {
         connection: &zbus::Connection,
         asked: &[(&str, &OwnedObjectPath)],
         timers: &[&OwnedObjectPath],
+        read_state_change: bool,
         token: &CancellationToken,
     ) -> Result<(HashMap<String, Times>, HashMap<String, Timestamp>), String> {
         let (stamps, nexts, monotonic) = round(self.timeout, token, async {
             let stamps = bounded(
                 asked
                     .iter()
-                    .map(|(name, path)| unit_times(connection, name, path))
+                    .map(|(name, path)| unit_times(connection, name, path, read_state_change))
                     .collect(),
             );
             let nexts = bounded(
@@ -446,12 +459,14 @@ struct UnitFileRow {
 /// The active-enter and state-change times.
 type Times = (Option<Timestamp>, Option<Timestamp>);
 
-/// `name`'s two `Unit` timestamps on `path`, or none when either can't be
-/// read (logged).
+/// `name`'s `Unit` timestamps on `path` (`ActiveEnterTimestamp`, plus
+/// `StateChangeTimestamp` when `read_state_change` is true), or none when
+/// a read fails (logged).
 async fn unit_times(
     connection: &zbus::Connection,
     name: &str,
     path: &OwnedObjectPath,
+    read_state_change: bool,
 ) -> Option<(String, Times)> {
     let read = async {
         let unit = UnitProxy::builder(connection)
@@ -459,9 +474,14 @@ async fn unit_times(
             .cache_properties(CacheProperties::No)
             .build()
             .await?;
-        let (active_enter, state_change) =
-            tokio::join!(unit.active_enter_timestamp(), unit.state_change_timestamp());
-        zbus::Result::Ok((from_micros(active_enter?), from_micros(state_change?)))
+        if read_state_change {
+            let (active_enter, state_change) =
+                tokio::join!(unit.active_enter_timestamp(), unit.state_change_timestamp());
+            zbus::Result::Ok((from_micros(active_enter?), from_micros(state_change?)))
+        } else {
+            let active_enter = unit.active_enter_timestamp().await?;
+            zbus::Result::Ok((from_micros(active_enter), None))
+        }
     };
     match read.await {
         Ok(times) => Some((name.to_string(), times)),
@@ -1052,6 +1072,62 @@ mod tests {
             .expect("list");
         assert_eq!(none.len(), 1);
         assert_eq!(bus.calls().len(), before + 2, "the two listings alone");
+    }
+
+    /// With [`Timed::Runtime`], `ActiveEnterTimestamp` is read for active
+    /// services alone (never `StateChangeTimestamp`), and timer next runs
+    /// are read only for non-active services with timers.
+    #[tokio::test]
+    async fn timed_runtime_reads_active_enter_and_inactive_timers_only() {
+        let mut world = world();
+        let mut active_timer = Unit::new("saltbox_managed_once.timer", "active", "waiting");
+        active_timer.triggers = vec!["saltbox_managed_once.service".into()];
+        active_timer.next_realtime = usec("2026-01-17T00:00:00Z");
+        world.units.push(active_timer);
+        let bus = FakeBus::start(world);
+        let token = CancellationToken::new();
+        let systemd = systemd(&bus);
+        let found = systemd
+            .services_timed(&default_filters(), Timed::Runtime, &token)
+            .await
+            .expect("list");
+        let calls = bus.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.starts_with("StateChangeTimestamp")),
+            "unexpected StateChangeTimestamp RPCs: {calls:?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.contains("saltbox_managed_once.timer")),
+            "unexpected timer RPCs for active service: {calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.contains("saltbox_managed_job.timer")),
+            "expected timer RPCs for inactive service: {calls:?}"
+        );
+        for service in &found {
+            assert_eq!(service.state_change, None, "{}", service.name);
+            if service.active == "active" {
+                assert!(service.active_enter.is_some(), "{}", service.name);
+                if let Some(timer) = &service.timer {
+                    assert_eq!(timer.next, None, "{}", service.name);
+                }
+            } else {
+                assert_eq!(service.active_enter, None, "{}", service.name);
+            }
+        }
+        assert!(
+            by(&found, "saltbox_managed_job")
+                .timer
+                .as_ref()
+                .and_then(|t| t.next)
+                .is_some()
+        );
     }
 
     #[tokio::test]

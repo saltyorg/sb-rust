@@ -123,7 +123,8 @@ impl DisplayText {
         column: usize,
         every: Option<usize>,
     ) -> (DisplayText, Vec<Resume>) {
-        let text = seven_bit(&String::from_utf8_lossy(bytes));
+        let raw = String::from_utf8_lossy(bytes);
+        let text = seven_bit(&raw);
         let input = text.as_bytes();
         let mut sink = Sink {
             input,
@@ -303,7 +304,11 @@ fn plain(bytes: &[u8]) -> Option<DisplayText> {
 /// table gives the raw C1 bytes no sequence transition, and a C1 code
 /// point in UTF-8 (C2 9B) is printed as a character. The text is already
 /// valid UTF-8, so a lone 0x80 to 0x9F byte is U+FFFD by now.
-fn seven_bit(text: &str) -> String {
+fn seven_bit(text: &str) -> std::borrow::Cow<'_, str> {
+    // Every C1 code point (U+0080..=U+009F) encodes in UTF-8 with lead byte 0xC2.
+    if !text.as_bytes().contains(&0xc2) {
+        return std::borrow::Cow::Borrowed(text);
+    }
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -317,7 +322,7 @@ fn seven_bit(text: &str) -> String {
             c => out.push(c),
         }
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// What the parser's callbacks build: the kept text and its lines.
@@ -455,7 +460,13 @@ impl Perform for Sink<'_> {
             resumes.ascii = ascii;
         }
         self.text.push(c);
-        self.column += console::measure_text_width(c.encode_utf8(&mut [0; 4]));
+        // Controls already returned above, so any remaining ASCII scalar is
+        // printable (0x20..=0x7E) with display width 1.
+        self.column += if c.is_ascii() {
+            1
+        } else {
+            console::measure_text_width(c.encode_utf8(&mut [0; 4]))
+        };
     }
 
     fn execute(&mut self, byte: u8) {

@@ -25,6 +25,7 @@
 //! would mix two qBittorrents on one host (cookies aren't kept apart by
 //! port).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -89,8 +90,9 @@ struct ServerState {
 
 /// One torrent, its state alone read.
 #[derive(Debug, Default, Deserialize)]
-struct Torrent {
-    state: Option<String>,
+struct Torrent<'a> {
+    #[serde(borrow)]
+    state: Option<Cow<'a, str>>,
 }
 
 /// The torrents counted by group as they are read (downloading, seeding,
@@ -108,7 +110,9 @@ impl<'de> Deserialize<'de> for Groups {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Groups, A::Error> {
                 let mut groups = [0; 4];
-                while let Some((IgnoredAny, torrent)) = map.next_entry::<IgnoredAny, Torrent>()? {
+                while let Some((IgnoredAny, torrent)) =
+                    map.next_entry::<IgnoredAny, Torrent<'de>>()?
+                {
                     groups[group(torrent.state.as_deref().unwrap_or_default())] += 1;
                 }
                 Ok(Groups(groups))

@@ -385,7 +385,7 @@ fn run(shown: &[u8], from: Option<Point>, end: usize, colour: bool) -> Option<Ru
     });
     let (display, places) =
         DisplayText::resumable(&shown[start.byte..end], colour, start.tab, EVERY);
-    let line = if colour {
+    let line = if colour && (start.style != Style::new() || display.as_str().contains('\x1b')) {
         // `DisplayText` keeps only SGR, which ansi-to-tui parses; should it
         // refuse the text, the line is built from its start.
         format!("{}{}", sgr(start.style), display.as_str())

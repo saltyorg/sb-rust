@@ -22,6 +22,7 @@
 //! - **Positions** are the source's, compared by equality: a journal
 //!   cursor has no order of its own outside sb-journal.
 
+use std::cell::Cell;
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, VecDeque};
 
@@ -63,13 +64,14 @@ impl SideState {
     }
 }
 
-/// Which part a match is in; a middle match with its serial, which
-/// gives its index from the middle's first (`Whole::middle_base`).
+/// Which part a match is in, paired with its signed serial, which gives
+/// its O(1) index from the part's first element (`older_base`,
+/// `middle_base`, or `newer_base`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
-    Older,
-    Middle(u64),
-    Newer,
+    Older(i64),
+    Middle(i64),
+    Newer(i64),
 }
 
 /// The matches of one whole-log search.
@@ -82,10 +84,16 @@ pub(crate) struct Whole {
     older: VecDeque<Hit>,
     middle: VecDeque<Hit>,
     newer: VecDeque<Hit>,
-    /// Every position held, so none is held twice, and its part.
+    /// Every position held, so none is held twice, and its part + serial.
     known: HashMap<Position, Part>,
-    /// The serial of the middle's first match.
-    middle_base: u64,
+    /// Signed serial of each part's first match (decrements on `push_front`,
+    /// increments on `pop_front`).
+    older_base: i64,
+    middle_base: i64,
+    newer_base: i64,
+    /// Cached `(i, count_before(i))` for O(1) redraws and ±1 `n`/`N` steps;
+    /// cleared whenever a match is added or removed.
+    count_cache: Cell<Option<(usize, usize)>>,
     /// The middle's first `before` and last `after` matches are outside
     /// the buffer, on its older and its newer side.
     before: usize,
@@ -122,7 +130,10 @@ impl Whole {
             middle: VecDeque::new(),
             newer: VecDeque::new(),
             known: HashMap::new(),
+            older_base: 0,
             middle_base: 0,
+            newer_base: 0,
+            count_cache: Cell::new(None),
             before: 0,
             after: 0,
             lost_newest: false,
@@ -141,7 +152,7 @@ impl Whole {
 
     /// `hit` at the middle's newest end, unless it is held already.
     fn push_middle(&mut self, hit: Hit) {
-        let serial = self.middle_base + u64::try_from(self.middle.len()).unwrap_or(u64::MAX);
+        let serial = self.middle_base + i64::try_from(self.middle.len()).unwrap_or(i64::MAX);
         if self.hold(&hit, Part::Middle(serial)) {
             self.middle.push_back(hit);
         }
@@ -154,6 +165,7 @@ impl Whole {
             Slot::Vacant(vacant) => {
                 vacant.insert(part);
                 self.total += hit.count;
+                self.count_cache.set(None);
                 true
             }
         }
@@ -163,6 +175,7 @@ impl Whole {
     fn forget(&mut self, hit: &Hit) {
         self.total -= hit.count;
         self.known.remove(&hit.position);
+        self.count_cache.set(None);
     }
 
     /// A step of a side: its matches joined in log order, the cap kept,
@@ -185,24 +198,35 @@ impl Whole {
                 position: f.position,
                 count: f.count,
             };
-            let held = match side {
-                Side::Older => Part::Older,
-                Side::Newer => Part::Newer,
-            };
-            if !self.hold(&hit, held) {
-                continue;
-            }
-            let part = match side {
-                Side::Older => &mut self.older,
-                Side::Newer => &mut self.newer,
-            };
             // Older nearest first and newer farthest first grow at the
             // older end of their part; the others at the newer end.
             let at_front = matches!(
                 (side, order),
                 (Side::Older, Order::NearestFirst) | (Side::Newer, Order::FarthestFirst)
             );
+            let serial = match (side, at_front) {
+                (Side::Older, true) => self.older_base - 1,
+                (Side::Older, false) => {
+                    self.older_base + i64::try_from(self.older.len()).unwrap_or(i64::MAX)
+                }
+                (Side::Newer, true) => self.newer_base - 1,
+                (Side::Newer, false) => {
+                    self.newer_base + i64::try_from(self.newer.len()).unwrap_or(i64::MAX)
+                }
+            };
+            let held = match side {
+                Side::Older => Part::Older(serial),
+                Side::Newer => Part::Newer(serial),
+            };
+            if !self.hold(&hit, held) {
+                continue;
+            }
+            let (part, base) = match side {
+                Side::Older => (&mut self.older, &mut self.older_base),
+                Side::Newer => (&mut self.newer, &mut self.newer_base),
+            };
             if at_front {
+                *base = serial;
                 part.push_front(hit);
             } else {
                 part.push_back(hit);
@@ -224,8 +248,11 @@ impl Whole {
     pub(crate) fn followed(&mut self, hit: Hit) {
         if self.newer.is_empty() {
             self.push_middle(hit);
-        } else if self.hold(&hit, Part::Newer) {
-            self.newer.push_back(hit);
+        } else {
+            let serial = self.newer_base + i64::try_from(self.newer.len()).unwrap_or(i64::MAX);
+            if self.hold(&hit, Part::Newer(serial)) {
+                self.newer.push_back(hit);
+            }
         }
     }
 
@@ -239,11 +266,14 @@ impl Whole {
             let gone = match side {
                 Side::Older if self.older.len() + self.before > self.cap => {
                     self.lost_oldest = true;
-                    self.older.pop_front().or_else(|| {
+                    if let Some(hit) = self.older.pop_front() {
+                        self.older_base += 1;
+                        Some(hit)
+                    } else {
                         self.before -= 1;
                         self.middle_base += 1;
                         self.middle.pop_front()
-                    })
+                    }
                 }
                 Side::Newer if self.newer.len() + self.after > self.cap => {
                     self.lost_newest = true;
@@ -332,7 +362,7 @@ impl Whole {
 
     /// Whether `position` is in the newer part.
     pub(crate) fn in_newer(&self, position: &Position) -> bool {
-        self.known.get(position) == Some(&Part::Newer)
+        matches!(self.known.get(position), Some(Part::Newer(_)))
     }
 
     /// Whether the follow's matches can join the newest end: the newer
@@ -365,25 +395,53 @@ impl Whole {
 
     /// Where `position` is in log order.
     pub(crate) fn index_of(&self, position: &Position) -> Option<usize> {
-        if !self.known.contains_key(position) {
-            return None;
+        match *self.known.get(position)? {
+            Part::Older(serial) => usize::try_from(serial - self.older_base).ok(),
+            Part::Middle(serial) => {
+                let offset = usize::try_from(serial - self.middle_base).ok()?;
+                Some(self.older.len() + offset)
+            }
+            Part::Newer(serial) => {
+                let offset = usize::try_from(serial - self.newer_base).ok()?;
+                Some(self.older.len() + self.middle.len() + offset)
+            }
         }
-        self.older
-            .iter()
-            .chain(&self.middle)
-            .chain(&self.newer)
-            .position(|hit| &hit.position == position)
     }
 
     /// The matches before the `i`th, counted as the header numbers them.
     pub(crate) fn count_before(&self, i: usize) -> usize {
-        self.older
+        let target = i.min(self.len());
+        if target == 0 {
+            return 0;
+        }
+        if target == self.len() {
+            return self.total;
+        }
+        if let Some((cached_i, cached_sum)) = self.count_cache.get() {
+            if cached_i == target {
+                return cached_sum;
+            }
+            if target == cached_i + 1 {
+                let sum = cached_sum + self.get(cached_i).map_or(0, |hit| hit.count);
+                self.count_cache.set(Some((target, sum)));
+                return sum;
+            }
+            if cached_i == target + 1 {
+                let sum = cached_sum - self.get(target).map_or(0, |hit| hit.count);
+                self.count_cache.set(Some((target, sum)));
+                return sum;
+            }
+        }
+        let sum = self
+            .older
             .iter()
             .chain(&self.middle)
             .chain(&self.newer)
-            .take(i)
+            .take(target)
             .map(|hit| hit.count)
-            .sum()
+            .sum();
+        self.count_cache.set(Some((target, sum)));
+        sum
     }
 
     /// Where the buffer was when the search started, with no match of its
@@ -841,5 +899,105 @@ mod tests {
         assert_eq!(age(secs(47 * 3_600)), "47 h");
         assert_eq!(age(secs(2 * 86_400)), "2 days");
         assert_eq!(age(secs(-5)), "1 min");
+    }
+
+    #[test]
+    fn index_of_and_count_before_stay_exact_across_parts_and_trims() {
+        let weighted = |ns: &[(u64, usize)]| -> Vec<Found> {
+            ns.iter()
+                .map(|&(n, count)| Found {
+                    position: position(n),
+                    time: None,
+                    count,
+                })
+                .collect()
+        };
+        let mut whole = Whole::new(
+            1,
+            Timestamp::UNIX_EPOCH,
+            vec![
+                Hit {
+                    position: position(10),
+                    count: 2,
+                },
+                Hit {
+                    position: position(11),
+                    count: 3,
+                },
+            ],
+            true,
+            true,
+            3,
+        );
+        // Older NearestFirst pushes front (negative serials), then trims front.
+        whole.step(
+            Side::Older,
+            Order::NearestFirst,
+            weighted(&[(4, 1), (3, 2), (2, 4), (1, 5)]),
+            None,
+            None,
+        );
+        // Newer FarthestFirst pushes front, then followed pushes back.
+        whole.step(
+            Side::Newer,
+            Order::FarthestFirst,
+            weighted(&[(22, 6), (21, 1)]),
+            None,
+            None,
+        );
+        whole.followed(Hit {
+            position: position(23),
+            count: 2,
+        });
+        assert_eq!(order(&whole), positions(&[2, 3, 4, 10, 11, 21, 22, 23]));
+        assert_eq!(whole.index_of(&position(1)), None);
+        let expected_counts = [0, 4, 6, 7, 9, 12, 13, 19, 21];
+        for (i, pos) in [2, 3, 4, 10, 11, 21, 22, 23].into_iter().enumerate() {
+            assert_eq!(whole.index_of(&position(pos)), Some(i), "pos {pos}");
+        }
+        // Exercise cache miss, hit, +1 step, -1 step, and boundary indices.
+        assert_eq!(whole.count_before(0), expected_counts[0]);
+        assert_eq!(whole.count_before(3), expected_counts[3]);
+        assert_eq!(whole.count_before(3), expected_counts[3]);
+        assert_eq!(whole.count_before(4), expected_counts[4]);
+        assert_eq!(whole.count_before(5), expected_counts[5]);
+        assert_eq!(whole.count_before(4), expected_counts[4]);
+        assert_eq!(whole.count_before(3), expected_counts[3]);
+        assert_eq!(whole.count_before(8), expected_counts[8]);
+        assert_eq!(whole.count_before(99), expected_counts[8]);
+        // `hold`-only mutation (under cap) invalidates the cached count_before.
+        let mut under_cap = Whole::new(
+            2,
+            Timestamp::UNIX_EPOCH,
+            vec![
+                Hit {
+                    position: position(10),
+                    count: 2,
+                },
+                Hit {
+                    position: position(11),
+                    count: 3,
+                },
+            ],
+            true,
+            true,
+            10,
+        );
+        assert_eq!(under_cap.count_before(1), 2);
+        under_cap.step(
+            Side::Older,
+            Order::NearestFirst,
+            weighted(&[(9, 7)]),
+            None,
+            None,
+        );
+        assert_eq!(under_cap.count_before(1), 7);
+        // `forget`-only mutation (`dropped` triggering `trim`) invalidates the cache.
+        assert_eq!(whole.count_before(4), expected_counts[4]);
+        whole.dropped(&position(10), true);
+        // Cap is 3 on older: pos 2 (count 4) was trimmed from older front.
+        assert_eq!(whole.index_of(&position(2)), None);
+        assert_eq!(whole.index_of(&position(3)), Some(0));
+        assert_eq!(whole.count_before(4), 2 + 1 + 2 + 3);
     }
 }

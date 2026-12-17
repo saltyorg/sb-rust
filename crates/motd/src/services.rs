@@ -62,8 +62,12 @@ pub async fn services(
     }
     let additional = settings.map_or(&[][..], |s| s.additional_services.as_slice());
     let filters = with_additional(additional);
-    // Only an active service's line shows a time (`Service::runtime`).
-    match systemd.services_timed(&filters, Timed::Active, token).await {
+    // Only an active service's line shows a runtime (`Service::runtime`),
+    // and only non-active services show their timer's next run.
+    match systemd
+        .services_timed(&filters, Timed::Runtime, token)
+        .await
+    {
         Ok(found) => {
             let names = settings.map(|s| &s.display_names);
             lines(&found, names, Timestamp::now(), paint)

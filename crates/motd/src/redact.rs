@@ -181,8 +181,9 @@ static IPV4: LazyLock<Regex> =
 /// (`[2001:db8::1]:443`) fall outside the run. Why not sb-go's
 /// `\b[0-9a-fA-F:]{3,}\b`: a `\b` can't start before a colon, so `::1`
 /// was never masked.
-static IPV6: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[0-9A-Fa-f:.]+(?:%[0-9A-Za-z_.-]+)?").expect("valid"));
+static IPV6: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?:%[0-9A-Za-z_.-]+)?").expect("valid")
+});
 
 /// Host-name candidates for error text and Traefik's routers: dotted
 /// labels ending in an alphabetic top label, a leading `*.` included
@@ -304,6 +305,9 @@ impl Share {
             .split('\n')
             .map(|line| {
                 let names = names || self.every_name || line.contains("Error: ");
+                if !line.contains('\x1b') {
+                    return self.mask_text(line, names);
+                }
                 let mut out = String::with_capacity(line.len());
                 let mut rest = 0;
                 for code in SGR.find_iter(line) {
@@ -325,17 +329,25 @@ impl Share {
             Some(hosts) => hosts.replace_all(text, HOST_MASK).into_owned(),
             None => text.to_string(),
         };
-        if names {
+        if names && text.contains('.') {
             text = mask_names(&text);
         }
-        let mut out = String::with_capacity(text.len());
-        let mut rest = 0;
-        for found in IPV6.find_iter(&text) {
-            out.push_str(&text[rest..found.start()]);
-            out.push_str(&ipv6_masked(&text, found.start(), found.end()));
-            rest = found.end();
+        let out = if text.contains(':') {
+            let mut out = String::with_capacity(text.len());
+            let mut rest = 0;
+            for found in IPV6.find_iter(&text) {
+                out.push_str(&text[rest..found.start()]);
+                out.push_str(&ipv6_masked(&text, found.start(), found.end()));
+                rest = found.end();
+            }
+            out.push_str(&text[rest..]);
+            out
+        } else {
+            text
+        };
+        if !out.contains('.') {
+            return out;
         }
-        out.push_str(&text[rest..]);
         IPV4.replace_all(&out, |found: &regex::Captures<'_>| {
             let candidate = &found[0];
             if candidate.parse::<Ipv4Addr>().is_ok() {

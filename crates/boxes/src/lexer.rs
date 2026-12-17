@@ -341,10 +341,16 @@ impl<'a> Lexer<'a> {
         };
         let general = st != State::Sample && st != State::Parent;
         // White space: no other rule starts with it, or `.` ties.
+        // Batch consecutive whitespace in one step (`act` simply drops it
+        // and `consume` tracks newlines and `at_bol`).
         if general && matches!(s[0], b' ' | b'\t' | b'\r' | b'\n') {
+            let len = s
+                .iter()
+                .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                .count();
             return Match {
                 rule: Rule::White,
-                len: 1,
+                len,
             };
         }
         if general {
@@ -618,7 +624,17 @@ impl<'a> Lexer<'a> {
                 self.consume(1);
                 return None;
             }
-            self.consume(1);
+            // Jump directly to the next byte that can start an `ends`
+            // terminator (`e`/`E`) or a new line (`\n`, setting `at_bol`).
+            let step = if s[0] == b'\n' {
+                1
+            } else {
+                s[1..]
+                    .iter()
+                    .position(|&b| matches!(b, b'e' | b'E' | b'\n'))
+                    .map_or(s.len(), |i| i + 1)
+            };
+            self.consume(step);
         }
     }
 
@@ -758,6 +774,8 @@ mod tests {
         );
         let (t, _) = tokens("box a\nsample x ends\n");
         assert_eq!(t[3], Tok::EndSample, "a mid-line ends ends the sample");
+        let (t, _) = tokens("box a\nsample x ENDS\n");
+        assert_eq!(t[3], Tok::EndSample, "a mid-line ENDS ends the sample");
         let (t, _) = tokens("box a\nsample\n x\nENDS \r\n");
         assert_eq!(t[3], s(" x\n"));
         let (t, _) = tokens("box a\nsample\n x\nends");

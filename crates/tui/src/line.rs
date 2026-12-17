@@ -299,7 +299,7 @@ fn build(
 ) -> Text<'static> {
     let colour = format.colour();
     let display = DisplayText::from_bytes(shown, colour);
-    let mut text = if colour {
+    let mut text = if colour && display.as_str().contains('\x1b') {
         // `DisplayText` keeps only SGR, which ansi-to-tui parses; should it
         // still refuse the text, it is shown without colour.
         display.as_str().into_text().map_or_else(

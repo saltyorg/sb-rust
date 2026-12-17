@@ -143,8 +143,10 @@ impl Containers {
         })
     }
 
-    /// Traefik's client, built by the first request: curl's connect limit
-    /// inside the 5 s, no redirect followed, the settings' proxy.
+    /// Traefik's client, built once on the blocking pool so TLS root
+    /// certificate loading does not stall the runtime's single thread:
+    /// curl's connect limit inside the 5 s, no redirect followed, the
+    /// settings' proxy.
     async fn client(&self) -> &Result<reqwest::Client, String> {
         self.client
             .get_or_init(|| async {
@@ -153,7 +155,10 @@ impl Containers {
                     &self.settings.proxy,
                     |name| std::env::var_os(name),
                 );
-                traefik_client(&self.settings.proxy, roots)
+                let proxy = self.settings.proxy.clone();
+                sb_cli_core::spawn::blocking(move || traefik_client(&proxy, roots))
+                    .await
+                    .unwrap_or_else(|err| Err(format!("failed to build client: {err}")))
             })
             .await
     }

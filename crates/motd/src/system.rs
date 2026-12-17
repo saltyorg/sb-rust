@@ -13,6 +13,7 @@ use serde_json::json;
 use crate::Out;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use procfs::{Current, LoadAverage, Meminfo, Uptime};
@@ -29,11 +30,18 @@ pub const NOT_AVAILABLE: &str = "Not available";
 /// "/etc/os-release takes precedence over /usr/lib/os-release").
 const OS_RELEASE: [&str; 2] = ["/etc/os-release", "/usr/lib/os-release"];
 
+/// This host's os-release text, read once per process from [`OS_RELEASE`].
+fn os_release_here() -> Option<&'static str> {
+    static TEXT: OnceLock<Option<String>> = OnceLock::new();
+    TEXT.get_or_init(|| read_os_release(&OS_RELEASE.map(Path::new)))
+        .as_deref()
+}
+
 /// Distribution on this host: [`distribution`] of the first os-release
 /// that exists.
 #[must_use]
 pub fn distribution_here() -> Out {
-    distribution_out(read_os_release(&OS_RELEASE.map(Path::new)).as_deref())
+    distribution_out(os_release_here())
 }
 
 /// The first of `places` that exists, read with cli-core's 1 MiB cap. A
@@ -286,9 +294,7 @@ pub fn uptime_out(uptime: Option<Duration>, form: Procps, paint: &Paint) -> Out 
 /// loginctl's JSON option.
 #[must_use]
 pub fn version_id_here() -> Option<String> {
-    read_os_release(&OS_RELEASE.map(Path::new))
-        .as_deref()
-        .and_then(|text| os_release_value(text, "VERSION_ID"))
+    os_release_here().and_then(|text| os_release_value(text, "VERSION_ID"))
 }
 
 /// Uptime on this host: /proc/uptime, in the form of the host's release.

@@ -398,6 +398,17 @@ impl Built {
         }
     }
 
+    /// Borrow `self.text` without cloning any span's string content. Why not
+    /// ratatui directly: `ratatui-core 0.1.2`'s `Text` has no `as_borrowed` or
+    /// `From<&Text<'_>>`, and `Paragraph::new` requires `Into<Text<'a>>`.
+    fn borrowed(&self) -> Text<'_> {
+        Text {
+            lines: self.text.lines.iter().map(columns::whole).collect(),
+            style: self.text.style,
+            alignment: self.text.alignment,
+        }
+    }
+
     /// The text's bytes, counted as its lines, their spans and the
     /// spans' contents, and its marks: what keeping it costs, less the
     /// allocator's own.
@@ -1072,7 +1083,7 @@ impl Viewer {
     }
 
     /// `paragraph` wrapped when wrap is on.
-    fn wrapped(&self, paragraph: Paragraph<'static>) -> Paragraph<'static> {
+    fn wrapped<'a>(&self, paragraph: Paragraph<'a>) -> Paragraph<'a> {
         if self.wrap {
             paragraph.wrap(Wrap { trim: false })
         } else {
@@ -1216,6 +1227,33 @@ impl Viewer {
         }
         .max(1);
         if let Some((_, kept)) = line {
+            #[cfg(test)]
+            self.measured.set(self.measured.get() + 1);
+            kept.set(Some(Height {
+                width: self.width,
+                wrap: self.wrap,
+                meta: self.format.meta,
+                rows,
+            }));
+        }
+        rows
+    }
+
+    /// Like [`Self::rows`], measuring a wrapped log line from its already-built
+    /// [`Paragraph`] when its height is not yet cached at this layout.
+    fn rows_of_wrapped(&self, item: isize, paragraph: &Paragraph<'_>) -> usize {
+        let kept = match usize::try_from(item).ok().and_then(|i| self.entries.get(i)) {
+            Some(Entry::Line(_, _, kept)) => Some(&kept.height),
+            _ => None,
+        };
+        if let Some(height) = kept.and_then(Cell::get)
+            && (height.width, height.wrap, height.meta) == (self.width, self.wrap, self.format.meta)
+        {
+            return height.rows;
+        }
+        // ADR-001: `line_count` is ratatui's unstable rendered-line info.
+        let rows = paragraph.line_count(self.width.max(1)).max(1);
+        if let Some(kept) = kept {
             #[cfg(test)]
             self.measured.set(self.measured.get() + 1);
             kept.set(Some(Height {
@@ -2040,6 +2078,33 @@ impl Viewer {
         let mut at = self.top();
         let mut y = 0;
         while y < log.height && at.item < self.end_item() {
+            if self.wrap
+                && let Some(built) = self.text_of(at.item, usize::MAX, &mut last, &mut ahead)
+            {
+                let paragraph = self.wrapped(Paragraph::new(built.borrowed()));
+                let rows = self.rows_of_wrapped(at.item, &paragraph);
+                let shown = u16::try_from(rows.saturating_sub(at.skip))
+                    .unwrap_or(u16::MAX)
+                    .min(log.height - y);
+                let area = Rect {
+                    y: log.y + y,
+                    height: shown,
+                    ..log
+                };
+                let skip = u16::try_from(at.skip).unwrap_or(u16::MAX);
+                frame.render_widget(paragraph.scroll((skip, 0)), area);
+                let size = built.size();
+                if kept + size <= self.drawn_bytes {
+                    kept += size;
+                    drawn.texts.push(built);
+                }
+                y += shown;
+                at = Anchor {
+                    item: at.item + 1,
+                    skip: 0,
+                };
+                continue;
+            }
             let rows = self.rows(at.item);
             let shown = u16::try_from(rows.saturating_sub(at.skip))
                 .unwrap_or(u16::MAX)
@@ -2052,22 +2117,16 @@ impl Viewer {
             if let Some(mut built) =
                 self.text_of(at.item, at.skip + usize::from(shown), &mut last, &mut ahead)
             {
-                if self.wrap {
-                    let skip = u16::try_from(at.skip).unwrap_or(u16::MAX);
-                    let paragraph = self.wrapped(Paragraph::new(built.text.clone()));
-                    frame.render_widget(paragraph.scroll((skip, 0)), area);
-                } else {
-                    // With wrap off, the window's rows of the text, cut
-                    // at the sideways column.
-                    let rows = usize::from(shown);
-                    let (text, offset) = built.window(at.skip, rows, self.column, log.width);
-                    #[cfg(test)]
-                    {
-                        let widest = text.lines.iter().map(TextLine::width).max();
-                        self.widest.set(self.widest.get().max(widest.unwrap_or(0)));
-                    }
-                    frame.render_widget(Paragraph::new(text).scroll((0, offset)), area);
+                // With wrap off, the window's rows of the text, cut
+                // at the sideways column.
+                let rows = usize::from(shown);
+                let (text, offset) = built.window(at.skip, rows, self.column, log.width);
+                #[cfg(test)]
+                {
+                    let widest = text.lines.iter().map(TextLine::width).max();
+                    self.widest.set(self.widest.get().max(widest.unwrap_or(0)));
                 }
+                frame.render_widget(Paragraph::new(text).scroll((0, offset)), area);
                 let size = built.size();
                 if kept + size <= self.drawn_bytes {
                     kept += size;

@@ -216,10 +216,12 @@ fn width_with_emoji(s: &[char], remaining: &mut usize) -> usize {
         *remaining -= 1;
         return 0;
     }
-    // No ASCII character starts an emoji sequence but the keycaps' bases
-    // (none is Extended_Pictographic or an Emoji_Modifier_Base), and those
-    // only before U+FE0F or U+20E3.
-    if s[0].is_ascii() && !(is_keycap_base(s[0]) && matches!(at(s, 1), VS16 | KEYCAP)) {
+    // No ASCII character (except keycap bases before VS16/KEYCAP) and no
+    // Box Drawing or Block Element (U+2500..=U+259F, ubiquitous in .tlf
+    // banners) starts an emoji sequence.
+    if (s[0].is_ascii() && !(is_keycap_base(s[0]) && matches!(at(s, 1), VS16 | KEYCAP)))
+        || matches!(s[0], '\u{2500}'..='\u{259f}')
+    {
         return uc_width(s[0]);
     }
     sequence_width(s, remaining)
@@ -964,6 +966,29 @@ mod tests {
         for c in (0u8..0x80).map(char::from) {
             assert!(!has(&t.pictographic, c), "{c:?}");
             assert!(!has(&t.modifier_base, c), "{c:?}");
+            for rest in after {
+                let s: Vec<char> = std::iter::once(c).chain(rest.iter().copied()).collect();
+                let (mut fast, mut rules) = (0, 0);
+                let width = width_with_emoji(&s, &mut fast);
+                assert_eq!(
+                    (width, fast),
+                    (sequence_width(&s, &mut rules), rules),
+                    "{s:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn box_drawing_and_block_elements_skip_the_emoji_tables_safely() {
+        let t = emoji();
+        let after: [&[char]; 5] = [&[], &[VS16], &[KEYCAP], &[ZWJ, '\u{1f600}'], &['\u{1f3fb}']];
+        for c in '\u{2500}'..='\u{259f}' {
+            assert!(!has(&t.emoji, c), "{c:?}");
+            assert!(!has(&t.presentation, c), "{c:?}");
+            assert!(!has(&t.pictographic, c), "{c:?}");
+            assert!(!has(&t.modifier_base, c), "{c:?}");
+            assert!(!has(&t.modifier, c), "{c:?}");
             for rest in after {
                 let s: Vec<char> = std::iter::once(c).chain(rest.iter().copied()).collect();
                 let (mut fast, mut rules) = (0, 0);

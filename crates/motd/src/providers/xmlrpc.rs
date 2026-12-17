@@ -22,8 +22,6 @@
 //! another XML-RPC crate: map
 //! policy 3 (thin clients); none is in the tree.
 
-use std::collections::VecDeque;
-
 use quick_xml::Writer;
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{BytesDecl, BytesText, Event};
@@ -259,7 +257,7 @@ pub fn multicall_results(value: Value) -> Result<Vec<Result<Vec<Value>, Error>>,
 pub fn response(body: &str) -> Result<Vec<Value>, Error> {
     let mut walk = Walk {
         reader: Reader::from_str(body),
-        queue: VecDeque::new(),
+        pending: None,
     };
     walk.reader.config_mut().expand_empty_elements = true;
     walk.open("methodResponse")?;
@@ -329,17 +327,17 @@ fn blank(tag: &Tag) -> bool {
     matches!(tag, Tag::Text(text) if text.trim().is_empty())
 }
 
-/// The reader, walked tag by tag, with the tags read ahead.
+/// The reader, walked tag by tag, with at most one tag read ahead.
 struct Walk<'a> {
     reader: Reader<&'a [u8]>,
-    queue: VecDeque<Tag>,
+    pending: Option<Tag>,
 }
 
 impl Walk<'_> {
     /// The next tag: a run of text and references joined into one text,
     /// comments and the declaration passed over.
     fn next_tag(&mut self) -> Result<Tag, Error> {
-        if let Some(tag) = self.queue.pop_front() {
+        if let Some(tag) = self.pending.take() {
             return Ok(tag);
         }
         let mut text: Option<String> = None;
@@ -348,7 +346,7 @@ impl Walk<'_> {
                 .reader
                 .read_event()
                 .map_err(|err| Error::Unexpected(format!("not XML: {err}")))?;
-            let tags = match event {
+            let tag = match event {
                 Event::Text(t) => {
                     text.get_or_insert_with(String::new)
                         .push_str(&t.xml10_content());
@@ -370,8 +368,8 @@ impl Walk<'_> {
                     text.get_or_insert_with(String::new).push_str(&resolved);
                     continue;
                 }
-                Event::Start(start) => vec![Tag::Start(name(start.local_name().as_ref()))],
-                Event::End(end) => vec![Tag::End(name(end.local_name().as_ref()))],
+                Event::Start(start) => Tag::Start(name(start.local_name().as_ref())),
+                Event::End(end) => Tag::End(name(end.local_name().as_ref())),
                 Event::Eof => return Err(Error::Unexpected("the answer ends early".to_string())),
                 // `expand_empty_elements` makes an empty element a start
                 // and an end, so none comes.
@@ -382,13 +380,10 @@ impl Walk<'_> {
                 | Event::DocType(_) => continue,
             };
             if let Some(text) = text {
-                self.queue.push_back(Tag::Text(text));
+                self.pending = Some(tag);
+                return Ok(Tag::Text(text));
             }
-            self.queue.extend(tags);
-            return self
-                .queue
-                .pop_front()
-                .ok_or_else(|| Error::Unexpected("no tag".to_string()));
+            return Ok(tag);
         }
     }
 
