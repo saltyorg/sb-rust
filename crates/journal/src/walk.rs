@@ -11,7 +11,8 @@
 
 use crate::boots::BootOrder;
 use crate::file::{
-    ChainCache, DataRef, EntriesRev, Entry, EntryList, JournalFile, Key, Met, Probe,
+    ChainCache, DataRef, DecompressScratch, EntriesRev, Entry, EntryList, JournalFile, Key, Met,
+    Probe,
 };
 use crate::open::Opener;
 use crate::rules::Group;
@@ -262,7 +263,8 @@ pub(crate) fn page(
     let (picked, more_older, more_newer, from, counts) = match at {
         Position::Tail => {
             let (walks, counts) = walks(files, groups, |_: &Cursor| Step::Take, None, errors);
-            let (picked, more) = newest(&mut Merge::new(walks, boots), n, held, errors);
+            let (picked, more) =
+                newest(&mut Merge::new(walks, boots), n, held, bounds.held, errors);
             (picked, more, false, End::Newest, counts)
         }
         Position::Before(c) => {
@@ -275,7 +277,8 @@ pub(crate) fn page(
                 }
             };
             let (walks, counts) = walks(files, groups, step, Some(c), errors);
-            let (picked, more) = newest(&mut Merge::new(walks, boots), n, held, errors);
+            let (picked, more) =
+                newest(&mut Merge::new(walks, boots), n, held, bounds.held, errors);
             (picked, more, beyond.get(), End::Newest, counts)
         }
         Position::AtOrBefore(c) => {
@@ -288,21 +291,24 @@ pub(crate) fn page(
                 }
             };
             let (walks, counts) = walks(files, groups, step, Some(c), errors);
-            let (picked, more) = newest(&mut Merge::new(walks, boots), n, held, errors);
+            let (picked, more) =
+                newest(&mut Merge::new(walks, boots), n, held, bounds.held, errors);
             (picked, more, beyond.get(), End::Newest, counts)
         }
         Position::Head => {
-            let fwd = crate::forward::head(files, groups, n, held, boots, errors);
+            let fwd = crate::forward::head(files, groups, n, bounds.held, boots, errors);
             let (picked, older, newer) = (fwd.picked, fwd.more_older, fwd.more_newer);
             (picked, older, newer, End::Oldest, fwd.counts)
         }
         Position::After(c) => {
-            let fwd = crate::forward::after(files, groups, n, c, held, boots, errors);
+            let fwd = crate::forward::after(files, groups, n, c, bounds.held, boots, errors);
             let (picked, older, newer) = (fwd.picked, fwd.more_older, fwd.more_newer);
             (picked, older, newer, End::Oldest, fwd.counts)
         }
     };
-    let (records, record_files, reached) = decode(files, &picked, from, bounds.payload, errors);
+    let mut scratch = DecompressScratch::default();
+    let (records, record_files, reached) =
+        decode(files, &picked, from, bounds.payload, &mut scratch, errors);
     Paged {
         records,
         more_older: more_older || reached.older,
@@ -347,9 +353,13 @@ pub(crate) fn scan_back(
     };
     let (walks, _counts) = walks(files, groups, keep, seek, &mut errors);
     let mut merge = Merge::new(walks, boots);
+    // Keep one decompression scratch (`FrameDecoder` + 64 KiB chunk buffer)
+    // across steps while keeping `Payloads` scoped per `decode` call so
+    // `TooLarge` / `OutputLimit` outcomes and memory bounds match `page`.
+    let mut scratch = DecompressScratch::default();
     loop {
-        let (picked, more) = newest(&mut merge, step, held, &mut errors);
-        let mut records = decode_all(files, &picked, bounds.payload, &mut errors);
+        let (picked, more) = newest(&mut merge, step, held, bounds.held, &mut errors);
+        let mut records = decode_all(files, &picked, bounds.payload, &mut scratch, &mut errors);
         records.reverse();
         if !records.is_empty() || !errors.is_empty() {
             each(records, std::mem::take(&mut errors))?;
@@ -370,13 +380,15 @@ fn decode_all(
     files: &[JournalFile],
     picked: &[Candidate],
     payload_limit: usize,
+    scratch: &mut DecompressScratch,
     errors: &mut ReadErrors,
 ) -> Vec<Record> {
     let mut parts = Vec::new();
     let mut rest = picked;
     while !rest.is_empty() {
         let mut found = ReadErrors::default();
-        let (part, _files, reached) = decode(files, rest, End::Newest, payload_limit, &mut found);
+        let (part, _files, reached) =
+            decode(files, rest, End::Newest, payload_limit, scratch, &mut found);
         let left_out = reached
             .oldest
             .filter(|_| reached.older)
@@ -484,10 +496,11 @@ where
         let (walk, count) = file_walk(f, groups, step, below, errors);
         counts.push(count);
         out.push(walk.map(move |r| {
-            r.map(|(offset, location)| Candidate {
+            r.map(|(offset, (location, items))| Candidate {
                 location,
                 file,
                 offset,
+                items,
             })
         }));
     }
@@ -516,6 +529,7 @@ fn decode(
     picked: &[Candidate],
     from: End,
     payload_limit: usize,
+    scratch: &mut DecompressScratch,
     errors: &mut ReadErrors,
 ) -> (Vec<Record>, Vec<usize>, Reached) {
     let mut out = Vec::with_capacity(picked.len());
@@ -531,15 +545,18 @@ fn decode(
         End::Newest => Either::Left((0..picked.len()).rev()),
         End::Oldest => Either::Right(0..picked.len()),
     };
-    let mut payloads = Payloads::within(payload_limit);
+    let mut payloads = Payloads::with_scratch(payload_limit, std::mem::take(scratch));
     let mut left = payload_limit;
     for (i, at) in order.enumerate() {
         let c = &picked[at];
         let f = &files[c.file];
         let whole = left == payload_limit;
-        let read = f
-            .entry(c.offset)
-            .and_then(|e| record(f, &e, &mut payloads, c.file, &mut left));
+        let read = match &c.items {
+            Some(items) => record_items(f, c.location, items, &mut payloads, c.file, &mut left),
+            None => f
+                .entry(c.offset)
+                .and_then(|e| record(f, &e, &mut payloads, c.file, &mut left)),
+        };
         // Each arm but the limit's (which leaves this entry and the rest
         // out) reaches the entry: shown, or skipped and reported.
         if !matches!(&read, Err(err) if err.is_over_limit() && !whole) {
@@ -575,6 +592,7 @@ fn decode(
             Err(err) => errors.add(err),
         }
     }
+    *scratch = payloads.into_scratch();
     if from == End::Newest {
         out.reverse();
         from_files.reverse();
@@ -612,13 +630,32 @@ struct Reached {
     newest: Option<Cursor>,
 }
 
-/// An entry a file's walk chose: its location for the merge, and where to
-/// read it once it is among the entries shown.
+/// An entry a file's walk chose: its location for the merge, where to
+/// read it once it is among the entries shown, and (while within the page's
+/// held-byte budget) the DATA item offsets already parsed during the walk
+/// so `decode` does not re-read the entry object.
 #[derive(Debug, Clone)]
 pub(crate) struct Candidate {
     pub(crate) location: Cursor,
     pub(crate) file: usize,
     pub(crate) offset: u64,
+    pub(crate) items: Option<Box<[u64]>>,
+}
+
+/// Charge `c`'s struct size against `used_bytes`, and keep `c.items` only
+/// while both struct and item heap bytes together stay within `held_bytes`;
+/// drop `c.items` otherwise so `decode` re-reads the entry on demand without
+/// exceeding `bounds.held`.
+pub(crate) fn cap_candidate_items(c: &mut Candidate, used_bytes: &mut usize, held_bytes: usize) {
+    *used_bytes = used_bytes.saturating_add(std::mem::size_of::<Candidate>());
+    if let Some(items) = &c.items {
+        let cost = items.len().saturating_mul(std::mem::size_of::<u64>());
+        if used_bytes.saturating_add(cost) <= held_bytes {
+            *used_bytes += cost;
+        } else {
+            c.items = None;
+        }
+    }
 }
 
 /// The files' walks (each newest first) merged into one stream, newest
@@ -637,8 +674,9 @@ pub(crate) struct Candidate {
 /// pass over what they can't read (an entry, an array) and yield the
 /// error in its place, so only what it hides is lost.
 struct Merge<'b, I> {
-    walks: Vec<Option<I>>,
-    heads: Vec<Option<Candidate>>,
+    /// Active `(walk, head)` slots in original file order; exhausted slots
+    /// are compacted out so scans over many files do not revisit dead walks.
+    slots: Vec<(I, Option<Candidate>)>,
     last: Option<Cursor>,
     /// The page's order between boots (`Cursor::order`).
     boots: &'b BootOrder,
@@ -646,10 +684,8 @@ struct Merge<'b, I> {
 
 impl<'b, I: Iterator<Item = Result<Candidate>>> Merge<'b, I> {
     fn new(walks: Vec<I>, boots: &'b BootOrder) -> Self {
-        let heads = walks.iter().map(|_| None).collect();
         Self {
-            walks: walks.into_iter().map(Some).collect(),
-            heads,
+            slots: walks.into_iter().map(|w| (w, None)).collect(),
             last: None,
             boots,
         }
@@ -658,29 +694,28 @@ impl<'b, I: Iterator<Item = Result<Candidate>>> Merge<'b, I> {
     /// The head the merge would take next, without taking it; `None` once
     /// every walk is done.
     fn best(&mut self, errors: &mut ReadErrors) -> Option<usize> {
-        for (walk, head) in self.walks.iter_mut().zip(self.heads.iter_mut()) {
+        let last = self.last.as_ref();
+        let boots = self.boots;
+        self.slots.retain_mut(|(walk, head)| {
             loop {
                 if head.is_none() {
-                    match walk.as_mut().and_then(Iterator::next) {
+                    match walk.next() {
                         Some(Ok(c)) => *head = Some(c),
                         Some(Err(err)) => {
                             errors.add(err);
                             continue;
                         }
-                        None => {
-                            *walk = None;
-                            break;
-                        }
+                        None => return false,
                     }
                 }
-                match (head.as_ref(), self.last.as_ref()) {
-                    (Some(h), Some(last)) if !h.location.order(last, self.boots).is_lt() => {
+                match (head.as_ref(), last) {
+                    (Some(h), Some(last)) if !h.location.order(last, boots).is_lt() => {
                         *head = None;
                     }
-                    _ => break,
+                    _ => return true,
                 }
             }
-        }
+        });
         // The largest head, compared in file order against the running
         // best, which keeps the earlier file on a tie: real_journal_next's
         // loop, spelled out because the order isn't transitive (std's
@@ -688,10 +723,11 @@ impl<'b, I: Iterator<Item = Result<Candidate>>> Merge<'b, I> {
         // not itertools' `kmerge_by`: its heap needs a transitive order and
         // has no tie rule.
         let mut best: Option<usize> = None;
-        for (i, head) in self.heads.iter().enumerate() {
+        for (i, (_, head)) in self.slots.iter().enumerate() {
             let Some(h) = head else { continue };
             let better = best.is_none_or(|b| {
-                self.heads[b]
+                self.slots[b]
+                    .1
                     .as_ref()
                     .is_some_and(|bh| h.location.order(&bh.location, self.boots).is_gt())
             });
@@ -704,7 +740,7 @@ impl<'b, I: Iterator<Item = Result<Candidate>>> Merge<'b, I> {
 
     /// Take the head `best` gave.
     fn take(&mut self, best: usize) -> Candidate {
-        let c = self.heads[best].take().expect("`best` names a head");
+        let c = self.slots[best].1.take().expect("`best` names a head");
         self.last = Some(c.location);
         c
     }
@@ -719,12 +755,14 @@ fn newest<I>(
     merge: &mut Merge<'_, I>,
     n: usize,
     held: usize,
+    held_bytes: usize,
     errors: &mut ReadErrors,
 ) -> (Vec<Candidate>, bool)
 where
     I: Iterator<Item = Result<Candidate>>,
 {
     let mut out: Vec<Candidate> = Vec::new();
+    let mut items_bytes = 0usize;
     let more = loop {
         let Some(best) = merge.best(errors) else {
             break false;
@@ -736,7 +774,9 @@ where
             errors.add(ReadError::of_page(ReadErrorKind::HeldLimit));
             break true;
         }
-        out.push(merge.take(best));
+        let mut c = merge.take(best);
+        cap_candidate_items(&mut c, &mut items_bytes, held_bytes);
+        out.push(c);
     };
     out.reverse();
     (out, more)
@@ -749,6 +789,9 @@ enum Step {
     /// Outside the range wanted: keep walking.
     Skip,
 }
+
+/// A walked entry's cursor and (when already read) its DATA item offsets.
+pub(crate) type Walked = (Cursor, Option<Box<[u64]>>);
 
 /// A newest-first stream of entry offsets from one file, each with what
 /// the stream knows about it.
@@ -835,7 +878,7 @@ impl<'a> Driver<'a> {
 const SEEK_AFTER: u32 = 64;
 
 impl<S: Fn(&Cursor) -> Step> Iterator for Walk<'_, S> {
-    type Item = Result<(u64, Cursor)>;
+    type Item = Result<(u64, Walked)>;
 
     /// The next older match. An entry that can't be read is yielded as
     /// its error and the walk goes on, as sd-journal's `generic_array_get`
@@ -870,7 +913,7 @@ impl<S: Fn(&Cursor) -> Step> Iterator for Walk<'_, S> {
             match (self.step)(&location) {
                 Step::Take => {
                     self.skipped = 0;
-                    return Some(Ok((off, location)));
+                    return Some(Ok((off, (location, Some(e.items.into_boxed_slice())))));
                 }
                 Step::Skip => {
                     self.skipped = self.skipped.saturating_add(1);
@@ -907,14 +950,14 @@ fn file_walk<'a, S>(
     step: S,
     below: Option<u64>,
     errors: &mut ReadErrors,
-) -> (Stream<'a, Cursor>, u64)
+) -> (Stream<'a, Walked>, u64)
 where
     S: Fn(&Cursor) -> Step + Copy + 'a,
 {
     fn offsets(it: EntriesRev<'_>) -> Stream<'_, ()> {
         Box::new(it.map(|r| r.map(|off| (off, ()))))
     }
-    let walk = |driver, others| -> Stream<'a, Cursor> {
+    let walk = |driver, others| -> Stream<'a, Walked> {
         Box::new(Walk {
             f,
             driver,
@@ -925,7 +968,7 @@ where
             end: u64::MAX,
         })
     };
-    let mut walks: Vec<Stream<'a, Cursor>> = Vec::new();
+    let mut walks: Vec<Stream<'a, Walked>> = Vec::new();
     if groups.is_empty() {
         walks.push(walk(Driver::one(f.all_entries_rev()), Vec::new()));
     }
@@ -945,10 +988,10 @@ where
                     }
                 }
             }
+            if refs.is_empty() {
+                continue 'groups;
+            }
             resolved.push(refs);
-        }
-        if resolved.iter().any(Vec::is_empty) {
-            continue;
         }
         let Some(driver) = driver(&resolved) else {
             continue;
@@ -978,12 +1021,17 @@ where
         // and through the page's step like every other match.
         walks.push(Box::new(again.extras.into_iter().rev().filter_map(
             move |(off, location)| match step(&location) {
-                Step::Take => Some(Ok((off, location))),
+                Step::Take => Some(Ok((off, (location, None)))),
                 Step::Skip => None,
             },
         )));
     }
-    (union(walks), again.n_entries)
+    let stream = if walks.len() == 1 {
+        walks.pop().expect("checked len == 1")
+    } else {
+        union(walks)
+    };
+    (stream, again.n_entries)
 }
 
 /// A group's driving term: the one with the fewest entries, whose lists a
@@ -1206,15 +1254,28 @@ pub(crate) struct Payloads {
     failed: HashSet<(usize, u64), RandomState>,
     too_large: HashSet<(usize, u64), RandomState>,
     whole: usize,
+    scratch: DecompressScratch,
 }
 
 impl Payloads {
     /// An empty cache for reads within `whole` bytes each.
     pub(crate) fn within(whole: usize) -> Self {
+        Self::with_scratch(whole, DecompressScratch::default())
+    }
+
+    /// An empty cache for reads within `whole` bytes each, reusing an
+    /// existing decompression scratch.
+    fn with_scratch(whole: usize, scratch: DecompressScratch) -> Self {
         Self {
             whole,
+            scratch,
             ..Self::default()
         }
+    }
+
+    /// Reclaim the decompression scratch after `decode` finishes.
+    fn into_scratch(self) -> DecompressScratch {
+        self.scratch
     }
 
     /// Drop what file `file` read: the follow's, after it skipped an entry
@@ -1253,8 +1314,19 @@ pub(crate) fn record(
     file: usize,
     left: &mut usize,
 ) -> Result<Record> {
-    let mut fields = Vec::with_capacity(e.items.len());
-    for &item in &e.items {
+    record_items(f, location(f, e), &e.items, payloads, file, left)
+}
+
+fn record_items(
+    f: &JournalFile,
+    cursor: Cursor,
+    items: &[u64],
+    payloads: &mut Payloads,
+    file: usize,
+    left: &mut usize,
+) -> Result<Record> {
+    let mut fields = Vec::with_capacity(items.len());
+    for &item in items {
         if payloads.failed.contains(&(file, item)) {
             return Err(f.error(crate::KnownBad { item }.into()));
         }
@@ -1263,22 +1335,24 @@ pub(crate) fn record(
                 context: format!("data {item:#x} (read before)"),
                 over: crate::OverLimit { limit: *left },
             };
-            return Err(in_fields(e.seqnum, f.error(over)));
+            return Err(in_fields(cursor.seqnum, f.error(over)));
         }
         let allowed = *left;
         let field = match payloads.fields.entry((file, item)) {
             hash_map::Entry::Occupied(o) => o.into_mut(),
-            hash_map::Entry::Vacant(v) => match f.data_payload_spending(item, left) {
-                Ok(p) => v.insert(Field::new(p)),
-                Err(err) => {
-                    if !err.is_over_limit() {
-                        payloads.failed.insert((file, item));
-                    } else if allowed == payloads.whole {
-                        payloads.too_large.insert((file, item));
+            hash_map::Entry::Vacant(v) => {
+                match f.data_payload_spending_with(item, left, &mut payloads.scratch) {
+                    Ok(p) => v.insert(Field::new(p)),
+                    Err(err) => {
+                        if !err.is_over_limit() {
+                            payloads.failed.insert((file, item));
+                        } else if allowed == payloads.whole {
+                            payloads.too_large.insert((file, item));
+                        }
+                        return Err(in_fields(cursor.seqnum, err));
                     }
-                    return Err(in_fields(e.seqnum, err));
                 }
-            },
+            }
         };
         let Some(rest) = left.checked_sub(std::mem::size_of::<Field>()) else {
             let allowed = *left;
@@ -1287,15 +1361,12 @@ pub(crate) fn record(
                 context: String::new(),
                 over: crate::OverLimit { limit: allowed },
             };
-            return Err(in_fields(e.seqnum, f.error(over)));
+            return Err(in_fields(cursor.seqnum, f.error(over)));
         };
         *left = rest;
         fields.extend(field.clone());
     }
-    Ok(Record {
-        cursor: location(f, e),
-        fields,
-    })
+    Ok(Record { cursor, fields })
 }
 
 #[cfg(test)]
@@ -1381,6 +1452,7 @@ mod tests {
             location: cursor(seqnum_id, seqnum, boot, mono, real),
             file: 0,
             offset: 0,
+            items: None,
         }
     }
 
@@ -1391,6 +1463,7 @@ mod tests {
         let (out, _more) = newest(
             &mut Merge::new(walks, &BootOrder::none()),
             n,
+            usize::MAX,
             usize::MAX,
             &mut errors,
         );
@@ -1451,6 +1524,7 @@ mod tests {
             &mut Merge::new(walks, &BootOrder::none()),
             10,
             usize::MAX,
+            usize::MAX,
             &mut errors,
         );
         assert_eq!(out.iter().map(|c| c.file).collect::<Vec<_>>(), vec![0]);
@@ -1470,6 +1544,7 @@ mod tests {
         let (out, _more) = newest(
             &mut Merge::new(vec![good.into_iter(), bad.into_iter()], &BootOrder::none()),
             10,
+            usize::MAX,
             usize::MAX,
             &mut errors,
         );
@@ -1491,6 +1566,7 @@ mod tests {
         let (out, _more) = newest(
             &mut Merge::new(walks, &BootOrder::none()),
             10,
+            usize::MAX,
             usize::MAX,
             &mut errors,
         );
@@ -1605,9 +1681,10 @@ mod tests {
             let cursor =
                 |i: usize| location(&files[0], &files[0].entry(l.entries[i]).expect("entry"));
             let boots = BootOrder::none();
-            // The merges read ahead: one match more unfiltered, two
-            // through a group's.
-            for (groups, ahead) in [(Vec::new(), 1), (u_is_x(), 2)] {
+            // A single unfiltered walk skips `union`'s `kmerge_by` lookahead
+            // (0 extra steps); a filtered walk with `reread` extras merges
+            // two streams, so `kmerge_by` reads ahead (2 extra steps).
+            for (groups, ahead) in [(Vec::new(), 0), (u_is_x(), 2)] {
                 // The steps asked until the first match: 64 skipped, then
                 // the seek, then the cursor's own entry for `Before`.
                 for (at, before, steps) in [
@@ -3636,5 +3713,77 @@ mod tests {
         let back = journal.page(&q, &Position::Before(tail.records[0].cursor()), 2, &limits);
         assert_eq!(messages(&back.records), ["m1", "m2"]);
         assert!(tail.errors.is_empty() && back.errors.is_empty());
+    }
+
+    /// `cap_candidate_items` charges both `Candidate` struct bytes and
+    /// pre-parsed item heap bytes against one `held_bytes` ceiling, dropping
+    /// `items` once the combined total would exceed it.
+    #[test]
+    fn cap_candidate_items_bounds_held_item_bytes() {
+        let mut a = rec(1, 1, 9, 10, 100);
+        a.items = Some(vec![100, 200].into_boxed_slice()); // 16 bytes
+        let mut b = rec(1, 2, 9, 20, 200);
+        b.items = Some(vec![300, 400].into_boxed_slice()); // 16 bytes
+        let struct_size = std::mem::size_of::<Candidate>();
+        // Room for two structs plus one 16-byte item array, not two.
+        let budget = 2 * struct_size + 24;
+        let mut used = 0;
+        cap_candidate_items(&mut a, &mut used, budget);
+        cap_candidate_items(&mut b, &mut used, budget);
+        assert!(a.items.is_some());
+        assert!(b.items.is_none());
+        assert_eq!(used, 2 * struct_size + 16);
+    }
+
+    /// A multi-file scan compacts exhausted file walks out of `Merge` while
+    /// continuing to drain the remaining files in order across steps.
+    #[test]
+    fn scan_back_compacts_exhausted_walks_across_multiple_files() {
+        let (mut short, s) = crafted::journal(3);
+        for (i, &e) in s.entries.iter().enumerate() {
+            short.set(e + 24, 10_000 + i as u64); // newer realtimes than `long`
+            short.set(e + 32, 1_000 + i as u64);
+        }
+        let (mut long, l) = crafted::journal(10);
+        long.b[72..88].copy_from_slice(&[2; 16]); // distinct seqnum id
+        for (i, &e) in l.entries.iter().enumerate() {
+            long.set(e + 24, 1_000 + i as u64); // older realtimes than `short`
+            long.set(e + 32, 10 + i as u64);
+        }
+        let (short_t, long_t) = (short.file(), long.file());
+        let opener = Opener::default();
+        let (files, failed) = open(
+            &[short_t.path().to_path_buf(), long_t.path().to_path_buf()],
+            &opener,
+            crate::OUTPUT_DEFAULT,
+        );
+        assert!(failed.is_empty());
+        let q = u_is_x();
+        let mut seen = Vec::new();
+        let bounds = Bounds {
+            payload: crate::OUTPUT_DEFAULT,
+            held: crate::OUTPUT_DEFAULT,
+        };
+        let _ =
+            scan_back(
+                &files,
+                &q,
+                &Position::Tail,
+                2,
+                bounds,
+                &BootOrder::none(),
+                &mut |records, errors| {
+                    assert!(errors.is_empty());
+                    seen.extend(records.into_iter().map(|r| {
+                        String::from_utf8_lossy(r.message().expect("message")).into_owned()
+                    }));
+                    ControlFlow::Continue(())
+                },
+            );
+        assert_eq!(seen.len(), 13);
+        // First 3 from `short` (newest), then all 10 from `long` after `short` is compacted out.
+        assert_eq!(&seen[..3], ["m2", "m1", "m0"]);
+        assert_eq!(seen[3], "m9");
+        assert_eq!(seen[12], "m0");
     }
 }

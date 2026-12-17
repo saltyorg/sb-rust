@@ -251,8 +251,8 @@ impl Drop for Handle {
 /// The size of a block [`Blocks`] reads with one `pread`.
 pub(crate) const BLOCK: usize = 64 * 1024;
 
-/// The blocks [`Blocks`] keeps, for all of a scan's files together.
-const KEPT: usize = 4;
+/// The blocks [`Blocks`] keeps, for all of a scan's files together (1 MiB).
+const KEPT: usize = 16;
 
 /// The last few blocks a whole-log scan read, shared by its files
 /// (`Journal::scan`), newest first: a scan reads most of each file, an
@@ -265,8 +265,8 @@ const KEPT: usize = 4;
 /// objects, where a block costs more than it saves. Why not std's
 /// `BufReader`: it buffers one stream's position, where a scan reads
 /// back and forth over several files under one budget; why not the `lru`
-/// crate (in the tree through ratatui): for four entries a list is
-/// lighter than its map.
+/// crate (in the tree through ratatui): for `KEPT` (16) entries a linear
+/// scan of `(usize, u64)` keys is lighter than a hash-map LRU.
 #[derive(Debug, Default)]
 pub(crate) struct Blocks {
     /// ((file, block number), the block's bytes; short at the file's end).
@@ -565,11 +565,11 @@ mod tests {
         assert_eq!(opener.counts().preads, 4);
     }
 
-    /// Four blocks are kept, for every file of the scan together, the one
+    /// `KEPT` blocks are kept, for every file of the scan together, the one
     /// read longest ago going first; a read of a kept block keeps it.
     #[test]
-    fn four_blocks_are_kept_least_recently_used_first_out() {
-        let (_file, opener, h) = patterned(6 * BLOCK);
+    fn kept_blocks_are_evicted_least_recently_used_first() {
+        let (_file, opener, h) = patterned((KEPT + 2) * BLOCK);
         let (_other_file, other_opener, other) = patterned(BLOCK);
         let mut blocks = Blocks::default();
         let mut buf = [0u8; 4];
@@ -579,23 +579,23 @@ mod tests {
                 .expect("reads");
             assert_eq!(buf.to_vec(), expected(block * BLOCK + 1, 4));
         };
-        for block in 0..4 {
+        for block in 0..KEPT {
             read(&mut blocks, &h, 0, block);
         }
-        assert_eq!(opener.counts().preads, 4);
+        assert_eq!(opener.counts().preads, KEPT as u64);
         // Block 0 used again, then another file's block 0: block 1 goes.
         read(&mut blocks, &h, 0, 0);
         read(&mut blocks, &other, 1, 0);
         assert_eq!(
             (opener.counts().preads, other_opener.counts().preads),
-            (4, 1)
+            (KEPT as u64, 1)
         );
-        for block in [0, 2, 3] {
+        for block in std::iter::once(0).chain(2..KEPT) {
             read(&mut blocks, &h, 0, block);
         }
-        assert_eq!(opener.counts().preads, 4);
+        assert_eq!(opener.counts().preads, KEPT as u64);
         read(&mut blocks, &h, 0, 1);
-        assert_eq!(opener.counts().preads, 5);
+        assert_eq!(opener.counts().preads, KEPT as u64 + 1);
         assert_eq!(blocks.kept.len(), KEPT);
         assert!(blocks.kept.iter().all(|(_, bytes)| bytes.len() == BLOCK));
     }

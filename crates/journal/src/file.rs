@@ -84,17 +84,56 @@ const XZ_MEM_LIMIT_KB: u32 = 64 * 1024;
 /// `ZSTD_compress` frames have windows of a few MiB at most.
 const ZSTD_WINDOW_MAX: u64 = 128 << 20;
 
+/// Largest zstd window whose `FrameDecoder` scratch buffers are reused across
+/// DATA objects; larger frames use a one-shot decoder so one big object
+/// cannot pin megabytes of window memory in `DecompressScratch`.
+const ZSTD_REUSE_WINDOW_MAX: u64 = 256 * 1024;
+
+/// Maximum initial capacity pre-allocated for a decompressed payload before
+/// reading it, so a corrupt header claiming a large size does not allocate
+/// megabytes before decoding fails.
+const DECOMPRESS_PREALLOC_CAP: usize = 64 * 1024;
+
+/// Reusable decompression buffers owned by a page, scan, or follow poll
+/// (`Payloads`), avoiding per-object `FrameDecoder` and 64 KiB chunk buffer
+/// allocations without global statics (`M-AVOID-STATICS`).
+#[derive(Default)]
+pub(crate) struct DecompressScratch {
+    zstd: Option<ruzstd::decoding::FrameDecoder>,
+    chunk: Vec<u8>,
+}
+
+/// Format a 128-bit id as 32 lowercase hex digits directly into a formatter
+/// without allocating a `String`.
+pub(crate) struct HexId<'a>(pub(crate) &'a [u8; 16]);
+
+impl std::fmt::Display for HexId<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut buf = [0u8; 32];
+        // <https://docs.rs/hex/0.4.3/hex/fn.encode_to_slice.html>: 16 input
+        // bytes always fill 32 lowercase ASCII hex bytes.
+        hex::encode_to_slice(self.0, &mut buf).expect("16 bytes encode to 32 hex bytes");
+        let s = std::str::from_utf8(&buf).expect("hex digits are ASCII");
+        f.write_str(s)
+    }
+}
+
 /// Bytes read at once for an entry or DATA object: one `pread` covers
 /// a typical one whole (an entry of 22 regular items is 416 bytes), and
 /// a larger one costs a second read for the rest.
-const READ_GUESS: u64 = 1024;
+const READ_GUESS_LEN: usize = 1024;
+const READ_GUESS: u64 = READ_GUESS_LEN as u64;
 
-pub(crate) const OBJECT_HEADER: u64 = 16;
+const OBJECT_HEADER_LEN: usize = 16;
+pub(crate) const OBJECT_HEADER: u64 = OBJECT_HEADER_LEN as u64;
 pub(crate) const ENTRY_HEADER: u64 = 64;
-pub(crate) const DATA_HEADER: u64 = 64;
-const DATA_HEADER_COMPACT: u64 = 72;
+const DATA_HEADER_LEN: usize = 64;
+pub(crate) const DATA_HEADER: u64 = DATA_HEADER_LEN as u64;
+const DATA_HEADER_COMPACT_LEN: usize = 72;
+const DATA_HEADER_COMPACT: u64 = DATA_HEADER_COMPACT_LEN as u64;
 /// An entry array's head: its object header and next link.
-const ENTRY_ARRAY_HEADER: u64 = 24;
+const ENTRY_ARRAY_HEADER_LEN: usize = 24;
+const ENTRY_ARRAY_HEADER: u64 = ENTRY_ARRAY_HEADER_LEN as u64;
 
 /// The header fields this reader uses (journal-def.h `struct Header`).
 #[derive(Debug, Clone)]
@@ -431,20 +470,26 @@ impl JournalFile {
         grown && fits(self.limit.get())
     }
 
-    /// Read `len` bytes at `offset`, inside the arena.
-    fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+    /// Fill `buf` from `offset`, inside the arena.
+    fn read_into(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let len = buf.len() as u64;
         self.check(self.within(offset, len), || {
             format!("offset {offset:#x}+{len} outside the arena")
         })?;
-        let mut buf = vec![0u8; self.to_usize(len)?];
         match &self.blocks {
             Some((blocks, id)) => blocks
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .read_exact_at(&self.file, *id, &mut buf, offset),
-            None => self.file.read_exact_at(&mut buf, offset),
+                .read_exact_at(&self.file, *id, buf, offset),
+            None => self.file.read_exact_at(buf, offset),
         }
-        .map_err(|e| self.io(&format!("read at {offset:#x}"), e))?;
+        .map_err(|e| self.io(&format!("read at {offset:#x}"), e))
+    }
+
+    /// Read `len` bytes at `offset`, inside the arena.
+    fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+        let mut buf = vec![0u8; self.to_usize(len)?];
+        self.read_into(offset, &mut buf)?;
         Ok(buf)
     }
 
@@ -464,6 +509,36 @@ impl JournalFile {
         if self.sealed() {
             self.blocks = Some((Arc::clone(blocks), id));
         }
+    }
+
+    /// The start of an object into a caller-supplied buffer (`buf.len() >= OBJECT_HEADER`):
+    /// its flags, its full size, and how many bytes of `buf` were filled
+    /// (`min(size, buf.len())`), checked for alignment, type, and bounds.
+    fn object_head_into(&self, offset: u64, want: u8, buf: &mut [u8]) -> Result<(u8, u64, usize)> {
+        debug_assert!(buf.len() >= OBJECT_HEADER_LEN);
+        self.check(offset.is_multiple_of(8), || {
+            format!("unaligned object {offset:#x}")
+        })?;
+        let guess = buf.len() as u64;
+        let room = self.limit.get().saturating_sub(offset);
+        let first = self.to_usize(guess.min(room).max(OBJECT_HEADER))?;
+        self.read_into(offset, &mut buf[..first])?;
+        let (kind, flags, size) = (buf[0], buf[1], le64(&buf[..first], 8));
+        self.check(kind == want, || {
+            format!("object {offset:#x} is type {kind}, wanted {want}")
+        })?;
+        self.check(size >= OBJECT_HEADER && self.within(offset, size), || {
+            format!("object {offset:#x} has a bad size")
+        })?;
+        // An object at or near the arena's end as last read (journald
+        // raises the arena, then links the object) came back short: the
+        // `within` above grew the limit, so read up to what was promised.
+        // Callers index the first `min(size, guess)` bytes (audit M1).
+        let target = self.to_usize(size.min(guess))?;
+        if target > first {
+            self.read_into(offset + first as u64, &mut buf[first..target])?;
+        }
+        Ok((flags, size, target))
     }
 
     /// The start of an object: its flags, its full size and its first
@@ -495,7 +570,10 @@ impl JournalFile {
     fn object_rest(&self, offset: u64, size: u64, b: &mut Vec<u8>) -> Result<()> {
         let have = b.len() as u64;
         if size > have {
-            b.extend_from_slice(&self.read(offset + have, size - have)?);
+            let have_usize = b.len();
+            let total = self.to_usize(size)?;
+            b.resize(total, 0);
+            self.read_into(offset + have, &mut b[have_usize..])?;
         }
         Ok(())
     }
@@ -653,32 +731,39 @@ impl JournalFile {
     /// its first bytes in one pread.
     fn machine_id_item(&self, offset: u64) -> Result<MachineItem> {
         let start = self.data_header();
+        let start_usize = self.to_usize(start)?;
         let field = MACHINE_ID_FIELD.len();
-        let (flags, size, mut b) =
-            self.object_head(offset, OBJECT_DATA, start + MACHINE_ID_PAYLOAD as u64)?;
+        let want = start_usize + MACHINE_ID_PAYLOAD;
+        // Max `want` is `DATA_HEADER_COMPACT (72) + MACHINE_ID_PAYLOAD (44) = 116`.
+        let mut stack = [0u8; DATA_HEADER_COMPACT_LEN + MACHINE_ID_PAYLOAD];
+        let (flags, size, filled) =
+            self.object_head_into(offset, OBJECT_DATA, &mut stack[..want])?;
         self.check(size >= start, || {
             format!("data object {offset:#x} has a bad size")
         })?;
         // The payload's first bytes, all of it when it is no longer than a
-        // machine id's field: `object_head` reads them, in its one pread,
+        // machine id's field: `object_head_into` reads them, in its one pread,
         // or in a second one for an object past the arena as last read
         // (the file grew since).
-        let stored = b.split_off(self.to_usize(start)?);
+        let stored = &stack[start_usize..filled];
         let stored_len = size - start;
-        let (payload, len) = if flags & (COMPRESSED_XZ | COMPRESSED_LZ4 | COMPRESSED_ZSTD) == 0 {
-            (stored, stored_len)
-        } else if stored_len > MACHINE_ID_PAYLOAD as u64 {
-            return Ok(MachineItem::Other);
-        } else {
-            match decompress_within(flags, stored, MACHINE_ID_PAYLOAD, &mut 0) {
-                Ok(p) => {
-                    let len = p.len() as u64;
-                    (p, len)
+        let decompressed: Vec<u8>;
+        let (payload, len): (&[u8], u64) =
+            if flags & (COMPRESSED_XZ | COMPRESSED_LZ4 | COMPRESSED_ZSTD) == 0 {
+                (stored, stored_len)
+            } else if stored_len > MACHINE_ID_PAYLOAD as u64 {
+                return Ok(MachineItem::Other);
+            } else {
+                match decompress_compressed(flags, stored, MACHINE_ID_PAYLOAD, &mut 0, None) {
+                    Ok(p) => {
+                        let len = p.len() as u64;
+                        decompressed = p;
+                        (&decompressed, len)
+                    }
+                    Err(ReadErrorKind::OverLimit { .. }) => return Ok(MachineItem::Other),
+                    Err(k) => return Err(self.error(in_context(&format!("data {offset:#x}"), k))),
                 }
-                Err(ReadErrorKind::OverLimit { .. }) => return Ok(MachineItem::Other),
-                Err(k) => return Err(self.error(in_context(&format!("data {offset:#x}"), k))),
-            }
-        };
+            };
         if !payload.starts_with(MACHINE_ID_FIELD) {
             return Ok(MachineItem::Other);
         }
@@ -698,7 +783,8 @@ impl JournalFile {
     ///
     /// As `entry`, and an entry running past `end`.
     pub fn entry_before(&self, offset: u64, end: u64) -> Result<Entry> {
-        let (_, size, mut b) = self.object_head(offset, OBJECT_ENTRY, READ_GUESS)?;
+        let mut stack = [0u8; READ_GUESS_LEN];
+        let (_, size, filled) = self.object_head_into(offset, OBJECT_ENTRY, &mut stack)?;
         let item = if self.header.compact() { 4 } else { 16 };
         // At least one whole item, as sd-journal's check_object requires.
         self.check(
@@ -718,8 +804,18 @@ impl JournalFile {
                 over: OverLimit { limit: output },
             }));
         }
-        self.object_rest(offset, size, &mut b)?;
-        self.check(le64(&b, 16) != 0, || {
+        let heap: Vec<u8>;
+        let b: &[u8] = if size <= READ_GUESS {
+            &stack[..filled]
+        } else {
+            let total = self.to_usize(size)?;
+            let mut v = vec![0u8; total];
+            v[..filled].copy_from_slice(&stack[..filled]);
+            self.read_into(offset + filled as u64, &mut v[filled..])?;
+            heap = v;
+            &heap
+        };
+        self.check(le64(b, 16) != 0, || {
             format!("entry {offset:#x} has no sequence number")
         })?;
         let n = self.to_usize(n)?;
@@ -728,17 +824,17 @@ impl JournalFile {
         for i in 0..n {
             let at = 64 + i * step;
             items.push(if self.header.compact() {
-                u64::from(le32(&b, at))
+                u64::from(le32(b, at))
             } else {
-                le64(&b, at)
+                le64(b, at)
             });
         }
         Ok(Entry {
-            seqnum: le64(&b, 16),
-            realtime: le64(&b, 24),
-            monotonic: le64(&b, 32),
-            boot_id: id(&b, 40),
-            xor_hash: le64(&b, 56),
+            seqnum: le64(b, 16),
+            realtime: le64(b, 24),
+            monotonic: le64(b, 32),
+            boot_id: id(b, 40),
+            xor_hash: le64(b, 56),
             items,
         })
     }
@@ -761,7 +857,7 @@ impl JournalFile {
     /// payload doesn't decode, or it holds more than `DATA_SIZE_MAX`.
     #[cfg(any(test, feature = "testing"))]
     pub fn data_payload(&self, offset: u64) -> Result<Vec<u8>> {
-        self.payload(offset, DATA_SIZE_MAX, &mut 0)
+        self.payload(offset, DATA_SIZE_MAX, &mut 0, None)
     }
 
     /// A DATA object's payload, refused with `OverLimit` when it holds
@@ -771,7 +867,7 @@ impl JournalFile {
     ///
     /// As `data_payload`, and `ReadErrorKind::OverLimit` over `max`.
     pub fn data_payload_within(&self, offset: u64, max: usize) -> Result<Vec<u8>> {
-        self.payload(offset, max, &mut 0)
+        self.payload(offset, max, &mut 0, None)
     }
 
     /// A DATA object's payload within `left` bytes, which it spends: the
@@ -783,10 +879,31 @@ impl JournalFile {
     ///
     /// As `data_payload`, and `ReadErrorKind::OverLimit` when it spent
     /// more than was left.
+    #[cfg(any(test, feature = "testing"))]
     pub fn data_payload_spending(&self, offset: u64, left: &mut usize) -> Result<Vec<u8>> {
+        self.data_payload_spending_inner(offset, left, None)
+    }
+
+    /// As `data_payload_spending`, reusing `scratch`'s zstd decoder and
+    /// chunk buffer across objects.
+    pub(crate) fn data_payload_spending_with(
+        &self,
+        offset: u64,
+        left: &mut usize,
+        scratch: &mut DecompressScratch,
+    ) -> Result<Vec<u8>> {
+        self.data_payload_spending_inner(offset, left, Some(scratch))
+    }
+
+    fn data_payload_spending_inner(
+        &self,
+        offset: u64,
+        left: &mut usize,
+        scratch: Option<&mut DecompressScratch>,
+    ) -> Result<Vec<u8>> {
         let mut cost = 0;
         let allowed = *left;
-        let out = self.payload(offset, allowed, &mut cost);
+        let out = self.payload(offset, allowed, &mut cost, scratch);
         let over = cost > allowed;
         *left = allowed.saturating_sub(cost);
         match out {
@@ -802,7 +919,13 @@ impl JournalFile {
         }
     }
 
-    fn payload(&self, offset: u64, max: usize, cost: &mut usize) -> Result<Vec<u8>> {
+    fn payload(
+        &self,
+        offset: u64,
+        max: usize,
+        cost: &mut usize,
+        scratch: Option<&mut DecompressScratch>,
+    ) -> Result<Vec<u8>> {
         let max = max.min(DATA_SIZE_MAX);
         let start = self.data_header();
         let (flags, size, mut b) = self.object_head(offset, OBJECT_DATA, READ_GUESS)?;
@@ -825,15 +948,21 @@ impl JournalFile {
         // empty or failing reads still add up.
         *cost += self.to_usize(size)?;
         self.object_rest(offset, size, &mut b)?;
-        b.drain(..self.to_usize(start)?);
-        decompress_within(flags, b, max, cost)
-            .map_err(|k| self.error(in_context(&format!("data {offset:#x}"), k)))
+        let start_usize = self.to_usize(start)?;
+        if flags & (COMPRESSED_XZ | COMPRESSED_LZ4 | COMPRESSED_ZSTD) == 0 {
+            b.drain(..start_usize);
+            Ok(b)
+        } else {
+            decompress_compressed(flags, &b[start_usize..], max, cost, scratch)
+                .map_err(|k| self.error(in_context(&format!("data {offset:#x}"), k)))
+        }
     }
 
     /// A DATA object's entry list, stored hash and next link in its hash
     /// chain, checked to lie past the object's end (`forward`).
     fn data_ref(&self, offset: u64) -> Result<(DataRef, u64, u64)> {
-        let (_, size, b) = self.object_head(offset, OBJECT_DATA, DATA_HEADER)?;
+        let mut b = [0u8; DATA_HEADER_LEN];
+        let (_, size, _) = self.object_head_into(offset, OBJECT_DATA, &mut b)?;
         self.check(size >= self.data_header(), || "short data object".into())?;
         Ok((
             DataRef {
@@ -879,7 +1008,8 @@ impl JournalFile {
 
     /// The head of hash-table bucket `b` (< `buckets()`, so in the table).
     fn bucket_head(&self, b: u64) -> Result<u64> {
-        let item = self.read(self.header.data_hash_table_offset + b * 16, 16)?;
+        let mut item = [0u8; 16];
+        self.read_into(self.header.data_hash_table_offset + b * 16, &mut item)?;
         Ok(le64(&item, 0))
     }
 
@@ -954,7 +1084,8 @@ impl JournalFile {
             return Ok(Vec::new());
         }
         let h = self.hash(field);
-        let bucket = self.read(offset + h % buckets * 16, 16)?;
+        let mut bucket = [0u8; 16];
+        self.read_into(offset + h % buckets * 16, &mut bucket)?;
         let mut link = le64(&bucket, 0);
         let mut head = 0;
         while link != 0 {
@@ -1101,7 +1232,8 @@ impl JournalFile {
     /// An entry array's size and next link, from one read of its first 24
     /// bytes.
     fn array_head(&self, at: u64) -> Result<(u64, u64)> {
-        let (_, size, b) = self.object_head(at, OBJECT_ENTRY_ARRAY, ENTRY_ARRAY_HEADER)?;
+        let mut b = [0u8; ENTRY_ARRAY_HEADER_LEN];
+        let (_, size, _) = self.object_head_into(at, OBJECT_ENTRY_ARRAY, &mut b)?;
         self.check(size >= ENTRY_ARRAY_HEADER, || "short entry array".into())?;
         Ok((size, le64(&b, 16)))
     }
@@ -1122,7 +1254,8 @@ fn array_items(b: &[u8], compact: bool) -> impl Iterator<Item = u64> + '_ {
 /// items. The arrays double in size, so the newest few hundred entries sit
 /// in the last one or two arrays and one read usually covers a page. A
 /// follow's forward read (`entries_since`) takes at most this many too.
-const CHUNK_ITEMS: u64 = 512;
+const CHUNK_ITEMS_LEN: usize = 512;
+const CHUNK_ITEMS: u64 = CHUNK_ITEMS_LEN as u64;
 
 /// An entry-array chain ("Entry Array Objects") walked from its end,
 /// newest first, reading only what is asked for.
@@ -1385,10 +1518,22 @@ impl<'a> EntriesRev<'a> {
             let lo = *left - k;
             let at = *at;
             *left = lo;
-            match self.f.read(at + ENTRY_ARRAY_HEADER + lo * item, k * item) {
-                Ok(b) => {
+            let mut chunk = [0u8; CHUNK_ITEMS_LEN * 8];
+            let byte_len = match self.f.to_usize(k * item) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.arrays.pop();
+                    return Some(Err(e));
+                }
+            };
+            match self
+                .f
+                .read_into(at + ENTRY_ARRAY_HEADER + lo * item, &mut chunk[..byte_len])
+            {
+                Ok(()) => {
                     self.buf.clear();
-                    self.buf.extend(array_items(&b, self.f.header.compact()));
+                    self.buf
+                        .extend(array_items(&chunk[..byte_len], self.f.header.compact()));
                 }
                 Err(e) => {
                     self.arrays.pop();
@@ -1573,7 +1718,9 @@ impl JournalFile {
     /// The item `i` of the entry array at `array`.
     fn array_item(&self, array: u64, i: u64) -> Result<u64> {
         let width = self.array_item_size();
-        let b = self.read(array + ENTRY_ARRAY_HEADER + i * width, width)?;
+        let mut b = [0u8; 8];
+        let len = self.to_usize(width)?;
+        self.read_into(array + ENTRY_ARRAY_HEADER + i * width, &mut b[..len])?;
         Ok(if self.header.compact() {
             u64::from(le32(&b, 0))
         } else {
@@ -2017,12 +2164,21 @@ impl Iterator for EntriesFwd<'_> {
                 }
             }
             let k = (end.min(self.n) - self.next).min(CHUNK_ITEMS);
-            match self.f.read(
+            let mut chunk = [0u8; CHUNK_ITEMS_LEN * 8];
+            let byte_len = match self.f.to_usize(k * item) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.next = end;
+                    return Some(Err(e));
+                }
+            };
+            match self.f.read_into(
                 self.at + ENTRY_ARRAY_HEADER + (self.next - self.base) * item,
-                k * item,
+                &mut chunk[..byte_len],
             ) {
-                Ok(b) => {
-                    self.buf.extend(array_items(&b, self.f.header.compact()));
+                Ok(()) => {
+                    self.buf
+                        .extend(array_items(&chunk[..byte_len], self.f.header.compact()));
                     self.next += k;
                 }
                 Err(e) => {
@@ -2214,29 +2370,48 @@ fn decompress(flags: u8, raw: Vec<u8>) -> Result<Vec<u8>, ReadErrorKind> {
 /// As `decompress`, refusing output over `max` bytes (at most
 /// `DATA_SIZE_MAX`), and adding to `cost` the bytes it allocated for output
 /// or decoded, on success or failure.
+#[cfg(test)]
 fn decompress_within(
     flags: u8,
     raw: Vec<u8>,
     max: usize,
     cost: &mut usize,
 ) -> Result<Vec<u8>, ReadErrorKind> {
-    match flags & (COMPRESSED_XZ | COMPRESSED_LZ4 | COMPRESSED_ZSTD) {
-        0 => {
-            // `payload` checks this before reading; this is for the
-            // other callers.
-            if raw.len() > max {
-                return Err(over("", max));
-            }
-            Ok(raw)
+    if flags & (COMPRESSED_XZ | COMPRESSED_LZ4 | COMPRESSED_ZSTD) == 0 {
+        if raw.len() > max {
+            return Err(over("", max));
         }
+        Ok(raw)
+    } else {
+        decompress_compressed(flags, &raw, max, cost, None)
+    }
+}
+
+/// Decompress a compressed DATA payload (at least one compression bit set),
+/// refusing output over `max` bytes and adding decoded/allocated bytes to
+/// `cost`.
+fn decompress_compressed(
+    flags: u8,
+    raw: &[u8],
+    max: usize,
+    cost: &mut usize,
+    scratch: Option<&mut DecompressScratch>,
+) -> Result<Vec<u8>, ReadErrorKind> {
+    match flags & (COMPRESSED_XZ | COMPRESSED_LZ4 | COMPRESSED_ZSTD) {
         COMPRESSED_XZ => {
             // The memory limit fails before the dictionary is allocated, and
-            // `read_counted` caps the output: a corrupt stream can't exhaust
-            // memory.
+            // `read_counted_into` caps the output: a corrupt stream can't
+            // exhaust memory.
             // https://docs.rs/lzma-rust2/0.25.0/lzma_rust2/struct.XzReader.html
-            let mut dec =
-                lzma_rust2::XzReader::new_mem_limit(raw.as_slice(), false, XZ_MEM_LIMIT_KB);
-            let out = read_counted(&mut dec, max, cost).map_err(|e| corrupt(format!("xz: {e}")))?;
+            let mut dec = lzma_rust2::XzReader::new_mem_limit(raw, false, XZ_MEM_LIMIT_KB);
+            let out = read_counted_into(
+                &mut dec,
+                max,
+                raw.len().min(DECOMPRESS_PREALLOC_CAP),
+                cost,
+                scratch.map(|s| &mut s.chunk),
+            )
+            .map_err(|e| corrupt(format!("xz: {e}")))?;
             if out.len() > max {
                 return Err(over("xz", max));
             }
@@ -2248,7 +2423,7 @@ fn decompress_within(
             if raw.len() < 8 {
                 return Err(corrupt("short lz4 payload".into()));
             }
-            let claim = le64(&raw, 0);
+            let claim = le64(raw, 0);
             // The block is allocated at the claimed size before decoding.
             // An LZ4 block can't expand more than 255 times: past the
             // token, every byte of output beyond a literal costs at least
@@ -2274,7 +2449,7 @@ fn decompress_within(
             }
             Ok(out)
         }
-        COMPRESSED_ZSTD => zstd(&raw, max, cost),
+        COMPRESSED_ZSTD => zstd(raw, max, cost, scratch),
         other => Err(corrupt(format!(
             "more than one compression flag ({other:#x})"
         ))),
@@ -2286,7 +2461,12 @@ fn decompress_within(
 /// another length. ruzstd 0.9 doesn't check it, so it is checked here; and
 /// a size over `max` is refused before decoding, so a lookup or a spent
 /// budget decodes nothing.
-fn zstd(raw: &[u8], max: usize, cost: &mut usize) -> Result<Vec<u8>, ReadErrorKind> {
+fn zstd(
+    raw: &[u8],
+    max: usize,
+    cost: &mut usize,
+    scratch: Option<&mut DecompressScratch>,
+) -> Result<Vec<u8>, ReadErrorKind> {
     let content = zstd_header(raw)
         .and_then(|h| h.content)
         .ok_or_else(|| corrupt("zstd: no content size in the frame".into()))?;
@@ -2310,13 +2490,41 @@ fn zstd(raw: &[u8], max: usize, cost: &mut usize) -> Result<Vec<u8>, ReadErrorKi
     // fitted to the content: allow twice the content, at least 1
     // KiB and at most ZSTD_WINDOW_MAX, and refuse a larger window as
     // corruption.
-    // https://docs.rs/ruzstd/0.9.1/ruzstd/decoding/struct.StreamingDecoder.html#method.new_with_max_window_size
     let window = content.saturating_mul(2).clamp(1024, ZSTD_WINDOW_MAX);
-    let mut dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(raw, window)
-        .map_err(|e| corrupt(format!("zstd: {e}")))?;
+    let prealloc = content_len.min(DECOMPRESS_PREALLOC_CAP);
+    let decoded = match scratch {
+        Some(s) if window <= ZSTD_REUSE_WINDOW_MAX => {
+            // Reuse `FrameDecoder`'s scratch tables across frames within
+            // `ZSTD_REUSE_WINDOW_MAX`; drop it on error so a corrupt frame
+            // never leaves state behind.
+            // https://docs.rs/ruzstd/0.9.1/ruzstd/decoding/struct.StreamingDecoder.html#method.new_with_decoder
+            // https://docs.rs/ruzstd/0.9.1/ruzstd/decoding/struct.FrameDecoder.html#method.set_max_window_size
+            let mut frame_dec = s.zstd.take().unwrap_or_default();
+            frame_dec.set_max_window_size(window);
+            let mut dec = ruzstd::decoding::StreamingDecoder::new_with_decoder(raw, &mut frame_dec)
+                .map_err(|e| corrupt(format!("zstd: {e}")))?;
+            let res = read_counted_into(&mut dec, content_len, prealloc, cost, Some(&mut s.chunk));
+            if res.as_ref().is_ok_and(|out| out.len() == content_len) {
+                s.zstd = Some(frame_dec);
+            }
+            res
+        }
+        other => {
+            // https://docs.rs/ruzstd/0.9.1/ruzstd/decoding/struct.StreamingDecoder.html#method.new_with_max_window_size
+            let mut dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(raw, window)
+                .map_err(|e| corrupt(format!("zstd: {e}")))?;
+            read_counted_into(
+                &mut dec,
+                content_len,
+                prealloc,
+                cost,
+                other.map(|s| &mut s.chunk),
+            )
+        }
+    };
     // Decoded only to the declared size (plus one byte, to see a
     // longer stream): ruzstd would go on to the last block.
-    let out = match read_counted(&mut dec, content_len, cost) {
+    let out = match decoded {
         Ok(out) => out,
         Err(e) => {
             *cost += usize_of(window).unwrap_or(max).min(max);
@@ -2377,6 +2585,11 @@ fn zstd_header(raw: &[u8]) -> Option<ZstdHeader> {
     })
 }
 
+#[cfg(test)]
+fn read_counted(dec: &mut impl Read, max: usize, cost: &mut usize) -> std::io::Result<Vec<u8>> {
+    read_counted_into(dec, max, 0, cost, None)
+}
+
 /// Read a decoder's output up to `max + 1` bytes, adding each chunk to
 /// `cost` as it arrives, so a stream that fails part way still spends
 /// what it decoded. Why not `take(..).read_to_end`: it asks for ever
@@ -2384,17 +2597,38 @@ fn zstd_header(raw: &[u8]) -> Option<ZstdHeader> {
 /// for into its own buffer before it can fail, so the bytes decoded
 /// before a failure would never reach `cost`. Fixed 64 KiB reads keep
 /// that to about one block.
-fn read_counted(dec: &mut impl Read, max: usize, cost: &mut usize) -> std::io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut chunk = vec![0u8; 64 * 1024];
+fn read_counted_into(
+    dec: &mut impl Read,
+    max: usize,
+    cap_hint: usize,
+    cost: &mut usize,
+    chunk: Option<&mut Vec<u8>>,
+) -> std::io::Result<Vec<u8>> {
+    const CHUNK_CAP: usize = 64 * 1024;
+    let limit = max.saturating_add(1);
+    let needed = CHUNK_CAP.min(limit);
+    let mut stack = [0u8; 4096];
+    let mut owned = Vec::new();
+    let buf: &mut [u8] = if let Some(scratch) = chunk {
+        if scratch.len() < needed {
+            scratch.resize(needed, 0);
+        }
+        &mut scratch[..needed]
+    } else if needed <= stack.len() {
+        &mut stack[..needed]
+    } else {
+        owned.resize(needed, 0);
+        &mut owned[..needed]
+    };
+    let mut out = Vec::with_capacity(cap_hint.min(limit));
     while out.len() <= max {
-        let want = chunk.len().min(max.saturating_add(1) - out.len());
-        let n = dec.read(&mut chunk[..want])?;
+        let want = buf.len().min(limit - out.len());
+        let n = dec.read(&mut buf[..want])?;
         if n == 0 {
             break;
         }
         *cost += n;
-        out.extend_from_slice(&chunk[..n]);
+        out.extend_from_slice(&buf[..n]);
     }
     Ok(out)
 }

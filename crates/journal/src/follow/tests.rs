@@ -370,6 +370,7 @@ fn rec(seqnum_id: u8, seqnum: u64, boot: u8, mono: u64, real: u64) -> Candidate 
         },
         file: 0,
         offset: 0,
+        items: None,
     }
 }
 

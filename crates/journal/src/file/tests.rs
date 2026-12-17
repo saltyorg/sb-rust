@@ -2946,3 +2946,112 @@ fn a_data_object_with_one_of_entry_offset_and_count_is_corruption() {
     let s = split(f.entries_of_rev(&d(0, 1000)));
     assert!(s.error.is_none() && s.offsets.is_empty());
 }
+
+/// `DecompressScratch` reuses its zstd `FrameDecoder` and chunk buffer across
+/// valid frames, drops the decoder on a corrupt frame so no state leaks, and
+/// recovers cleanly on the next valid frame.
+#[test]
+fn zstd_scratch_reuses_decoder_and_recovers_after_corrupt_frame() {
+    let good = zstd_sample();
+    let expected = decompress(COMPRESSED_ZSTD, good.clone()).expect("reference");
+    let mut scratch = DecompressScratch::default();
+    let mut cost = 0;
+    let first = decompress_compressed(
+        COMPRESSED_ZSTD,
+        &good,
+        DATA_SIZE_MAX,
+        &mut cost,
+        Some(&mut scratch),
+    )
+    .expect("first decode");
+    assert_eq!(first, expected);
+    assert!(scratch.zstd.is_some());
+    assert!(scratch.chunk.len() >= expected.len().min(64 * 1024));
+
+    let mut corrupt_frame = good.clone();
+    let last = corrupt_frame.len() - 1;
+    corrupt_frame[last] ^= 0xff;
+    let err = decompress_compressed(
+        COMPRESSED_ZSTD,
+        &corrupt_frame,
+        DATA_SIZE_MAX,
+        &mut cost,
+        Some(&mut scratch),
+    );
+    assert!(err.is_err());
+    assert!(scratch.zstd.is_none(), "corrupt frame drops cached decoder");
+
+    let second = decompress_compressed(
+        COMPRESSED_ZSTD,
+        &good,
+        DATA_SIZE_MAX,
+        &mut cost,
+        Some(&mut scratch),
+    )
+    .expect("second decode after error");
+    assert_eq!(second, expected);
+    assert!(scratch.zstd.is_some());
+
+    // A frame whose declared content size exceeds `ZSTD_REUSE_WINDOW_MAX / 2`
+    // uses the one-shot decoder path without pinning a large `FrameDecoder` in
+    // `scratch.zstd`, while still reusing `scratch.chunk`.
+    // Single-segment frame: magic + FHD(0x60 = 2-byte FCS + single segment) +
+    // FCS(0.. -> 256 + 150_000) -> use 4-byte FCS (0xa0) for 150 KiB raw block.
+    let big_len: usize = 150 * 1024; // window = 300 KiB > ZSTD_REUSE_WINDOW_MAX (256 KiB)
+    let mut big_frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0xa0];
+    big_frame.extend_from_slice(&u32::try_from(big_len).unwrap().to_le_bytes());
+    // Two raw blocks: 128 KiB (not last) + 22 KiB (last).
+    let b1: u32 = (128 * 1024) << 3;
+    big_frame.extend_from_slice(&b1.to_le_bytes()[..3]);
+    big_frame.resize(big_frame.len() + 128 * 1024, b'a');
+    let b2: u32 = ((22 * 1024) << 3) | 1;
+    big_frame.extend_from_slice(&b2.to_le_bytes()[..3]);
+    big_frame.resize(big_frame.len() + 22 * 1024, b'b');
+    let mut big_scratch = DecompressScratch::default();
+    let decoded_big = decompress_compressed(
+        COMPRESSED_ZSTD,
+        &big_frame,
+        DATA_SIZE_MAX,
+        &mut cost,
+        Some(&mut big_scratch),
+    )
+    .expect("large-window one-shot decode");
+    assert_eq!(decoded_big.len(), big_len);
+    assert!(big_scratch.zstd.is_none());
+    assert_eq!(big_scratch.chunk.len(), 64 * 1024);
+
+    // Content-size mismatch (frame declares 10 bytes, raw block has 5) drops
+    // the cached `FrameDecoder`.
+    let mut mismatch = vec![0x28, 0xb5, 0x2f, 0xfd, 0x20, 10];
+    let blk: u32 = (5 << 3) | 1; // last raw block of 5 bytes
+    mismatch.extend_from_slice(&blk.to_le_bytes()[..3]);
+    mismatch.extend_from_slice(b"hello");
+    assert!(
+        decompress_compressed(
+            COMPRESSED_ZSTD,
+            &mismatch,
+            DATA_SIZE_MAX,
+            &mut cost,
+            Some(&mut scratch),
+        )
+        .is_err()
+    );
+    assert!(scratch.zstd.is_none(), "size mismatch drops cached decoder");
+}
+
+/// An entry larger than `READ_GUESS` (1024 bytes) takes the heap fallback in
+/// `entry_before` and reads every item accurately.
+#[test]
+fn entry_before_reads_large_entry_past_read_guess() {
+    let mut c = Crafted::new();
+    c.hash_table(1);
+    let data = c.data(b"K=v");
+    // 80 non-compact items: 64 + 80 * 16 = 1344 bytes > READ_GUESS (1024).
+    let items = vec![data; 80];
+    let entry_off = c.entry(1, &items);
+    let (_t, f) = c.write();
+    let entry = f.entry(entry_off).expect("large entry reads");
+    assert_eq!(entry.seqnum, 1);
+    assert_eq!(entry.items.len(), 80);
+    assert!(entry.items.iter().all(|&o| o == data));
+}

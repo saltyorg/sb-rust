@@ -32,8 +32,8 @@
 //! equal.
 
 use crate::file::Tail;
-use itertools::Itertools;
-use std::cmp::{Ordering, Reverse};
+use foldhash::fast::RandomState;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 /// Each boot's newest file's tail, for ordering entries of different
@@ -41,8 +41,9 @@ use std::collections::HashMap;
 #[derive(Debug)]
 pub(crate) struct BootOrder {
     /// Per boot, its newest file's tail and that file's index in the
-    /// table's input.
-    newest: HashMap<[u8; 16], (usize, Tail)>,
+    /// table's input. Hashed with foldhash's `RandomState`
+    /// (<https://docs.rs/foldhash/0.2.0/foldhash/fast/struct.RandomState.html>).
+    newest: HashMap<[u8; 16], (usize, Tail), RandomState>,
     /// The release has the boot step (255 and later), even when the
     /// table is empty.
     active: bool,
@@ -52,7 +53,7 @@ impl BootOrder {
     /// No boot step: systemd 249's order.
     pub(crate) fn none() -> Self {
         Self {
-            newest: HashMap::new(),
+            newest: HashMap::with_hasher(RandomState::default()),
             active: false,
         }
     }
@@ -67,16 +68,20 @@ impl BootOrder {
     /// with no tail: not in the table). Per boot, the tail with the
     /// highest monotonic time, the first on a tie.
     pub(crate) fn of(tails: impl IntoIterator<Item = Option<Tail>>) -> Self {
-        // <https://docs.rs/itertools/0.14.0/itertools/structs/struct.GroupingMap.html#method.min_by_key>:
-        // "If several elements are equally minimum, the first element is
-        // picked", so the smallest `Reverse(monotonic)` keeps the first
-        // file on a tie. Not `max_by_key`, which picks the last.
-        let newest = tails
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, t)| Some((i, t?)))
-            .into_grouping_map_by(|(_, t)| t.boot_id)
-            .min_by_key(|_, (_, t)| Reverse(t.monotonic));
+        let mut newest: HashMap<[u8; 16], (usize, Tail), RandomState> =
+            HashMap::with_hasher(RandomState::default());
+        for (i, tail) in tails.into_iter().enumerate() {
+            let Some(t) = tail else { continue };
+            newest
+                .entry(t.boot_id)
+                .and_modify(|cur| {
+                    // Strictly greater keeps the first file on a tie.
+                    if t.monotonic > cur.1.monotonic {
+                        *cur = (i, t);
+                    }
+                })
+                .or_insert((i, t));
+        }
         Self {
             newest,
             active: true,
@@ -105,6 +110,9 @@ impl BootOrder {
     /// `compare_boot_ids(a, b)`: by the boots' newest tails' realtime,
     /// when both are in the table and of one machine; else equal.
     pub(crate) fn compare(&self, a: &[u8; 16], b: &[u8; 16]) -> Ordering {
+        if self.newest.len() < 2 {
+            return Ordering::Equal;
+        }
         match (self.newest.get(a), self.newest.get(b)) {
             (Some((_, x)), Some((_, y))) if x.machine_id == y.machine_id => {
                 x.realtime.cmp(&y.realtime)

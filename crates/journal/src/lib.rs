@@ -653,7 +653,7 @@ impl MachineId {
 
 impl fmt::Display for MachineId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&file::hex_id(&self.0))
+        write!(f, "{}", file::HexId(&self.0))
     }
 }
 
@@ -905,8 +905,13 @@ impl Journal {
             payload: limits.output(),
             held: limits.output(),
         };
-        let lasts = walk::lasts(&files, &mut errors);
-        let boots = boot_order(self.release.boot_rule(), &files, &lasts);
+        let boots = match self.release.boot_rule() {
+            BootRule::Realtime => BootOrder::none(),
+            rule => {
+                let lasts = walk::lasts(&files, &mut errors);
+                boot_order(rule, &files, &lasts)
+            }
+        };
         // The walk reads most of each file: a sealed one's objects come
         // from blocks of 64 KiB, a pread each (`open::Blocks`). The tails
         // and the boot table above read a few objects a file, a pread each,
@@ -1107,9 +1112,9 @@ impl fmt::Display for Cursor {
         write!(
             f,
             "s={};i={:x};b={};m={:x};t={:x};x={:x}",
-            file::hex_id(&self.seqnum_id),
+            file::HexId(&self.seqnum_id),
             self.seqnum,
-            file::hex_id(&self.boot_id),
+            file::HexId(&self.boot_id),
             self.monotonic,
             self.realtime,
             self.xor_hash
@@ -1206,7 +1211,7 @@ impl BootId {
 
 impl fmt::Display for BootId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&file::hex_id(&self.0))
+        write!(f, "{}", file::HexId(&self.0))
     }
 }
 
@@ -2370,9 +2375,9 @@ mod tests {
     /// before it).
     #[test]
     fn the_preads_of_a_tail_a_page_back_and_a_page_forward_are_bounded() {
-        const TAIL: u64 = 60;
-        const BACK: u64 = 70;
-        const FORWARD: u64 = 106;
+        const TAIL: u64 = 50;
+        const BACK: u64 = 60;
+        const FORWARD: u64 = 96;
         let (mut c, _l) = crafted::journal(200);
         let t = c.file();
         let j = files(&[t.path()]);
@@ -2418,9 +2423,9 @@ mod tests {
     /// read to tell whether older entries lie before it.
     #[test]
     fn a_deep_forward_page_costs_a_bisect() {
-        const DEEP: u64 = 122;
-        const NEAR_END: u64 = 122;
-        const VANISHED: u64 = 125;
+        const DEEP: u64 = 112;
+        const NEAR_END: u64 = 112;
+        const VANISHED: u64 = 115;
         let (mut c, _l) = crafted::journal(2000);
         let t = c.file();
         let j = files(&[t.path()]);
@@ -3038,8 +3043,8 @@ mod tests {
     }
 
     /// The cost of sb's forward seek against journalctl 259's, both stated
-    /// exactly: on the decision-11 fixture, a page after a2 costs 68 preads
-    /// on 22.04 (259's seek, showing b2) and 72 on 24.04, which reads boot
+    /// exactly: on the decision-11 fixture, a page after a2 costs 67 preads
+    /// on 22.04 (259's seek, showing b2) and 70 on 24.04, which reads boot
     /// 0xb's file's `_BOOT_ID` list (the field table's bucket, the FIELD
     /// object and its one value: 3 preads, as
     /// `a_fields_values_are_its_data_objects_newest_first` counts them),
@@ -3086,7 +3091,7 @@ mod tests {
             )
         );
         assert_eq!(named, ["b1", "b2"]);
-        assert_eq!((old_cost, new_cost, named_cost), (68, 72, 80));
+        assert_eq!((old_cost, new_cost, named_cost), (67, 70, 78));
     }
 
     /// On every row, a page of one after an entry of the tail is the next
@@ -3437,11 +3442,11 @@ mod tests {
             (after_tail, after_back - after_tail, preads() - after_back)
         };
         for v in ["22.04", "24.04", "26.04"] {
-            assert_eq!(costs(&release(v), 199), (60, 70, 106), "{v}");
+            assert_eq!(costs(&release(v), 199), (50, 60, 96), "{v}");
         }
-        assert_eq!(costs(&release("22.04"), 5), (60, 70, 106));
+        assert_eq!(costs(&release("22.04"), 5), (50, 60, 96));
         for v in ["24.04", "26.04"] {
-            assert_eq!(costs(&release(v), 5), (61, 71, 107), "{v}");
+            assert_eq!(costs(&release(v), 5), (51, 61, 97), "{v}");
         }
     }
     /// What a scan of `j` at `at` in steps of `step` gives: each step's
@@ -3617,8 +3622,8 @@ mod tests {
         };
         // An object at a time either way; the sealed file skips the
         // filtered page's second header read (decision 13).
-        assert_eq!(page_cost(&active), (1_533, 500));
-        assert_eq!(page_cost(&archived), (1_512, 500));
+        assert_eq!(page_cost(&active), (1_033, 500));
+        assert_eq!(page_cost(&archived), (1_011, 500));
     }
 
     /// A journal of several sealed files scans to what it gives unsealed,

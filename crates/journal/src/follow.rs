@@ -926,6 +926,7 @@ impl Followed {
             location,
             file: read.file,
             offset: off,
+            items: None,
         };
         Ok(Some((c, r)))
     }

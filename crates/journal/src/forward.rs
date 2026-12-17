@@ -117,7 +117,7 @@
 use crate::boots::BootOrder;
 use crate::file::{ChainCache, DataRef, EntryList, JournalFile, Key, Met, Probe};
 use crate::rules::Group;
-use crate::walk::{Candidate, Known, driver, location, reread};
+use crate::walk::{Candidate, Known, Walked, cap_candidate_items, driver, location, reread};
 use crate::{Cursor, ReadError, ReadErrorKind, ReadErrors};
 use itertools::Itertools;
 use std::collections::HashMap;
@@ -141,7 +141,7 @@ fn boot_id_of(payload: &[u8]) -> Option<[u8; 16]> {
 
 /// An oldest-first stream of one file's entry offsets, each with what the
 /// stream knows about it.
-type Stream<'a, T = Cursor> = Box<dyn Iterator<Item = Result<(u64, T)>> + 'a>;
+type Stream<'a, T = Walked> = Box<dyn Iterator<Item = Result<(u64, T)>> + 'a>;
 
 /// A forward page's choice: its entries, oldest first, and whether
 /// matching entries lie older and newer.
@@ -624,6 +624,7 @@ impl<'a> FileQuery<'a> {
                 location: location(self.f, &e),
                 file,
                 offset,
+                items: Some(e.items.into_boxed_slice()),
             }),
             Err(e) => {
                 errors.add(e);
@@ -652,7 +653,7 @@ impl<'a> FileQuery<'a> {
         let (starts, extras) = (Rc::clone(starts), Rc::clone(&self.extras));
         let after = Rc::clone(&self.extras_after);
         Box::new(all.filter(move |r| {
-            let Ok((off, c)) = r else { return true };
+            let Ok((off, (c, _))) = r else { return true };
             if extras.binary_search_by_key(off, |&(o, _)| o).is_ok() {
                 return after.binary_search(off).is_ok();
             }
@@ -665,16 +666,20 @@ impl<'a> FileQuery<'a> {
     /// The file's matching entries at or after `from`, in file order.
     fn all_matches_from(&self, from: u64) -> Stream<'a> {
         let f = self.f;
-        // Where each list's entries at or after `from` start: an offset
-        // bisect, with a scratch cache (this isn't journalctl's seek, which
-        // steps through the lists with `next_for_match`). Offsets in a list
-        // only grow, so it finds the start, unless a bad item cut it short
-        // or sits first in the array it lands in (which systemd's `found:`
-        // refuses): then the list is read from its head and the earlier
-        // offsets passed over, so no entry is lost to a zero slot
-        // (Difference 8). That read costs the list's items, a pread per 512,
-        // on a damaged list only. The system's error is the walk's.
+        // Where each list's entries at or after `from` start: from the head
+        // directly when `from == 0`, else an offset bisect with a scratch
+        // cache (this isn't journalctl's seek, which steps through the lists
+        // with `next_for_match`). Offsets in a list only grow, so it finds
+        // the start, unless a bad item cut it short or sits first in the
+        // array it lands in (which systemd's `found:` refuses): then the list
+        // is read from its head and the earlier offsets passed over, so no
+        // entry is lost to a zero slot (Difference 8). That read costs the
+        // list's items, a pread per 512, on a damaged list only. The system's
+        // error is the walk's.
         let from_list = move |list: EntryList| -> Box<dyn Iterator<Item = Result<u64>> + 'a> {
+            if from == 0 {
+                return Box::new(f.entries_from(&list, 0));
+            }
             let probe = Probe {
                 key: Key::Offset,
                 needle: from,
@@ -728,8 +733,17 @@ impl<'a> FileQuery<'a> {
         // taken once (`ascending`).
         let extras = Rc::clone(&self.extras);
         let start = extras.partition_point(|&(off, _)| off < from);
-        walks.push(Box::new((start..extras.len()).map(move |i| Ok(extras[i]))));
-        ascending(walks)
+        if start < extras.len() {
+            walks.push(Box::new((start..extras.len()).map(move |i| {
+                let (off, c) = extras[i];
+                Ok((off, (c, None)))
+            })));
+        }
+        if walks.len() == 1 {
+            walks.pop().expect("checked len == 1")
+        } else {
+            ascending(walks)
+        }
     }
 }
 
@@ -771,7 +785,7 @@ struct Entries<'a> {
 }
 
 impl Iterator for Entries<'_> {
-    type Item = Result<(u64, Cursor)>;
+    type Item = Result<(u64, Walked)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -795,7 +809,8 @@ impl Iterator for Entries<'_> {
                 .iter()
                 .all(|alts| alts.iter().any(|o| e.items.contains(o)));
             if matches {
-                return Some(Ok((off, location(self.f, &e))));
+                let loc = location(self.f, &e);
+                return Some(Ok((off, (loc, Some(e.items.into_boxed_slice())))));
             }
         }
     }
@@ -830,31 +845,50 @@ fn lowest(heads: &[Head<'_>], boots: &BootOrder) -> Option<usize> {
     best
 }
 
+/// The lowest landing candidate across files, in file order (same tie-break
+/// and non-transitive order rule as [`lowest`]).
+fn lowest_landing(landings: &[Option<Candidate>], boots: &BootOrder) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (i, c) in landings.iter().enumerate() {
+        let Some(c) = c else { continue };
+        let better = best.is_none_or(|b| {
+            landings[b]
+                .as_ref()
+                .is_some_and(|bc| c.location.order(&bc.location, boots).is_lt())
+        });
+        if better {
+            best = Some(i);
+        }
+    }
+    best
+}
+
 /// The second step's heads: the file the first step took from goes on
 /// after it; another goes on from its landing; one the first step found
 /// nothing in seeks again from the entry taken, its landing recorded in
 /// `starts`.
 fn second_step<'a>(
     queries: &mut [FileQuery<'a>],
-    landings: &[Option<Candidate>],
-    taken: &Candidate,
+    mut landings: Vec<Option<Candidate>>,
+    taken: (usize, u64, &Cursor),
     starts: &mut [Option<u64>],
     boots: &BootOrder,
     errors: &mut ReadErrors,
 ) -> Vec<Head<'a>> {
-    let mut heads = Vec::new();
+    let (taken_file, taken_offset, taken_loc) = taken;
+    let mut heads = Vec::with_capacity(queries.len());
     for (i, q) in queries.iter_mut().enumerate() {
-        if i == taken.file {
+        if i == taken_file {
             heads.push(Head {
                 head: None,
-                rest: Some(q.matches_from(taken.offset + 1)),
+                rest: Some(q.matches_from(taken_offset + 1)),
             });
             continue;
         }
-        let landing = match &landings[i] {
-            Some(l) => Some(l.clone()),
+        let landing = match landings[i].take() {
+            Some(l) => Some(l),
             None => q
-                .seek(&taken.location, boots, errors)
+                .seek(taken_loc, boots, errors)
                 .and_then(|l| q.candidate(i, l, errors)),
         };
         if starts[i].is_none() {
@@ -876,11 +910,12 @@ fn advance(heads: &mut [Head<'_>], last: &Cursor, boots: &BootOrder, errors: &mu
         loop {
             if h.head.is_none() {
                 match h.rest.as_mut().and_then(Iterator::next) {
-                    Some(Ok((offset, location))) => {
+                    Some(Ok((offset, (location, items)))) => {
                         h.head = Some(Candidate {
                             location,
                             file: i,
                             offset,
+                            items,
                         });
                     }
                     Some(Err(e)) => {
@@ -938,10 +973,11 @@ pub(crate) fn head(
     files: &[JournalFile],
     groups: &[Group],
     n: usize,
-    held: usize,
+    held_bytes: usize,
     boots: &BootOrder,
     errors: &mut ReadErrors,
 ) -> Forward {
+    let held = held_bytes / std::mem::size_of::<Candidate>();
     let queries: Vec<FileQuery<'_>> = files
         .iter()
         .map(|f| FileQuery::new(f, groups, errors))
@@ -956,14 +992,16 @@ pub(crate) fn head(
     fill(&mut heads, errors);
     let keep = n.min(held);
     let mut out = Vec::new();
+    let mut items_bytes = 0usize;
     let mut more = false;
     while let Some(best) = lowest(&heads, boots) {
         if out.len() >= keep {
             more = true;
             break;
         }
-        let c = heads[best].head.take().expect("`lowest` names a head");
+        let mut c = heads[best].head.take().expect("`lowest` names a head");
         let last = c.location;
+        cap_candidate_items(&mut c, &mut items_bytes, held_bytes);
         out.push(c);
         advance(&mut heads, &last, boots, errors);
     }
@@ -983,11 +1021,12 @@ fn fill(heads: &mut [Head<'_>], errors: &mut ReadErrors) {
     for (i, h) in heads.iter_mut().enumerate() {
         while h.head.is_none() {
             match h.rest.as_mut().and_then(Iterator::next) {
-                Some(Ok((offset, location))) => {
+                Some(Ok((offset, (location, items)))) => {
                     h.head = Some(Candidate {
                         location,
                         file: i,
                         offset,
+                        items,
                     });
                 }
                 Some(Err(e)) => errors.add(e),
@@ -1007,10 +1046,11 @@ pub(crate) fn after(
     groups: &[Group],
     n: usize,
     c: &Cursor,
-    held: usize,
+    held_bytes: usize,
     boots: &BootOrder,
     errors: &mut ReadErrors,
 ) -> Forward {
+    let held = held_bytes / std::mem::size_of::<Candidate>();
     let mut queries: Vec<FileQuery<'_>> = files
         .iter()
         .map(|f| FileQuery::new(f, groups, errors))
@@ -1025,14 +1065,7 @@ pub(crate) fn after(
         .iter()
         .map(|l| l.as_ref().map(|c| c.offset))
         .collect();
-    let heads_first: Vec<Head<'_>> = landings
-        .iter()
-        .map(|l| Head {
-            head: l.clone(),
-            rest: None,
-        })
-        .collect();
-    let Some(first) = lowest(&heads_first, boots) else {
+    let Some(first) = lowest_landing(&landings, boots) else {
         let older = older_than_starts(&queries, &starts, errors);
         return Forward {
             picked: Vec::new(),
@@ -1041,24 +1074,36 @@ pub(crate) fn after(
             counts: queries.iter().map(|q| q.count).collect(),
         };
     };
-    let taken = landings[first].clone().expect("`lowest` names a head");
+    let mut taken = landings[first]
+        .take()
+        .expect("`lowest_landing` names a head");
     let keep = n.min(held);
     let mut out = Vec::new();
+    let mut items_bytes = 0usize;
     let mut more = false;
     // journalctl 255.1 and later step past the landing only when it is the
     // cursor's own entry (`sd_journal_test_cursor`: every field the cursor
     // names).
     let skipped = taken.location == *c;
     let mut last = taken.location;
+    let (taken_file, taken_offset) = (taken.file, taken.offset);
     if !skipped {
         if keep > 0 {
-            out.push(taken.clone());
+            cap_candidate_items(&mut taken, &mut items_bytes, held_bytes);
+            out.push(taken);
         } else {
             more = true;
         }
     }
     let mut starts = starts;
-    let mut heads = second_step(&mut queries, &landings, &taken, &mut starts, boots, errors);
+    let mut heads = second_step(
+        &mut queries,
+        landings,
+        (taken_file, taken_offset, &last),
+        &mut starts,
+        boots,
+        errors,
+    );
     while !more {
         advance(&mut heads, &last, boots, errors);
         let Some(best) = lowest(&heads, boots) else {
@@ -1068,8 +1113,9 @@ pub(crate) fn after(
             more = true;
             break;
         }
-        let c = heads[best].head.take().expect("`lowest` names a head");
+        let mut c = heads[best].head.take().expect("`lowest` names a head");
         last = c.location;
+        cap_candidate_items(&mut c, &mut items_bytes, held_bytes);
         out.push(c);
     }
     if more && keep < n {
