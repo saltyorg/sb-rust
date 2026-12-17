@@ -2500,8 +2500,7 @@ fn zstd(
     cost: &mut usize,
     scratch: Option<&mut DecompressScratch>,
 ) -> Result<Vec<u8>, ReadErrorKind> {
-    let content = zstd_header(raw)
-        .and_then(|h| h.content)
+    let content = zstd_content_size(raw)
         .ok_or_else(|| corrupt("zstd: no content size in the frame".into()))?;
     // A 4-byte RLE block yields at most 128 KiB (RFC 8878,
     // Block_Maximum_Size): a larger claim than the stored bytes
@@ -2573,49 +2572,34 @@ fn zstd(
     Ok(out)
 }
 
-/// A zstd frame header's sizes (RFC 8878, `Frame_Header`).
-#[derive(Debug, PartialEq, Eq)]
-struct ZstdHeader {
-    /// The window: the content size for a single-segment frame.
-    window: u64,
-    /// The declared content size, when the frame has one.
-    content: Option<u64>,
-}
-
-/// `None` when the header is cut short.
+/// A zstd frame header's declared content size (RFC 8878,
+/// `Frame_Header`): `None` when the frame has none, or its header is cut
+/// short.
 ///
 /// Why not ruzstd's parser: `read_frame_header` is in its `pub(crate)`
 /// `frame` module, and the public `FrameDecoder::content_size()` gives 0
 /// both for no declared size and for a declared 0, which sd-journal tells
 /// apart (it refuses a frame without one). The size is also needed before
 /// the decoder is built, to fit its maximum window to it.
-fn zstd_header(raw: &[u8]) -> Option<ZstdHeader> {
+fn zstd_content_size(raw: &[u8]) -> Option<u64> {
     let fhd = *raw.get(4)?;
     let single = fhd & 0x20 != 0;
-    let (window, mut at) = if single {
-        (None, 5)
-    } else {
-        let wd = *raw.get(5)?;
-        let base = 1u64 << (10 + (wd >> 3));
-        (Some(base + base / 8 * u64::from(wd & 7)), 6)
-    };
+    // Past the window descriptor, when there is one: the decoder reads
+    // the window itself.
+    let mut at = if single { 5 } else { 6 };
     at += [0, 1, 2, 4][usize::from(fhd & 3)];
     let fcs = |n: usize| -> Option<u64> {
         let mut b = [0u8; 8];
         b[..n].copy_from_slice(raw.get(at..at + n)?);
         Some(u64::from_le_bytes(b))
     };
-    let content = match (fhd >> 6, single) {
+    match (fhd >> 6, single) {
         (0, false) => None,
-        (0, true) => Some(fcs(1)?),
+        (0, true) => fcs(1),
         (1, _) => Some(fcs(2)? + 256),
-        (2, _) => Some(fcs(4)?),
-        _ => Some(fcs(8)?),
-    };
-    Some(ZstdHeader {
-        window: window.or(content)?,
-        content,
-    })
+        (2, _) => fcs(4),
+        _ => fcs(8),
+    }
 }
 
 #[cfg(test)]

@@ -841,8 +841,8 @@ fn a_zstd_window_over_128_mib_is_refused() {
         raw.push(b'x');
     }
     assert_eq!(
-        zstd_header(&raw).map(|h| h.window),
-        Some(160 << 20),
+        zstd_content_size(&raw),
+        Some(100 << 20),
         "the frame as described"
     );
     let mut cost = 0;
@@ -852,6 +852,8 @@ fn a_zstd_window_over_128_mib_is_refused() {
     };
     assert!(!is_over(&err), "{err}");
     assert!(err.to_string().starts_with("zstd: "), "{err}");
+    // Refused for its window, 160 MiB.
+    assert!(err.to_string().contains("Requested: 167772160"), "{err}");
     assert_eq!(cost, 0, "nothing decoded");
 }
 
@@ -998,27 +1000,28 @@ fn a_lookup_passes_over_a_longer_object_with_the_same_hash() {
     assert_eq!(found.offset, d);
 }
 
-/// The sizes, read as RFC 8878 lays the frame header out.
+/// The content size, read as RFC 8878 lays the frame header out.
 #[test]
 fn zstd_sizes_are_read_from_the_frame_header() {
     let magic = [0x28, 0xb5, 0x2f, 0xfd];
     let frame = |rest: &[u8]| [&magic[..], rest].concat();
-    let h = |window, content| Some(ZstdHeader { window, content });
     // Window descriptor (exponent 7, mantissa 2: 128 KiB + 2/8 of
     // it), no content size.
-    assert_eq!(zstd_header(&frame(&[0x00, 0x3a])), h(160 * 1024, None));
+    assert_eq!(zstd_content_size(&frame(&[0x00, 0x3a])), None);
+    let blocks = [0x00, 0x3a, 1, 2, 3, 4, 5, 6, 7, 8];
+    assert_eq!(zstd_content_size(&frame(&blocks)), None);
     // Window descriptor, then a 4-byte content size.
     assert_eq!(
-        zstd_header(&frame(&[0x80, 0x00, 5, 0, 0, 0])),
-        h(1024, Some(5))
+        zstd_content_size(&frame(&[0x80, 0x00, 5, 0, 0, 0])),
+        Some(5)
     );
     // Single segment: 1-byte, 2-byte (plus 256) content sizes.
-    assert_eq!(zstd_header(&frame(&[0x20, 200])), h(200, Some(200)));
-    assert_eq!(zstd_header(&frame(&[0x60, 0x00, 0x01])), h(512, Some(512)));
+    assert_eq!(zstd_content_size(&frame(&[0x20, 200])), Some(200));
+    assert_eq!(zstd_content_size(&frame(&[0x60, 0x00, 0x01])), Some(512));
     // Single segment, a 1-byte dictionary id, then 4 bytes.
-    assert_eq!(zstd_header(&frame(&[0xa1, 9, 1, 0, 0, 0])), h(1, Some(1)));
-    assert_eq!(zstd_header(&frame(&[0xe0, 1, 2])), None);
-    assert_eq!(zstd_header(&zstd_sample()), h(920, Some(920)));
+    assert_eq!(zstd_content_size(&frame(&[0xa1, 9, 1, 0, 0, 0])), Some(1));
+    assert_eq!(zstd_content_size(&frame(&[0xe0, 1, 2])), None);
+    assert_eq!(zstd_content_size(&zstd_sample()), Some(920));
 }
 
 /// A frame declaring 64 KiB and then decoding RLE blocks on and on is
