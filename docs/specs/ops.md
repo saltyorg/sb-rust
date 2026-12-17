@@ -2375,7 +2375,9 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
 
 1. **setup accepts `-v/--verbose` hidden and ignored** until the served
    installer is replaced; removal is tied to that switch-over.
-   decided.md G-Q1.
+   decided.md G-Q1. *Amended 2026-12-17: setup keeps the hidden `-v`
+   after the switch-over, so saved install commands and scripts that
+   still pass it keep working (the maintainer, 2026-12-17).*
 2. **setup, restore, bench and gha keep their names and hiddenness, and
    setup its `--branch/-b` and `--force`.** Map decisions 1 and 2;
    Saltbox's CI calls `sb gha`, the installer `sb setup -b`.
