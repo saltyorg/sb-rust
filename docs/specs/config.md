@@ -126,7 +126,8 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   - is the default's bytes, read up to 1 MiB through a handle opened
     without following a link or crossing a mount point (cli-core's
     rule for what root reads in the checkout) and checked to be a
-    regular file; written
+    regular file with no other hard link (as `sb config`'s restore
+    and motd.yml's migration check); written
     through the Saltbox root's handle (opened with no link on its
     path, as motd.yml's migration does) to a new temporary file
     (`O_EXCL`, never through a link), given the default's owner and

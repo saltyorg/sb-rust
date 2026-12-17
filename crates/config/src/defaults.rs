@@ -205,7 +205,7 @@ struct Default {
 /// Opened with no link on its path, no mount point crossed (a FUSE mount
 /// there could hang root's run, cli-core's `read_beneath` rule) and
 /// without blocking (a FIFO can't hang sb), checked to be a regular
-/// file, read up to cli-core's cap.
+/// file with no other hard link, read up to cli-core's cap.
 fn read_default(dir: &OwnedFd, default: &str) -> std::io::Result<Option<Default>> {
     let fd = match rustix::fs::openat2(dir, default, READ_FLAGS, Mode::empty(), READ_RESOLVE) {
         Ok(fd) => fd,
@@ -216,6 +216,14 @@ fn read_default(dir: &OwnedFd, default: &str) -> std::io::Result<Option<Default>
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err(std::io::Error::other(format!(
             "{default} is not a regular file"
+        )));
+    }
+    // A second link is a file linked in from elsewhere, not Saltbox's
+    // default: refused, as sb-ops's restore and the motd migration
+    // refuse one.
+    if stat.st_nlink != 1 {
+        return Err(std::io::Error::other(format!(
+            "{default} has other hard links"
         )));
     }
     let mut bytes = Vec::new();
@@ -468,6 +476,24 @@ mod tests {
             copy_default(root.path(), providers()),
             CopyOutcome::Failed(_)
         ));
+        assert!(!root.path().join("providers.yml").exists());
+    }
+
+    /// A default with another hard link (a file linked in from
+    /// elsewhere) is refused, and nothing is copied, as `sb config`'s
+    /// restore refuses one.
+    #[test]
+    fn a_hard_linked_default_is_refused() {
+        let root = with_default("duckdns:\n  token:\n");
+        std::fs::hard_link(
+            root.path().join("defaults/providers.yml.default"),
+            root.path().join("elsewhere"),
+        )
+        .expect("hard link");
+        let CopyOutcome::Failed(why) = copy_default(root.path(), providers()) else {
+            panic!("not refused");
+        };
+        assert!(why.contains("has other hard links"), "{why}");
         assert!(!root.path().join("providers.yml").exists());
     }
 
