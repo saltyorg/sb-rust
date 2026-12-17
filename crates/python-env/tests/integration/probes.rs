@@ -283,13 +283,15 @@ async fn the_pinned_uv_passes_the_probe() {
     assert!(!tree.layout.uv_cache.exists());
     let uv = tree.layout.uv.display();
     let uvx = tree.layout.uvx.display();
-    assert_eq!(
-        tree.calls_made(),
-        [
-            format!("{uv} --no-config --version"),
-            format!("{uvx} --no-config --version"),
-        ]
-    );
+    // Both version probes run concurrently, so they can land in either order.
+    let mut calls = tree.calls_made();
+    calls.sort();
+    let mut want = [
+        format!("{uv} --no-config --version"),
+        format!("{uvx} --no-config --version"),
+    ];
+    want.sort();
+    assert_eq!(calls, want);
 }
 
 /// Another release of either is not the pinned uv (module build M18
