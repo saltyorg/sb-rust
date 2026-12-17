@@ -92,11 +92,26 @@ pub enum ElfError {
 ///
 /// [`ElfError`] saying why not.
 pub fn check_elf(path: &Path, arch: Arch) -> Result<(), ElfError> {
-    let mut header = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(ELF_HEADER).read_to_end(&mut header))
+    // Stack read loop up to 64 bytes: `Read::read_exact` discards the byte
+    // count on `UnexpectedEof` (breaking 52-byte 32-bit ELFs and object's
+    // short-file errors), `Read::read_buf` is unstable on Rust 1.100, and
+    // `take().read_to_end()` allocates on the heap.
+    let mut header = [0u8; ELF_HEADER_LEN];
+    let read = File::open(path)
+        .and_then(|mut file| {
+            let mut filled = 0;
+            while filled < header.len() {
+                match file.read(&mut header[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(filled)
+        })
         .map_err(|err| ElfError::NotElf(err.to_string()))?;
-    let header = header.as_slice();
+    let header = &header[..read];
     let not_elf = |err: object::Error| ElfError::NotElf(err.to_string());
     // The kind first: a 32-bit ELF is an ELF, for another machine.
     // (<https://docs.rs/object/0.41.0/object/read/enum.FileKind.html#method.parse>)
@@ -122,7 +137,7 @@ pub fn check_elf(path: &Path, arch: Arch) -> Result<(), ElfError> {
 
 /// The length of a 64-bit ELF header (`Elf64_Ehdr`, elf(5)), object's
 /// type for it: all [`check_elf`] reads.
-const ELF_HEADER: u64 = size_of::<FileHeader64<Endianness>>() as u64;
+const ELF_HEADER_LEN: usize = size_of::<FileHeader64<Endianness>>();
 
 /// `arch`'s machine as ELF's documentation names it.
 fn machine_name(arch: Arch) -> &'static str {
@@ -265,6 +280,11 @@ mod tests {
             panic!("a missing file isn't an ELF");
         };
         assert!(cause.contains("No such file"), "{cause}");
+        // A directory opens on Linux and fails `read` with EISDIR.
+        let Err(ElfError::NotElf(cause)) = check_elf(dir.path(), arch) else {
+            panic!("a directory isn't an ELF");
+        };
+        assert!(cause.contains("directory"), "{cause}");
     }
 
     #[test]

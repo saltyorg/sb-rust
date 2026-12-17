@@ -9,10 +9,10 @@ use std::path::Path;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use sb_term_ui::Step;
-use sha2::{Digest, Sha256};
 use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 
+use crate::asset::Sha256Hasher;
 use crate::lookup::causes;
 use crate::{Asset, Error, Releases, retry};
 
@@ -165,13 +165,12 @@ impl Releases {
                 )
             })?;
         let status = response.status();
-        let headers = Box::new(response.headers().clone());
         if status != StatusCode::OK {
             let error = Error::Download(format!(
                 "download release asset {name:?}: unexpected HTTP status {status}"
             ));
             return Err(if retry::retryable(status) {
-                Failed::Retryable(error, Some(headers))
+                Failed::Retryable(error, Some(Box::new(response.headers().clone())))
             } else {
                 Failed::Final(error)
             });
@@ -201,7 +200,7 @@ impl Releases {
         // `InspectReader` and `take`: it needs reqwest's `stream` feature
         // and tokio-util's `io`, and loses sb-go's two size texts;
         // `Response::chunk` is the spec's API.
-        let mut digest = Sha256::new();
+        let mut digest = Sha256Hasher::new();
         let mut written: u64 = 0;
         loop {
             let chunk = response.chunk().await.map_err(|err| {
@@ -210,7 +209,7 @@ impl Releases {
                         "copy release asset {name:?} into staging: read response body: {}",
                         causes(err)
                     )),
-                    Some(headers.clone()),
+                    Some(Box::new(response.headers().clone())),
                 )
             })?;
             let Some(chunk) = chunk else { break };
@@ -233,10 +232,10 @@ impl Releases {
                     "release asset {name:?} size mismatch: expected {} bytes, got {written}",
                     asset.size()
                 )),
-                Some(headers),
+                Some(Box::new(response.headers().clone())),
             ));
         }
-        if digest.finalize().as_slice() != asset.sha256() {
+        if digest.finalize() != asset.sha256() {
             return Err(failed(format!("release asset {name:?} digest mismatch")));
         }
         // tokio's file hands each write to its blocking pool, and an error

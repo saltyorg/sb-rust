@@ -67,8 +67,15 @@ async fn sleep_until(at: Option<tokio::time::Instant>) {
     }
 }
 
-/// One stream's bytes as kept, and whether any were left out. A deque, so
-/// the tail drops its front in place, as its reads arrive.
+/// One stream's leading bytes as kept, and whether any were left out.
+#[derive(Default)]
+struct Head {
+    bytes: Vec<u8>,
+    cut: bool,
+}
+
+/// One stream's trailing bytes as kept, and whether any were left out. A deque,
+/// so the tail drops its front in place, as its reads arrive.
 #[derive(Default)]
 struct Kept {
     bytes: VecDeque<u8>,
@@ -93,11 +100,11 @@ impl Cmd {
     /// (not found, not executable, ...).
     pub async fn capture(&self, token: &CancellationToken) -> Result<Captured, SpawnError> {
         let command = self.shown();
-        let (mut child, group) = self.spawn(Way::Capture)?;
+        let (mut child, group) = self.spawn(Way::Capture, &command)?;
         let start = Instant::now();
         let mask = self.mask();
         let keep = MAX_FILE_BYTES + mask.longest();
-        let (mut stdout, mut stderr) = (Kept::default(), Kept::default());
+        let (mut stdout, mut stderr) = (Head::default(), Kept::default());
         let stdin = (child.stdin.take(), self.stdin.as_deref());
         let pipes = (child.stdout.take(), child.stderr.take());
         let io = async {
@@ -114,12 +121,13 @@ impl Cmd {
         };
         log_end(&command, &outcome);
         // Past the cap, though maybe within the window kept for secrets.
-        let truncated = [&stdout, &stderr]
-            .iter()
-            .any(|kept| kept.cut || kept.bytes.len() > MAX_FILE_BYTES);
+        let truncated = stdout.cut
+            || stdout.bytes.len() > MAX_FILE_BYTES
+            || stderr.cut
+            || stderr.bytes.len() > MAX_FILE_BYTES;
         Ok(Captured {
             outcome,
-            stdout: head_text(&mask, stdout.bytes.make_contiguous()),
+            stdout: head_text(&mask, &stdout.bytes),
             stderr: tail_text(&mask, stderr.bytes.make_contiguous()),
             truncated,
             command,
@@ -157,7 +165,7 @@ impl Cmd {
     pub async fn stream(&self, step: &mut Step) -> Result<Streamed, SpawnError> {
         let command = self.shown();
         let token = step.token();
-        let (mut child, group) = self.spawn(Way::Stream)?;
+        let (mut child, group) = self.spawn(Way::Stream, &command)?;
         let start = Instant::now();
         let mask = self.mask();
         let mut tail = Kept::default();
@@ -175,7 +183,7 @@ impl Cmd {
         let io = async {
             let shown = async {
                 while let Some(line) = queued.recv().await {
-                    step.output(String::from_utf8_lossy(&line).into_owned());
+                    step.output(String::from_utf8_lossy_owned(line));
                 }
             };
             tokio::join!(
@@ -201,7 +209,7 @@ impl Cmd {
         // After a drain that ended the read: the lines queued but not yet
         // shown, then each pipe's unfinished one. Empty otherwise.
         while let Ok(line) = queued.try_recv() {
-            step.output(String::from_utf8_lossy(&line).into_owned());
+            step.output(String::from_utf8_lossy_owned(line));
         }
         for (line, kept, carry) in [
             (&out_line, None, &mut out_carry),
@@ -209,7 +217,7 @@ impl Cmd {
         ] {
             if !line.is_empty() {
                 let shown = carry.line(keep_line(line, &mask, kept));
-                step.output(String::from_utf8_lossy(&shown).into_owned());
+                step.output(String::from_utf8_lossy_owned(shown));
             }
         }
         let outcome = Outcome {
@@ -219,7 +227,7 @@ impl Cmd {
         log_end(&command, &outcome);
         Ok(Streamed {
             outcome,
-            stderr_tail: String::from_utf8_lossy(tail.bytes.make_contiguous()).into_owned(),
+            stderr_tail: String::from_utf8_lossy_owned(Vec::from(tail.bytes)),
             command,
         })
     }
@@ -250,7 +258,7 @@ impl Cmd {
         let command = self.shown();
         // Refused before the hold (whose start can wait) and the spawn.
         if let Err(cause) = self.attached_refusal() {
-            return Err(self.not_started(cause));
+            return Err(self.not_started(&command, cause));
         }
         // An interactive child started only to be stopped at once (an
         // editor flashing up): not started, the outcome interrupted. Looked
@@ -275,7 +283,7 @@ impl Cmd {
         if shutdown.token().is_cancelled() {
             return Ok(interrupted(command));
         }
-        let (mut child, _) = self.spawn(Way::Attached)?;
+        let (mut child, _) = self.spawn(Way::Attached, &command)?;
         let registered = AttachedPid::new(child.id());
         let start = Instant::now();
         let token = shutdown.token();
@@ -303,8 +311,7 @@ impl Cmd {
     /// Log why the child didn't start, and its error. As an error value,
     /// so its causes are logged too (`error.sources`, as cli-core's run
     /// record).
-    fn not_started(&self, cause: SpawnCause) -> SpawnError {
-        let command = self.shown();
+    fn not_started(&self, command: &str, cause: SpawnCause) -> SpawnError {
         let error: &(dyn std::error::Error + 'static) = &cause;
         tracing::warn!(command, error, "child not started");
         self.failed(cause)
@@ -333,8 +340,9 @@ impl Cmd {
     /// Spawn the child for `way` in a group of its own and log its start,
     /// or log why it didn't start. Under cli-core's fork lock, so the
     /// child can't inherit a program sb is writing (`fork_lock`).
-    fn spawn(&self, way: Way) -> Result<(Child, Option<Group>), SpawnError> {
-        let spawned = self.command(way).and_then(|mut child| {
+    fn spawn(&self, way: Way, command: &str) -> Result<(Child, Option<Group>), SpawnError> {
+        let environment = self.environment(way);
+        let spawned = self.command(way, &environment).and_then(|mut child| {
             sb_cli_core::fork_lock::forking(|| child.spawn()).map_err(SpawnCause::from)
         });
         match spawned {
@@ -343,10 +351,10 @@ impl Cmd {
                 let group = (way != Way::Attached)
                     .then(|| child.id().and_then(Group::of))
                     .flatten();
-                self.log_start(way);
+                self.log_start(way, command, &environment);
                 Ok((child, group))
             }
-            Err(cause) => Err(self.not_started(cause)),
+            Err(cause) => Err(self.not_started(command, cause)),
         }
     }
 
@@ -479,7 +487,11 @@ impl Cmd {
     /// killed if the run is dropped before it ends (`kill_on_drop`). The
     /// working directory is checked first: a missing one would otherwise
     /// read as the program not being found.
-    fn command(&self, way: Way) -> Result<Command, SpawnCause> {
+    fn command(
+        &self,
+        way: Way,
+        environment: &crate::Environment<'_>,
+    ) -> Result<Command, SpawnCause> {
         if let Some(dir) = &self.cwd {
             check_dir(dir)?;
         }
@@ -491,11 +503,10 @@ impl Cmd {
         for arg in &self.args {
             command.arg(arg.text());
         }
-        let environment = self.environment(way);
         if environment.clear {
             command.env_clear();
         }
-        for (name, value) in environment.vars {
+        for &(name, value) in &environment.vars {
             match value {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
@@ -676,13 +687,13 @@ async fn write_stdin(pipe: Option<tokio::process::ChildStdin>, bytes: Option<&[u
 /// documented cancel safe
 /// (<https://docs.rs/tokio/1.54.1/tokio/io/trait.AsyncReadExt.html#method.read>),
 /// so what a dropped `read_to_end` leaves in the buffer isn't promised.
-async fn read_head(pipe: Option<impl AsyncRead + Unpin>, keep: usize, kept: &mut Kept) {
+async fn read_head(pipe: Option<impl AsyncRead + Unpin>, keep: usize, kept: &mut Head) {
     let Some(mut pipe) = pipe else { return };
     let mut chunk = vec![0; CHUNK];
     while let Ok(read @ 1..) = pipe.read(&mut chunk).await {
         let room = keep.saturating_sub(kept.bytes.len());
         let taken = read.min(room);
-        kept.bytes.extend(&chunk[..taken]);
+        kept.bytes.extend_from_slice(&chunk[..taken]);
         kept.cut |= taken < read;
     }
 }
@@ -703,14 +714,14 @@ async fn read_tail(pipe: Option<impl AsyncRead + Unpin>, keep: usize, kept: &mut
 /// [`read_head`] kept: it reaches the longest secret past the cut.
 fn head_text(mask: &Mask, window: &[u8]) -> String {
     let kept = 0..window.len().min(MAX_FILE_BYTES);
-    String::from_utf8_lossy(&mask.bytes(window, kept)).into_owned()
+    String::from_utf8_lossy_owned(mask.bytes(window, kept))
 }
 
 /// stderr's last 1 MiB as text, secrets taken out over the window
 /// [`read_tail`] kept: it reaches the longest secret before the cut.
 fn tail_text(mask: &Mask, window: &[u8]) -> String {
     let kept = window.len().saturating_sub(MAX_FILE_BYTES)..window.len();
-    String::from_utf8_lossy(&mask.bytes(window, kept)).into_owned()
+    String::from_utf8_lossy_owned(mask.bytes(window, kept))
 }
 
 /// A code when the child exited, else the signal that killed it (`wait`

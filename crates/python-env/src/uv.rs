@@ -193,9 +193,16 @@ pub async fn version_of(
 /// [`UvError::Check`] when a binary that failed its probe can't be
 /// `stat`ed for a reason other than its absence.
 pub async fn is_installed(env: &Env<'_>, token: &CancellationToken) -> Result<bool, UvError> {
+    let (first, second) = tokio::join!(
+        version_of(env, &env.layout.uv, NAMES[0], token),
+        version_of(env, &env.layout.uvx, NAMES[1], token),
+    );
     let mut installed = true;
-    for (path, name) in [(&env.layout.uv, NAMES[0]), (&env.layout.uvx, NAMES[1])] {
-        match version_of(env, path, name, token).await {
+    for ((path, name), res) in [
+        ((&env.layout.uv, NAMES[0]), first),
+        ((&env.layout.uvx, NAMES[1]), second),
+    ] {
+        match res {
             Ok(found) if found == env.uv_version => {}
             Ok(found) => {
                 tracing::info!(name, %found, "replacing another release");
@@ -304,13 +311,15 @@ async fn install(step: &mut Step, env: &Env<'_>, token: &CancellationToken) -> R
     // (<https://docs.rs/tokio/1.54.1/tokio/task/struct.JoinError.html#method.into_panic>).
     .unwrap_or_else(|err| std::panic::resume_unwind(err.into_panic()))?;
     drop(archive);
-    for (staged, name) in staged.iter().zip(NAMES) {
-        let found = version_of(env, staged, name, token)
-            .await
-            .map_err(|cause| UvError::Verify {
-                name,
-                cause: Box::new(cause),
-            })?;
+    let (first, second) = tokio::join!(
+        version_of(env, &staged[0], NAMES[0], token),
+        version_of(env, &staged[1], NAMES[1], token),
+    );
+    for (name, res) in [(NAMES[0], first), (NAMES[1], second)] {
+        let found = res.map_err(|cause| UvError::Verify {
+            name,
+            cause: Box::new(cause),
+        })?;
         if found != version {
             return Err(UvError::Staged {
                 name,

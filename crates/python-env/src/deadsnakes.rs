@@ -236,17 +236,26 @@ fn candidates(rows: &[PackageRow]) -> Result<Vec<(String, String)>, DeadsnakesEr
 /// (without its architecture) `python3.12`, `python3.12-*`,
 /// `libpython3.12*` or `idle-python3.12[-*]`.
 fn legacy(binary: &str, source: &str) -> bool {
-    let python = format!("python{MINOR}");
-    if source == python {
+    if source.strip_prefix("python") == Some(MINOR) {
         return true;
     }
     let name = binary.split_once(':').map_or(binary, |(name, _)| name);
-    let idle = format!("idle-{python}");
-    name == python
-        || name.starts_with(&format!("{python}-"))
-        || name.starts_with(&format!("lib{python}"))
-        || name == idle
-        || name.starts_with(&format!("{idle}-"))
+    if let Some(rest) = name.strip_prefix("python") {
+        return rest == MINOR
+            || rest
+                .strip_prefix(MINOR)
+                .is_some_and(|tail| tail.starts_with('-'));
+    }
+    if let Some(rest) = name.strip_prefix("libpython") {
+        return rest.starts_with(MINOR);
+    }
+    if let Some(rest) = name.strip_prefix("idle-python") {
+        return rest == MINOR
+            || rest
+                .strip_prefix(MINOR)
+                .is_some_and(|tail| tail.starts_with('-'));
+    }
+    false
 }
 
 /// Whether `name`'s installed `version` is deadsnakes' (sb-go's
@@ -284,18 +293,25 @@ fn origins(policy: &str, version: &str) -> Option<Origins> {
         if line.starts_with("     ") && !line.starts_with("        ") {
             break;
         }
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let [priority, rest @ ..] = fields.as_slice() else {
+        let trimmed = line.trim_start();
+        let Some((priority, rest)) = trimmed.split_once(char::is_whitespace) else {
             continue;
         };
+        let rest = rest.trim_start();
         if rest.is_empty() || priority.parse::<i64>().is_err() {
             continue;
         }
-        let origin = rest.join(" ").to_lowercase();
-        if origin.contains("/var/lib/dpkg/status") {
+        // All markers are pure ASCII; UTF-8 multi-byte sequences never contain
+        // bytes < 0x80, so byte-window ASCII matching works directly on any UTF-8.
+        let has = |needle: &str| {
+            rest.as_bytes()
+                .windows(needle.len())
+                .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+        };
+        if has("/var/lib/dpkg/status") {
             continue;
         }
-        if ORIGINS.iter().any(|marker| origin.contains(marker)) {
+        if ORIGINS.iter().any(|marker| has(marker)) {
             found.deadsnakes = true;
         } else {
             found.other = true;

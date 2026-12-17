@@ -90,6 +90,10 @@ impl Mask {
             Search::Unbuilt => return WITHHELD.as_bytes().to_vec(),
             Search::Secrets(searcher) => searcher,
         };
+        // https://docs.rs/aho-corasick/1.1.5/aho_corasick/struct.AhoCorasick.html#method.is_match
+        if !searcher.is_match(window) {
+            return window[keep].to_vec();
+        }
         let mut found: Vec<(usize, usize)> = searcher
             .find_overlapping_iter(window)
             .map(|m| (m.start(), m.end()))

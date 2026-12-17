@@ -39,6 +39,7 @@ pub struct Cmd {
     program: OsString,
     args: Vec<Arg>,
     clear_env: bool,
+    strip_git_overrides: bool,
     env: BTreeMap<String, Var>,
     cwd: Option<PathBuf>,
     stdin: Option<Vec<u8>>,
@@ -118,10 +119,19 @@ enum Var {
 
 impl fmt::Debug for Cmd {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<&str> = self.env.keys().map(String::as_str).collect();
+        if self.strip_git_overrides {
+            for &name in GIT_OVERRIDES {
+                if !self.env.contains_key(name) {
+                    names.push(name);
+                }
+            }
+            names.sort_unstable();
+        }
         f.debug_struct("Cmd")
             .field("command", &self.shown())
             .field("env_cleared", &self.clear_env)
-            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("env", &names)
             .field("cwd", &self.cwd)
             .field("stdin", &self.stdin.as_ref().map(Vec::len))
             .field("timeout", &self.timeout)
@@ -170,6 +180,7 @@ impl Cmd {
             program: program.into(),
             args: Vec::new(),
             clear_env: false,
+            strip_git_overrides: false,
             env: BTreeMap::new(),
             cwd: None,
             stdin: None,
@@ -235,10 +246,14 @@ impl Cmd {
     /// through `sudo -E`) would send a git command sb runs in a checkout
     /// elsewhere, or add lines to the output sb reads.
     #[must_use]
-    pub fn without_git_overrides(self) -> Self {
-        GIT_OVERRIDES
-            .iter()
-            .fold(self, |cmd, name| cmd.env_remove(*name))
+    pub fn without_git_overrides(mut self) -> Self {
+        if !self.env.is_empty() {
+            for &name in GIT_OVERRIDES {
+                self.env.remove(name);
+            }
+        }
+        self.strip_git_overrides = true;
+        self
     }
 
     /// Start from an empty environment (sb-go's `WithEnv`): variables set
@@ -248,6 +263,7 @@ impl Cmd {
     #[must_use]
     pub fn env_clear(mut self) -> Self {
         self.clear_env = true;
+        self.strip_git_overrides = false;
         self.env.clear();
         self
     }
@@ -303,18 +319,33 @@ impl Cmd {
         };
         let no_prompt = way != Way::Attached;
         let ruled = |name: &str| no_prompt && NO_PROMPTS.iter().any(|(rule, _)| *rule == name);
-        let mut vars: Vec<(&str, Option<&str>)> = self
-            .env
-            .iter()
-            .filter(|(name, _)| !ruled(name))
-            .map(|(name, var)| {
-                let value = match var {
-                    Var::Set(value) | Var::Secret(value) => Some(value.as_str()),
-                    Var::Removed => None,
-                };
-                (name.as_str(), value)
-            })
-            .collect();
+        let mut vars: Vec<(&str, Option<&str>)> = Vec::with_capacity(
+            self.env.len()
+                + if self.strip_git_overrides {
+                    GIT_OVERRIDES.len()
+                } else {
+                    0
+                }
+                + NO_PROMPTS.len()
+                + 1,
+        );
+        for (name, var) in &self.env {
+            if ruled(name) {
+                continue;
+            }
+            let value = match var {
+                Var::Set(value) | Var::Secret(value) => Some(value.as_str()),
+                Var::Removed => None,
+            };
+            vars.push((name.as_str(), value));
+        }
+        if self.strip_git_overrides {
+            for &name in GIT_OVERRIDES {
+                if !ruled(name) && !self.env.contains_key(name) {
+                    vars.push((name, None));
+                }
+            }
+        }
         if no_prompt {
             vars.extend(NO_PROMPTS.iter().map(|&(rule, value)| (rule, Some(value))));
         }
@@ -378,10 +409,8 @@ impl Cmd {
     /// The run-log record of a child starting (spec, "Logging"): the
     /// command as shown, the count of masked arguments, the names of
     /// changed variables, the working directory and the way.
-    pub(crate) fn log_start(&self, way: Way) {
-        let command = self.shown();
+    pub(crate) fn log_start(&self, way: Way, command: &str, environment: &Environment<'_>) {
         let masked = self.masked();
-        let environment = self.environment(way);
         let changed: Vec<&str> = environment.vars.iter().map(|(name, _)| *name).collect();
         let cwd = self
             .cwd
@@ -693,8 +722,9 @@ mod tests {
         let cmd = Cmd::new("git")
             .env("GIT_DIR", "/elsewhere")
             .without_git_overrides();
+        let env = cmd.environment_for(Way::Capture, Profile::Ascii);
         for name in GIT_OVERRIDES {
-            assert!(matches!(cmd.env.get(*name), Some(Var::Removed)), "{name}");
+            assert!(env.vars.contains(&(*name, None)), "{name}");
         }
         for name in [
             "GIT_DIR",
@@ -715,8 +745,39 @@ mod tests {
             "GIT_CONFIG_GLOBAL",
             "GIT_CEILING_DIRECTORIES",
         ] {
-            assert!(!cmd.env.contains_key(name), "{name}");
+            assert!(!env.vars.iter().any(|(k, _)| *k == name), "{name}");
         }
+        // Explicit env set after without_git_overrides wins over the strip flag
+        // without emitting a duplicate key; Debug includes overrides sorted and
+        // deduplicated; env_clear resets the flag.
+        let kept = Cmd::new("git")
+            .without_git_overrides()
+            .env("GIT_DIR", "/explicit")
+            .env("AAA_FIRST", "1")
+            .env("ZZZ_LAST", "2");
+        let kept_env = kept.environment_for(Way::Capture, Profile::Ascii);
+        assert!(kept_env.vars.contains(&("GIT_DIR", Some("/explicit"))));
+        assert!(!kept_env.vars.contains(&("GIT_DIR", None)));
+        assert_eq!(
+            kept_env
+                .vars
+                .iter()
+                .filter(|(k, _)| *k == "GIT_DIR")
+                .count(),
+            1
+        );
+        assert!(kept_env.vars.contains(&("GIT_WORK_TREE", None)));
+        let debug = format!("{kept:?}");
+        assert!(
+            debug.contains(r#""AAA_FIRST", "GIT_ALTERNATE_OBJECT_DIRECTORIES""#),
+            "{debug}"
+        );
+        assert!(debug.contains(r#""GIT_WORK_TREE", "ZZZ_LAST""#), "{debug}");
+        assert_eq!(debug.matches(r#""GIT_DIR""#).count(), 1, "{debug}");
+        let cleared = Cmd::new("git").without_git_overrides().env_clear();
+        let cleared_env = cleared.environment_for(Way::Capture, Profile::Ascii);
+        assert!(cleared_env.clear);
+        assert!(!cleared_env.vars.iter().any(|(k, _)| *k == "GIT_DIR"));
     }
 
     #[test]

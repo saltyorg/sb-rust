@@ -185,6 +185,42 @@ pub fn sha256_file(path: &Path) -> std::io::Result<[u8; 32]> {
 /// Scratch buffer size (64 KiB) used when streaming files into SHA-256.
 pub const SHA256_BUF_LEN: usize = 65_536;
 
+/// Streaming SHA-256 hasher using the same CPU-feature dispatch as
+/// [`sha256_reader_with`]: `sha2` where the CPU has SHA instructions,
+/// `aws-lc-rs` SSSE3/AVX assembly otherwise.
+pub(crate) enum Sha256Hasher {
+    Sha2(Sha256),
+    AwsLc(aws_lc_rs::digest::Context),
+}
+
+impl Sha256Hasher {
+    pub(crate) fn new() -> Self {
+        if has_sha_instructions() {
+            Self::Sha2(Sha256::new())
+        } else {
+            Self::AwsLc(aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256))
+        }
+    }
+
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha2(hasher) => hasher.update(bytes),
+            Self::AwsLc(hasher) => hasher.update(bytes),
+        }
+    }
+
+    pub(crate) fn finalize(self) -> [u8; 32] {
+        match self {
+            Self::Sha2(hasher) => hasher.finalize().into(),
+            Self::AwsLc(hasher) => {
+                let mut digest = [0; 32];
+                digest.copy_from_slice(hasher.finish().as_ref());
+                digest
+            }
+        }
+    }
+}
+
 /// # Errors
 ///
 /// The reader's error.
@@ -658,6 +694,20 @@ mod tests {
         // read's error, not a loop.
         let err = sha256_file(dir.path()).expect_err("a directory");
         assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
+    }
+
+    #[test]
+    fn sha256_hasher_matches_sha2_across_chunks() {
+        let want: [u8; 32] = Sha256::digest(b"chunk one chunk two").into();
+        for mut hasher in [
+            Sha256Hasher::new(),
+            Sha256Hasher::Sha2(Sha256::new()),
+            Sha256Hasher::AwsLc(aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256)),
+        ] {
+            hasher.update(b"chunk one ");
+            hasher.update(b"chunk two");
+            assert_eq!(hasher.finalize(), want);
+        }
     }
 
     #[test]
