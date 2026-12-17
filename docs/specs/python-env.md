@@ -493,7 +493,8 @@ On failure the error carries exec's stderr tail, as sb-go's
      install.
    - `saltbox.fact --version` (capture, 10 s, cwd `/`) fails or prints
      nothing parseable: warn `<cause>. Proceeding with update.`, install.
-     A plain one-line semver (optional `v`) is read, and legacy JSON's
+     A Ctrl-C that ends the check is no such failure: the step ends
+     interrupted and nothing is installed (as uv's probes). A plain one-line semver (optional `v`) is read, and legacy JSON's
      `saltbox_facts_version` too (sb-go e82c34d). The fact is never run
      bare: that run makes network calls and writes the IP cache.
    - either version unparseable: sb-go's two warnings, install.

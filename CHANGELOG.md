@@ -98,6 +98,9 @@ are tagged `X.Y.Z-rc.N`.
   being read until it ends. The requirements lock beside them is hashed
   only as a plain file too: a link, a FIFO or a device there is an
   error instead of hanging `sb update`.
+- **Ctrl-C while `sb update` checks the installed saltbox.fact's
+  version** ends the run as interrupted, where it first warned that the
+  fact couldn't be run and started an update step.
 - **`sb logs`' follow** reads a journal file's new entries 512 at a
   time and keeps its place when a burst fills a poll, where it read the
   whole backlog's list at once and, after a full poll, walked the list

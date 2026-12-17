@@ -293,6 +293,58 @@ async fn an_unreadable_fact_version_is_replaced() {
     }
 }
 
+/// Ctrl-C while the installed fact's `--version` runs (the stand-in
+/// hangs): the check ends interrupted, not with the corrupt-binary
+/// warning, and nothing is updated.
+#[tokio::test]
+async fn a_cancelled_version_check_is_interrupted_not_updated() {
+    let tree = Tree::new();
+    tree.serve_fact(arch(), FACT_TAG, &fact_binary("1.4.0"));
+    let started = tree.root.path().join("version-started");
+    tree.fact_script(&format!("touch '{}'; sleep 30", started.display()));
+    let before = std::fs::read(&tree.layout.fact).expect("fact");
+    let env = tree.env();
+    let term = indicatif::InMemoryTerm::new(80, 400);
+    let options = Options {
+        target: Target::InMemory {
+            term: term.clone(),
+            colour: false,
+        },
+    };
+    let shutdown = Shutdown::new();
+    let mut runner = Runner::start("sb test", &shutdown, None, options);
+    let mut error = None;
+    let _ = runner
+        .step(
+            Labels::new("Checking saltbox.fact", "saltbox.fact is ready"),
+            async |step: &mut Step| {
+                let cancel = async {
+                    for _ in 0..400 {
+                        if started.exists() {
+                            shutdown.signalled(2);
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    panic!("the version check never started");
+                };
+                let (result, ()) =
+                    tokio::join!(fact::install_fact(step, &env, FactMode::Update), cancel);
+                let err = anyhow::Error::from(result.expect_err("interrupted"));
+                error = Some(format!("{err:#}"));
+                Err::<(), _>(err)
+            },
+        )
+        .await;
+    runner.finish();
+    let screen = term.contents();
+    assert_eq!(error.as_deref(), Some("interrupted"), "{screen}");
+    for line in ["Proceeding with update", "Updating saltbox.fact"] {
+        assert!(!screen.contains(line), "{line}:\n{screen}");
+    }
+    assert_eq!(std::fs::read(&tree.layout.fact).expect("fact"), before);
+}
+
 /// Reinstall replaces even the release's own bytes, with sb-go's lines.
 #[tokio::test]
 async fn reinstall_replaces_an_up_to_date_fact() {

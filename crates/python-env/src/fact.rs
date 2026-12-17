@@ -72,6 +72,10 @@ pub enum FactError {
     /// A nested step failed or was interrupted; it says why itself.
     #[error("a step stopped the saltbox.fact update")]
     Stopped(#[source] Exit),
+    /// Ctrl-C during the installed fact's `--version` check: nothing was
+    /// updated.
+    #[error("interrupted")]
+    Interrupted,
 }
 
 /// Why a staged fact isn't one to activate (sb-go's `validateBinary`
@@ -286,6 +290,9 @@ async fn decide(
         .and_then(|output| parse_version_output(&output));
     let current = match current {
         Ok(current) => current,
+        // A Ctrl-C ended the check; it says nothing of the installed
+        // fact and isn't a reason to update it (as uv's probes).
+        Err(_) if step.token().is_cancelled() => return Err(FactError::Interrupted),
         Err(cause) => {
             step.warn(format!("{cause}. Proceeding with update."));
             return Ok(FactOutcome::Updated {
