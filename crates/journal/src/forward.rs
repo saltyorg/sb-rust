@@ -750,7 +750,7 @@ impl<'a> FileQuery<'a> {
 /// Streams of one file merged into one, ascending by offset, each offset
 /// once; an error first, so it is reported where it was met. The mirror of
 /// walk.rs's `union`
-/// (<https://docs.rs/itertools/0.14.0/itertools/trait.Itertools.html#method.kmerge_by>):
+/// (<https://docs.rs/itertools/0.16.0/itertools/trait.Itertools.html#method.kmerge_by>):
 /// offsets are a total order, which `kmerge_by`'s heap needs. Why not
 /// `dedup_by`: it compares neighbours only, and an error can come between
 /// two copies of an offset.

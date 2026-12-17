@@ -539,7 +539,7 @@ fn decode(
     // unreadable or too large), as indexes into `picked`.
     let mut reached: Option<(usize, usize)> = None;
     // Indexes into `picked` (oldest first), in reading order.
-    // <https://docs.rs/itertools/0.14.0/itertools/enum.Either.html>: an
+    // <https://docs.rs/itertools/0.16.0/itertools/enum.Either.html>: an
     // iterator of either range, unboxed.
     let order = match from {
         End::Newest => Either::Left((0..picked.len()).rev()),
@@ -804,7 +804,7 @@ type Stream<'a, T> = Box<dyn Iterator<Item = Result<(u64, T)>> + 'a>;
 /// it is yielded as soon as a stream meets one; the callers report it and
 /// go on. Why not `dedup_by`: it compares neighbours only, and an error
 /// can come between two copies of an offset.
-/// <https://docs.rs/itertools/0.14.0/itertools/trait.Itertools.html#method.kmerge_by>
+/// <https://docs.rs/itertools/0.16.0/itertools/trait.Itertools.html#method.kmerge_by>
 fn union<'a, T: 'a>(streams: Vec<Stream<'a, T>>) -> Stream<'a, T> {
     fn key<T>(r: &Result<(u64, T)>) -> u64 {
         r.as_ref().map_or(u64::MAX, |x| x.0)
