@@ -116,6 +116,9 @@ are tagged `X.Y.Z-rc.N`.
   never ends, such as a `\r` progress bar: it shows the line 16 KiB at a
   time, as Docker stores it, where it showed nothing until a newline
   came and kept the whole line in memory meanwhile.
+- **A log search that stops at 10,000 matches** still shows the notice
+  for entries it couldn't read on the way, as a search that reaches the
+  log's end does.
 
 ## [1.0.0] - 2026-12-15
 

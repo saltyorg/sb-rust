@@ -1180,6 +1180,50 @@ async fn a_search_sides_read_errors_are_one_notice_before_its_end() {
     assert_eq!(*others, 1);
 }
 
+/// A side that stops at its cap still gives its read errors' notice
+/// before its end (tui spec, "Search").
+#[tokio::test]
+async fn a_capped_search_sides_read_errors_are_a_notice_before_its_end() {
+    let t = crafted::journal(100).0.file();
+    let dir = tempfile::tempdir().expect("a directory");
+    let gone = [dir.path().join("a.journal"), dir.path().join("b.journal")];
+    let paths: Vec<&Path> = [t.path(), &gone[0], &gone[1]].into();
+    let settings = Settings {
+        search_step: 10,
+        matches: 3,
+        ..small(10)
+    };
+    let mut v = Viewer::on(files(&release("24.04"), &paths), every_entry(), settings);
+    let tail = v.page(Request::Tail).await;
+    assert!(matches!(
+        v.next().await,
+        Event::Notice(Notice::ReadErrors { .. })
+    ));
+    v.handle.send(Request::Search(Search {
+        id: 12,
+        matcher: Matcher::new(|_: &[u8]| 1),
+        older: tail.oldest.clone(),
+        newer: None,
+    }));
+    let mut notices = Vec::new();
+    loop {
+        match v.next().await {
+            Event::Found { end: None, .. } => {}
+            Event::Found { end: Some(end), .. } => {
+                assert_eq!(end, SearchEnd::Capped);
+                break;
+            }
+            Event::Notice(notice) => notices.push(notice),
+            other => panic!("{other:?}"),
+        }
+    }
+    let [Notice::ReadErrors { first, .. }] = &notices[..] else {
+        panic!("one notice: {notices:?}")
+    };
+    assert!(first.contains("a.journal"), "{first}");
+    v.quiet().await;
+}
+
 /// Home's page: the log's first entries, a new buffer, not following.
 #[tokio::test]
 async fn a_head_page_is_the_journals_first_entries() {

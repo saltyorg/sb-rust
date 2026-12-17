@@ -708,20 +708,7 @@ impl SideScan {
                 return ControlFlow::Break(());
             }
             step_failures.note(&errors);
-            let mut found = Vec::new();
-            let mut reached = None;
-            for record in &records {
-                let time = record.realtime();
-                reached = time.or(reached);
-                let count = matcher.count(record.message().unwrap_or_default());
-                if count > 0 {
-                    found.push(Found {
-                        position: position(record.cursor()),
-                        time,
-                        count,
-                    });
-                }
-            }
+            let (mut found, reached) = step_matches(&records, &matcher);
             let mut end = None;
             if order == Order::NearestFirst && kept + found.len() >= settings.matches {
                 found.truncate(settings.matches - kept);
@@ -729,6 +716,14 @@ impl SideScan {
             }
             kept += found.len();
             let capped = end.is_some();
+            // A capped side ends here, not after the scan: its read
+            // errors' notice goes before its end, as below.
+            if capped
+                && let Some(notice) = step_failures.notice()
+                && !step_outbox.send(Event::Notice(notice))
+            {
+                return ControlFlow::Break(());
+            }
             let event = Event::Found {
                 search,
                 side,
@@ -780,6 +775,26 @@ impl SideScan {
             });
         }
     }
+}
+
+/// A search step's matches, in the order read, and the time of the last
+/// entry it read that has one (how far the side has got).
+fn step_matches(records: &[Record], matcher: &Matcher) -> (Vec<Found>, Option<jiff::Timestamp>) {
+    let mut found = Vec::new();
+    let mut reached = None;
+    for record in records {
+        let time = record.realtime();
+        reached = time.or(reached);
+        let count = matcher.count(record.message().unwrap_or_default());
+        if count > 0 {
+            found.push(Found {
+                position: position(record.cursor()),
+                time,
+                count,
+            });
+        }
+    }
+    (found, reached)
 }
 
 /// A search side's read errors: the first, with its causes, and how
