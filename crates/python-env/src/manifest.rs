@@ -124,6 +124,10 @@ pub enum WriteError {
     Chmod(io::Error),
     #[error("activate generation manifest: {0}")]
     Activate(io::Error),
+    /// Its directory couldn't be synced after the rename (the manifest is
+    /// in place).
+    #[error("sync generation manifest's directory: {0}")]
+    Sync(io::Error),
 }
 
 /// `manifest` into `generation` as sb-go's `writeManifest` writes it:
@@ -132,7 +136,8 @@ pub enum WriteError {
 /// temporary `.manifest-*.json` beside it, mode 0644 set on the open file
 /// (why not tempfile's `Builder::permissions`: the umask applies to it,
 /// not to sb-go's chmod), then renamed over `manifest.json` (tempfile's `NamedTempFile::persist`,
-/// <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.persist>).
+/// <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.persist>),
+/// the file synced before the rename and `generation` after it.
 /// Go's encoder also escapes `<`, `>`, `&`, U+2028 and U+2029 in
 /// strings; no field sb writes holds one (paths under `/srv`, versions, hex and command
 /// names).
@@ -154,9 +159,17 @@ pub fn write(generation: &Path, manifest: &Manifest) -> Result<(), WriteError> {
     file.as_file()
         .set_permissions(std::fs::Permissions::from_mode(0o644))
         .map_err(WriteError::Chmod)?;
+    // Synced before the rename and the directory after it, so a power
+    // loss leaves the old manifest or the whole new one, never an empty
+    // file under the name (fsync(2),
+    // <https://man7.org/linux/man-pages/man2/fsync.2.html>; as
+    // sb-config's migration writes).
+    file.as_file().sync_all().map_err(WriteError::Write)?;
     file.persist(generation.join(FILE))
         .map_err(|err| WriteError::Activate(err.error))?;
-    Ok(())
+    std::fs::File::open(generation)
+        .and_then(|dir| dir.sync_all())
+        .map_err(WriteError::Sync)
 }
 
 /// Write `manifest` into the already-open generation directory descriptor

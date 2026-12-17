@@ -316,7 +316,8 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
     Ansible virtual environment validated"; decision 24), where its
     error, `validate staged Ansible environment: <cause>`, shows (a build
     failure, retried on the normal path as any other); then
-    `manifest.json` written through `tempfile`, mode 0644, with sb-go's
+    `manifest.json` written through `tempfile`, mode 0644, synced before
+    its rename and its directory after it, with sb-go's
     fields in sb-go's order (venv.go:42-53): `schema_version` (1),
     `generation_id`, `python_version`, `python_path`, `python_install`
     (omitted when empty), `uv_version`, `lock_sha256`, `saltbox_commit`,
@@ -330,7 +331,9 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
     sb-go's (wrappers.go:75-86). They go in as one set (difference 22):
     every new wrapper is written to its temporary file first, each
     wrapper already there is kept as a hard link beside it, and only then
-    is each temporary file renamed into place. A failure at any point,
+    is each temporary file renamed into place. Each temporary file is
+    synced before the renames and `/usr/local/bin` after them, its
+    failure the set's. A failure at any point,
     or a failed activation in step 13, removes the temporary files and
     the new wrappers and renames the kept ones back. Before it writes,
     the set removes the `.sb-wrapper-*` entries a crash left (Known

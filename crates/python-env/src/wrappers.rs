@@ -148,18 +148,33 @@ fn publish_with(
     let mut published = Published {
         replaced: Vec::with_capacity(written.len()),
     };
+    let mut failed = None;
     for ((path, temporary), old) in written.into_iter().zip(kept) {
         if let Err(cause) = rename(temporary, &path) {
-            let failed = WrapperError::Activate { path, cause };
-            return Err(match published.rollback() {
-                Ok(()) => failed,
-                Err(restore) => WrapperError::NotRestored {
-                    failed: Box::new(failed),
-                    restore,
-                },
-            });
+            failed = Some(WrapperError::Activate { path, cause });
+            break;
         }
         published.replaced.push((path, old));
+    }
+    // The renames made durable: the folder synced once after the set
+    // (fsync(2) on the directory), its failure the set's, put back.
+    if failed.is_none()
+        && !published.replaced.is_empty()
+        && let Err(cause) = std::fs::File::open(&layout.wrappers).and_then(|dir| dir.sync_all())
+    {
+        failed = Some(WrapperError::Activate {
+            path: layout.wrappers.clone(),
+            cause,
+        });
+    }
+    if let Some(failed) = failed {
+        return Err(match published.rollback() {
+            Ok(()) => failed,
+            Err(restore) => WrapperError::NotRestored {
+                failed: Box::new(failed),
+                restore,
+            },
+        });
     }
     Ok(published)
 }
@@ -205,10 +220,17 @@ fn write_temporary(layout: &Layout, text: &str, path: &Path) -> Result<TempPath,
                 path: path.to_path_buf(),
                 cause,
             })?;
-        let written = file.write_all(text.as_bytes()).and_then(|()| {
-            file.as_file()
-                .set_permissions(std::fs::Permissions::from_mode(0o755))
-        });
+        // Synced before it is renamed into place ([`publish_with`] syncs
+        // the folder after), so a power loss never leaves an empty
+        // wrapper under the name (fsync(2),
+        // <https://man7.org/linux/man-pages/man2/fsync.2.html>).
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|()| {
+                file.as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(0o755))
+            })
+            .and_then(|()| file.as_file().sync_all());
         written.map_err(|cause| WrapperError::Write {
             path: path.to_path_buf(),
             cause,
@@ -796,6 +818,31 @@ mod tests {
             "{err}"
         );
         drop(dir);
+    }
+
+    /// The folder's sync after the renames failing (here the folder is
+    /// gone by then) is the set's failure, naming the folder, and the set
+    /// is put back; what couldn't be is named beside it.
+    #[test]
+    fn a_folder_that_cant_be_synced_fails_the_set() {
+        let (dir, layout) = tree();
+        let moved = dir.path().join("moved");
+        let result = publish_with(&layout, &names(&["ansible"]), |temporary, path| {
+            temporary.persist(path).map_err(|err| err.error)?;
+            std::fs::rename(&layout.wrappers, &moved)
+        });
+        let Err(WrapperError::NotRestored { failed, restore }) = result else {
+            panic!("the folder's sync didn't fail the set");
+        };
+        assert!(
+            matches!(&*failed, WrapperError::Activate { path, .. } if *path == layout.wrappers),
+            "{failed:?}"
+        );
+        let wrapper = layout.wrappers.join("ansible");
+        assert!(
+            restore.contains(&wrapper.display().to_string()),
+            "{restore}"
+        );
     }
 
     /// A stale name that is a link (here to itself) isn't sb's wrapper:
