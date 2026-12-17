@@ -372,8 +372,7 @@ impl State {
             frame: self.frame,
             now: self.clock.now(),
         };
-        let mut printed = self.tree.take_printable(&d);
-        let mut live = self.tree.live(&d);
+        let (mut printed, mut live) = self.tree.frame(&d);
         match std::mem::replace(&mut self.title, Title::Shown) {
             Title::Held(title) if printed.is_empty() => {
                 live.insert(0, title.clone());
@@ -477,7 +476,12 @@ impl State {
                     block.tick();
                 }
             }
-            Mode::Live(_) | Mode::Plain => self.redraw(),
+            Mode::Live(_) => {
+                if self.tree.has_running() || self.throttle.pending {
+                    self.redraw();
+                }
+            }
+            Mode::Plain => {}
         }
     }
 

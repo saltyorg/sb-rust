@@ -2181,3 +2181,41 @@ async fn a_paused_tree_runners_suspend_runs_the_closure_alone() {
     run.resume(false);
     run.finish();
 }
+
+/// A live tree runner's frame tick skips redraws when no step is running
+/// and nothing is throttled, and still flushes a deferred throttled redraw
+/// after the last step finishes.
+#[tokio::test]
+async fn idle_tick_skips_redraw_but_flushes_pending_throttle() {
+    let (_term, options) = screen();
+    let run = Runner::start("sb demo", &Shutdown::new(), None, options);
+    {
+        let mut state = lock(&run.shared);
+        state.throttle.on = true;
+        state.throttle.renders = 0;
+        // Idle (no running steps, no pending throttle): tick skips redraw.
+        state.tick();
+        assert_eq!(state.throttle.renders, 0, "idle tick should not redraw");
+        // A running step triggers a redraw on tick.
+        let now = state.clock.now();
+        let id = state.tree.add(None, Labels::new("Working", "Worked"), now);
+        state.tick();
+        assert_eq!(state.throttle.renders, 1, "running step redraws on tick");
+        // Finishing within < FRAME defers via throttle.pending; tick flushes
+        // it once even though no step is running anymore.
+        state.tree.finish(id, crate::tree::Status::Done, now);
+        state.redraw_soon();
+        assert!(state.throttle.pending, "redraw within FRAME is deferred");
+        assert_eq!(state.throttle.renders, 1);
+        state.tick();
+        assert!(!state.throttle.pending, "tick clears pending throttle");
+        assert_eq!(state.throttle.renders, 2, "tick flushes deferred draw");
+        // Subsequent idle tick again skips redraw.
+        state.tick();
+        assert_eq!(
+            state.throttle.renders, 2,
+            "idle tick after flush should not redraw"
+        );
+    }
+    run.finish();
+}

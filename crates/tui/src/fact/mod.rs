@@ -364,6 +364,21 @@ struct Page {
     /// The right-click menu, when it is open.
     menu: Option<mouse::Menu>,
     overlay: Overlay,
+    /// Cached derived view of `roles`, `pending`, `query` and `folded`.
+    view: View,
+}
+
+/// Derived settings, alignment width and visible rows cached on [`Page`],
+/// so cursor movement and redraws read slices instead of rebuilding the
+/// whole catalog on every keypress.
+#[derive(Default)]
+struct View {
+    /// Settings per `(role, instance)`, with staged edits and additions.
+    settings: Vec<Vec<Vec<Setting>>>,
+    /// Widest setting key column (indent + display width, capped).
+    key_width: usize,
+    /// Currently visible rows, after search filtering and folding.
+    rows: Vec<Row>,
 }
 
 impl std::fmt::Debug for Page {
@@ -391,12 +406,32 @@ fn search_box(theme: &Theme) -> TextArea<'static> {
 
 /// `text` as one line of plain screen text: control sequences dropped
 /// (term-ui's `DisplayText`), only its first line.
+fn one_line_cow(text: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(plain) = DisplayText::plain_slice(text.as_bytes()) {
+        return std::borrow::Cow::Borrowed(plain.split('\n').next().unwrap_or_default());
+    }
+    std::borrow::Cow::Owned(
+        DisplayText::from_bytes(text.as_bytes(), false)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+    )
+}
+
+/// `text` as one line of plain screen text: control sequences dropped
+/// (term-ui's `DisplayText`), only its first line.
 fn one_line(text: &str) -> String {
-    DisplayText::from_bytes(text.as_bytes(), false)
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+    one_line_cow(text).into_owned()
+}
+
+/// First line of a setting's displayed value, with `" …"` when more lines follow.
+fn value_preview<'a>(mut lines: impl Iterator<Item = &'a str>) -> String {
+    let mut first = lines.next().unwrap_or_default().to_owned();
+    if lines.next().is_some() {
+        first.push_str(" …");
+    }
+    first
 }
 
 /// A role's name as its heading: the first letter upper case (proto-facts'
@@ -438,7 +473,7 @@ fn newline(key: &KeyEvent) -> bool {
 impl Page {
     fn new(session: Session, theme: Theme) -> Self {
         let roles = session.catalog();
-        Self {
+        let mut page = Self {
             list: ListState::default().with_selected((!roles.is_empty()).then_some(0)),
             roles,
             session: Some(session),
@@ -458,7 +493,10 @@ impl Page {
             hits: mouse::Hits::default(),
             menu: None,
             overlay: Overlay::default(),
-        }
+            view: View::default(),
+        };
+        page.rebuild_catalog();
+        page
     }
 
     fn style(&self, role: Role) -> Style {
@@ -478,54 +516,123 @@ impl Page {
         role.instances.len() > 1 || role.instances.first().is_some_and(|i| i.name != role.name)
     }
 
+    /// Rebuild cached settings and key alignment width after `roles` or
+    /// `pending` change, then rebuild the visible rows.
+    pub(super) fn rebuild_catalog(&mut self) {
+        let has_pending = !self.pending.is_empty();
+        let mut all_settings = Vec::with_capacity(self.roles.len());
+        let mut key_width = 0;
+        for (r, role) in self.roles.iter().enumerate() {
+            let indent = self.indent(r).len();
+            let mut copies = Vec::with_capacity(role.instances.len());
+            for instance in &role.instances {
+                let mut settings: Vec<Setting> = instance
+                    .facts
+                    .iter()
+                    .map(|fact| {
+                        let value = if has_pending {
+                            match self.pending.get(&Target::Setting(
+                                role.name.clone(),
+                                instance.name.clone(),
+                                fact.key.clone(),
+                            )) {
+                                Some(Pending::Set(value)) => value.clone(),
+                                _ => fact.value.clone(),
+                            }
+                        } else {
+                            fact.value.clone()
+                        };
+                        Setting {
+                            key: fact.key.clone(),
+                            value,
+                            added: false,
+                        }
+                    })
+                    .collect();
+                if has_pending {
+                    let added = self.pending.iter().filter_map(|(target, pending)| {
+                        match (target, pending) {
+                            (Target::Setting(app, copy, key), Pending::Set(value))
+                                if *app == role.name
+                                    && *copy == instance.name
+                                    && !instance.facts.iter().any(|fact| fact.key == *key) =>
+                            {
+                                Some(Setting {
+                                    key: key.clone(),
+                                    value: value.clone(),
+                                    added: true,
+                                })
+                            }
+                            _ => None,
+                        }
+                    });
+                    settings.extend(added);
+                }
+                for setting in &settings {
+                    let key = Span::raw(one_line_cow(&setting.key))
+                        .width()
+                        .min(KEY_WIDTH_CAP);
+                    key_width = key_width.max(indent + key);
+                }
+                copies.push(settings);
+            }
+            all_settings.push(copies);
+        }
+        self.view.settings = all_settings;
+        self.view.key_width = key_width;
+        self.rebuild_rows();
+    }
+
+    /// Rebuild cached visible rows after `query`, `folded`, `roles` or
+    /// `pending` change.
+    fn rebuild_rows(&mut self) {
+        let empty_query = self.query.is_empty();
+        let query = self.query.to_lowercase();
+        let matches = |name: &str| name.to_lowercase().contains(&query);
+        let mut rows = Vec::new();
+        for (r, role) in self.roles.iter().enumerate() {
+            let role_hit = empty_query || matches(&role.name);
+            let mut below = Vec::new();
+            let has_copies = self.has_copies(r);
+            for (i, instance) in role.instances.iter().enumerate() {
+                let copy_hit = role_hit || matches(&instance.name);
+                let settings = &self.view.settings[r][i];
+                let start_len = below.len();
+                if has_copies {
+                    below.push(Row::Copy(r, i));
+                }
+                let mut matched_setting = false;
+                for (f, setting) in settings.iter().enumerate() {
+                    if copy_hit || matches(&setting.key) {
+                        below.push(Row::Setting((r, i, f)));
+                        matched_setting = true;
+                    }
+                }
+                if !copy_hit && !matched_setting {
+                    below.truncate(start_len);
+                }
+            }
+            if !role_hit && below.is_empty() {
+                continue;
+            }
+            rows.push(Row::App(r));
+            if empty_query && self.folded.contains(&role.name) {
+                continue;
+            }
+            rows.extend(below);
+        }
+        self.view.rows = rows;
+    }
+
     /// Copy `i` of app `r`'s settings as the page shows them: the file's,
     /// each with its staged value, then the ones staged to be added, in
     /// key order.
-    fn settings(&self, r: usize, i: usize) -> Vec<Setting> {
-        let role = &self.roles[r];
-        let instance = &role.instances[i];
-        let staged = |key: &str| {
-            self.pending.get(&Target::Setting(
-                role.name.clone(),
-                instance.name.clone(),
-                key.to_owned(),
-            ))
-        };
-        let mut settings: Vec<Setting> = instance
-            .facts
-            .iter()
-            .map(|fact| Setting {
-                key: fact.key.clone(),
-                value: match staged(&fact.key) {
-                    Some(Pending::Set(value)) => value.clone(),
-                    _ => fact.value.clone(),
-                },
-                added: false,
-            })
-            .collect();
-        let added = self
-            .pending
-            .iter()
-            .filter_map(|(target, pending)| match (target, pending) {
-                (Target::Setting(app, copy, key), Pending::Set(value))
-                    if *app == role.name
-                        && *copy == instance.name
-                        && !instance.facts.iter().any(|fact| fact.key == *key) =>
-                {
-                    Some(Setting {
-                        key: key.clone(),
-                        value: value.clone(),
-                        added: true,
-                    })
-                }
-                _ => None,
-            });
-        settings.extend(added);
-        settings
+    fn settings(&self, r: usize, i: usize) -> &[Setting] {
+        &self.view.settings[r][i]
     }
 
-    fn setting(&self, (r, i, f): Id) -> Setting {
-        self.settings(r, i).swap_remove(f)
+    fn setting(&self, (r, i, f): Id) -> &Setting {
+        &self.view.settings[r][i][f]
     }
 
     /// What `row` is, by name.
@@ -539,7 +646,7 @@ impl Page {
             Row::Setting((r, i, f)) => Target::Setting(
                 self.roles[r].name.clone(),
                 self.roles[r].instances[i].name.clone(),
-                self.setting((r, i, f)).key,
+                self.setting((r, i, f)).key.clone(),
             ),
         }
     }
@@ -547,52 +654,21 @@ impl Page {
     /// Whether `target`, or the app or copy it is in, is staged to be
     /// deleted.
     fn deleted(&self, target: &Target) -> bool {
-        std::iter::once(target.clone())
-            .chain(target.outer())
-            .any(|t| self.pending.get(&t) == Some(&Pending::Delete))
-    }
-
-    /// Whether `name` holds the query, in any case. Values are never
-    /// searched.
-    fn matches(&self, name: &str) -> bool {
-        name.to_lowercase().contains(&self.query.to_lowercase())
+        if self.pending.is_empty() {
+            return false;
+        }
+        self.pending.get(target) == Some(&Pending::Delete)
+            || target
+                .outer()
+                .iter()
+                .any(|t| self.pending.get(t) == Some(&Pending::Delete))
     }
 
     /// The rows shown: every app with a match, open unless folded (a
     /// search opens them all), its copies' headings (an empty copy's too),
     /// its settings. An app or copy whose name matches shows whole.
-    fn rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
-        for (r, role) in self.roles.iter().enumerate() {
-            let role_hit = self.query.is_empty() || self.matches(&role.name);
-            let mut below = Vec::new();
-            for (i, instance) in role.instances.iter().enumerate() {
-                let copy_hit = role_hit || self.matches(&instance.name);
-                let settings: Vec<Row> = self
-                    .settings(r, i)
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, setting)| copy_hit || self.matches(&setting.key))
-                    .map(|(f, _)| Row::Setting((r, i, f)))
-                    .collect();
-                if !copy_hit && settings.is_empty() {
-                    continue;
-                }
-                if self.has_copies(r) {
-                    below.push(Row::Copy(r, i));
-                }
-                below.extend(settings);
-            }
-            if !role_hit && below.is_empty() {
-                continue;
-            }
-            rows.push(Row::App(r));
-            if self.query.is_empty() && self.folded.contains(&role.name) {
-                continue;
-            }
-            rows.extend(below);
-        }
-        rows
+    fn rows(&self) -> &[Row] {
+        &self.view.rows
     }
 
     fn selected(&self) -> Option<Row> {
@@ -637,10 +713,12 @@ impl Page {
         let name = self.roles[r].name.clone();
         if fold {
             self.folded.insert(name);
+            self.rebuild_rows();
             let heading = self.rows().iter().position(|row| *row == Row::App(r));
             self.list.select(heading);
         } else {
             self.folded.remove(&name);
+            self.rebuild_rows();
         }
     }
 
@@ -653,6 +731,7 @@ impl Page {
                 if !self.folded.remove(&name) {
                     self.folded.insert(name);
                 }
+                self.rebuild_rows();
             }
             Some(Row::Setting(_)) => self.start_edit(),
             _ => {}
@@ -687,6 +766,7 @@ impl Page {
             .cloned()
             .unwrap_or_default()
             .clone_into(&mut self.query);
+        self.rebuild_rows();
         self.list.select((!self.rows().is_empty()).then_some(0));
     }
 
@@ -808,6 +888,7 @@ impl Page {
             "change staged"
         );
         self.pending = staged;
+        self.rebuild_catalog();
         true
     }
 
@@ -831,6 +912,7 @@ impl Page {
         if self.pending.remove(target).is_none() {
             return false;
         }
+        self.rebuild_catalog();
         let (role, copy, key) = names(target);
         tracing::info!(role = %role, copy = %copy, key = %key, "change undone");
         self.status = format!("Undid the change to {}", self.label(target));
@@ -980,6 +1062,7 @@ impl Page {
         }
         self.roles = session.catalog();
         self.session = Some(session);
+        self.rebuild_catalog();
         self.status.clear();
         self.clamp();
         // Saved only when every app's changes are on disk: a reload dropped
@@ -998,16 +1081,7 @@ impl Page {
     /// move while searching (proto-facts), the keys counted up to
     /// [`KEY_WIDTH_CAP`].
     fn key_width(&self) -> usize {
-        let mut width = 0;
-        for (r, role) in self.roles.iter().enumerate() {
-            for i in 0..role.instances.len() {
-                for setting in self.settings(r, i) {
-                    let key = Span::raw(one_line(&setting.key)).width().min(KEY_WIDTH_CAP);
-                    width = width.max(self.indent(r).len() + key);
-                }
-            }
-        }
-        width
+        self.view.key_width
     }
 
     /// A setting's indent: deeper under a copy's heading.
@@ -1032,6 +1106,7 @@ impl Page {
         } else {
             Modifier::empty()
         };
+        let mut added = false;
         let mut spans = match row {
             Row::App(r) => {
                 let role = &self.roles[r];
@@ -1039,7 +1114,7 @@ impl Page {
                 let mut spans = vec![
                     Span::styled(if folded { "▸ " } else { "▾ " }, self.style(Role::Faint)),
                     Span::styled(
-                        title_case(&one_line(&role.name)),
+                        title_case(&one_line_cow(&role.name)),
                         self.style(Role::Text).add_modifier(Modifier::BOLD | strike),
                     ),
                 ];
@@ -1066,14 +1141,16 @@ impl Page {
                 // Every value starts in the same column.
                 let indent = self.indent(id.0);
                 let setting = self.setting(id);
+                added = setting.added;
                 let key = one_line(&setting.key);
                 let pad = key_width.saturating_sub(indent.len() + Span::raw(key.as_str()).width());
-                let shown = DisplayText::from_bytes(setting.value.as_bytes(), false);
-                let mut lines = shown.lines();
-                let mut first = lines.next().unwrap_or_default().to_owned();
-                if lines.next().is_some() {
-                    first.push_str(" …");
-                }
+                let first = if let Some(plain) = DisplayText::plain_slice(setting.value.as_bytes())
+                {
+                    value_preview(plain.split('\n'))
+                } else {
+                    let shown = DisplayText::from_bytes(setting.value.as_bytes(), false);
+                    value_preview(shown.lines())
+                };
                 let value = Span::styled(first, self.style(Role::Text).add_modifier(strike));
                 vec![
                     Span::raw(indent),
@@ -1083,7 +1160,6 @@ impl Page {
                 ]
             }
         };
-        let added = matches!(row, Row::Setting(id) if self.setting(id).added);
         spans.extend(self.tag(&target, added));
         ListItem::new(Line::from(spans))
     }
@@ -1369,19 +1445,22 @@ impl Screen for Page {
             self.fold_decided = true;
             if self.rows().len() > usize::from(list_area.height) {
                 self.folded = self.roles.iter().map(|role| role.name.clone()).collect();
+                self.rebuild_rows();
                 self.clamp();
             }
         }
-        let rows = self.rows();
-        if rows.is_empty() {
+        if self.rows().is_empty() {
             frame.render_widget(
                 Paragraph::new(Span::styled(self.nothing_shown(), self.style(Role::Muted))),
                 list_area,
             );
         } else {
             let key_width = self.key_width();
-            let items: Vec<ListItem<'static>> =
-                rows.iter().map(|&row| self.item(row, key_width)).collect();
+            let items: Vec<ListItem<'static>> = self
+                .rows()
+                .iter()
+                .map(|&row| self.item(row, key_width))
+                .collect();
             // The selected row is one solid bar, as in the pickers.
             let selected = self
                 .style(Role::SelectedFg)

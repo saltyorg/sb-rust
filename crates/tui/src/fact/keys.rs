@@ -130,6 +130,7 @@ impl Page {
     fn finish_edit(&mut self, target: &Target, value: &str) -> bool {
         if self.original(target).as_deref() == Some(value) {
             if self.pending.remove(target).is_some() {
+                self.rebuild_catalog();
                 let (role, copy, key) = names(target);
                 tracing::info!(role = %role, copy = %copy, key = %key, "change undone");
             }

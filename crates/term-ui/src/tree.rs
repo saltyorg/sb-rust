@@ -61,6 +61,13 @@ struct Notice {
 
 struct Node {
     parent: Option<usize>,
+    depth: usize,
+    /// Latest non-gone direct child id, maintained incrementally for O(1)
+    /// [`Tree::last`] checks.
+    last_child: Option<usize>,
+    /// Count of [`Status::Running`] nodes in this node's subtree (self
+    /// included), maintained incrementally for O(1) [`Tree::settled`].
+    running_in_subtree: usize,
     labels: Labels,
     status: Status,
     started: Instant,
@@ -119,6 +126,11 @@ pub(crate) struct Tree {
     /// The furthest right the times have ended: later lines, printed or
     /// live, never end left of it.
     column: usize,
+    /// Latest non-gone top-level node id, maintained incrementally for O(1)
+    /// [`Tree::last`] checks.
+    last_live_top: Option<usize>,
+    /// Total [`Status::Running`] steps in the tree.
+    running_count: usize,
 }
 
 /// A run of collapsed steps in the live tree: its first step, how many
@@ -179,22 +191,73 @@ pub(crate) fn time(elapsed: Duration) -> String {
     }
 }
 
+/// Decimal digit count of `n` (at least 1).
+fn digits(n: u64) -> usize {
+    n.checked_ilog10().map_or(1, |p| p as usize + 1)
+}
+
+/// Display width of [`time(elapsed)`] without allocating a string.
+fn time_width(elapsed: Duration) -> usize {
+    let secs = elapsed.as_secs();
+    let (minute, hour, day) = (60, 60 * 60, 24 * 60 * 60);
+    if secs < minute {
+        // "{secs}.{tenths}s"
+        return digits(secs) + 3;
+    }
+    let (major, minor) = if secs < hour {
+        (secs / minute, secs % minute)
+    } else if secs < day {
+        (secs / hour, secs / minute % 60)
+    } else {
+        (secs / day, secs / hour % 24)
+    };
+    if minor > 0 {
+        // "{major}{u} {minor}{u}"
+        digits(major) + 1 + 1 + digits(minor) + 1
+    } else {
+        // "{major}{u}"
+        digits(major) + 1
+    }
+}
+
 impl Tree {
     /// Start a step under `parent` (none: at the top).
     pub fn add(&mut self, parent: Option<usize>, labels: Labels, now: Instant) -> usize {
         let id = self.nodes.len();
+        let depth = parent.map_or(0, |p| self.nodes[p].depth + 1);
         let at = match parent {
-            Some(p) => self
-                .order
-                .iter()
-                .rposition(|&n| n == p || self.descends(n, p))
-                .map_or(self.order.len(), |last| last + 1),
+            Some(p) => {
+                let parent_depth = self.nodes[p].depth;
+                self.order
+                    .iter()
+                    .position(|&n| n == p)
+                    .map_or(self.order.len(), |pos| {
+                        pos + 1
+                            + self.order[pos + 1..]
+                                .iter()
+                                .take_while(|&&n| self.nodes[n].depth > parent_depth)
+                                .count()
+                    })
+            }
             None => self.order.len(),
         };
         self.order.insert(at, id);
         self.holding |= labels.transient;
+        match parent {
+            Some(p) => self.nodes[p].last_child = Some(id),
+            None => self.last_live_top = Some(id),
+        }
+        let mut ancestor = parent;
+        while let Some(p) = ancestor {
+            self.nodes[p].running_in_subtree += 1;
+            ancestor = self.nodes[p].parent;
+        }
+        self.running_count += 1;
         self.nodes.push(Node {
             parent,
+            depth,
+            last_child: None,
+            running_in_subtree: 1,
             labels,
             status: Status::Running,
             started: now,
@@ -208,16 +271,9 @@ impl Tree {
         id
     }
 
-    /// Whether step `id` is under `ancestor`, at any depth.
-    fn descends(&self, id: usize, ancestor: usize) -> bool {
-        let mut at = self.nodes[id].parent;
-        while let Some(p) = at {
-            if p == ancestor {
-                return true;
-            }
-            at = self.nodes[p].parent;
-        }
-        false
+    /// Whether any step in the tree is still running.
+    pub fn has_running(&self) -> bool {
+        self.running_count > 0
     }
 
     /// The newest top-level step, if a step has started.
@@ -279,13 +335,22 @@ impl Tree {
 
     /// End step `id`, once: a later ending is ignored.
     pub fn finish(&mut self, id: usize, status: Status, now: Instant) {
-        let node = &mut self.nodes[id];
-        if node.status != Status::Running {
+        debug_assert_ne!(status, Status::Running, "finish requires a terminal status");
+        if self.nodes[id].status != Status::Running {
             return;
         }
-        node.status = status;
-        node.elapsed = Some(now.duration_since(node.started));
+        {
+            let node = &mut self.nodes[id];
+            node.status = status;
+            node.elapsed = Some(now.duration_since(node.started));
+        }
         self.failed |= status != Status::Done;
+        self.running_count -= 1;
+        let mut at = Some(id);
+        while let Some(n) = at {
+            self.nodes[n].running_in_subtree -= 1;
+            at = self.nodes[n].parent;
+        }
     }
 
     /// Whether step `id` or a step above it is transient: a run whose
@@ -332,6 +397,19 @@ impl Tree {
         }
         let nodes = &self.nodes;
         self.order.retain(|&n| !nodes[n].gone);
+        self.last_live_top = None;
+        for node in &mut self.nodes {
+            node.last_child = None;
+        }
+        for id in 0..self.nodes.len() {
+            if self.nodes[id].gone {
+                continue;
+            }
+            match self.nodes[id].parent {
+                Some(p) => self.nodes[p].last_child = Some(id),
+                None => self.last_live_top = Some(id),
+            }
+        }
     }
 
     /// Whether `id` is its parent's last child, once known: a later sibling
@@ -341,10 +419,11 @@ impl Tree {
     /// go only shapes the live area.
     fn last(&self, id: usize) -> Option<bool> {
         let parent = self.nodes[id].parent;
-        if self.nodes[id + 1..]
-            .iter()
-            .any(|n| n.parent == parent && !n.gone)
-        {
+        let last_sibling = match parent {
+            Some(p) => self.nodes[p].last_child,
+            None => self.last_live_top,
+        };
+        if last_sibling != Some(id) {
             return Some(false);
         }
         let parent_done = match parent {
@@ -464,6 +543,46 @@ impl Tree {
         }
     }
 
+    /// Natural display width of step `id`'s line (`lead + left + GAP + right`)
+    /// without allocating its formatted strings.
+    fn step_width(&self, id: usize, d: &Draw) -> usize {
+        let node = &self.nodes[id];
+        // Each ancestor skip ("│   " / "    ") and the step's own branch
+        // ("├── " / "╰── ") is 4 columns wide.
+        let lead = (node.depth + 1) * 4;
+        let label = match node.status {
+            Status::Done => node.labels.done.as_str(),
+            Status::Failed => node
+                .labels
+                .failure
+                .as_deref()
+                .unwrap_or(&node.labels.running),
+            Status::Running | Status::Interrupted | Status::Stopped | Status::SubStepFailed => {
+                node.labels.running.as_str()
+            }
+        };
+        // Status glyph (1 col) + space (1 col) + label.
+        let left = 2 + width(label);
+        let elapsed = node
+            .elapsed
+            .unwrap_or_else(|| d.now.duration_since(node.started));
+        let shown = time_width(elapsed);
+        let right = match node.status {
+            Status::Running | Status::Done => shown,
+            // "{reason} · {shown}": " · " is 3 display columns.
+            Status::Failed => node
+                .reason
+                .as_deref()
+                .map_or(shown, |reason| width(reason) + 3 + shown),
+            // "interrupted · " (14 cols), "stopped · " (10 cols),
+            // "sub-step failed · " (18 cols), matching `parts`.
+            Status::Interrupted => 14 + shown,
+            Status::Stopped => 10 + shown,
+            Status::SubStepFailed => 18 + shown,
+        };
+        lead + left + GAP + right
+    }
+
     /// Where the times of the steps not yet printed end: one column, past
     /// every one's whole line, so no label is cut while the screen has
     /// room (decision 11); at least `COLUMN`, never left of where times
@@ -475,10 +594,7 @@ impl Tree {
     fn column(&self, d: &Draw) -> usize {
         let needed = self.order[self.printed..]
             .iter()
-            .map(|&id| {
-                let p = self.parts(id, d);
-                width(&p.lead) + width(&p.left) + GAP + width(&p.right)
-            })
+            .map(|&id| self.step_width(id, d))
             .max()
             .unwrap_or(0);
         needed.max(self.column).max(COLUMN).min(d.width)
@@ -487,7 +603,7 @@ impl Tree {
     /// Lines under `id`: its notices (bullets: `›` info, orange `!`
     /// warning), then its newest output lines while it runs, or kept after
     /// a failure or an interruption.
-    fn under(&self, id: usize, d: &Draw, live: bool) -> Vec<String> {
+    fn under(&self, id: usize, d: &Draw, live: bool, tail_shown: usize) -> Vec<String> {
         let node = &self.nodes[id];
         let lead_text = format!("{}{}", self.indent(id), self.skip(id));
         let lead = d.paint(Role::Faint, &lead_text);
@@ -546,7 +662,7 @@ impl Tree {
             }
         }
         let shown = match node.status {
-            Status::Running => self.tail_shown(d.rows),
+            Status::Running => tail_shown,
             Status::Failed => KEPT,
             Status::Interrupted => TAIL,
             _ => 0,
@@ -590,15 +706,45 @@ impl Tree {
         (rows / 2 / running).clamp(1, TAIL)
     }
 
+    /// How many lines step `id` takes in the live tree (its own line plus
+    /// what hangs under it), without allocating any strings.
+    fn live_line_count(&self, id: usize, notice_cap: usize, tail_shown: usize) -> usize {
+        let node = &self.nodes[id];
+        let hidden = node.notices.len().saturating_sub(notice_cap);
+        let notices = usize::from(hidden > 0) + (node.notices.len() - hidden);
+        let error = if node.status == Status::Failed {
+            node.error.len()
+        } else {
+            0
+        };
+        let shown = match node.status {
+            Status::Running => tail_shown,
+            Status::Failed => KEPT,
+            Status::Interrupted => TAIL,
+            _ => 0,
+        };
+        let tail = node.tail.len().min(shown);
+        let pointer = usize::from(node.status == Status::Failed && self.pointer.is_some());
+        1 + notices + error + tail + pointer
+    }
+
     /// Whether `id` and everything under it have ended.
     fn settled(&self, id: usize) -> bool {
-        self.nodes[id].status != Status::Running
-            && self
-                .nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.parent == Some(id))
-                .all(|(child, _)| self.settled(child))
+        self.nodes[id].running_in_subtree == 0
+    }
+
+    /// Take printable lines and build the live area in one pass, sharing the
+    /// computed time column.
+    pub fn frame(&mut self, d: &Draw) -> (Vec<String>, Vec<String>) {
+        let column = self.column(d);
+        self.column = self.column.max(column);
+        let printed = self.take_printable_with_column(d, column);
+        let live = if self.printed == self.order.len() {
+            Vec::new()
+        } else {
+            self.live_with_column(d, column)
+        };
+        (printed, live)
     }
 
     /// Take the lines that can be printed for good, in tree order: none
@@ -606,26 +752,30 @@ impl Tree {
     /// once, every line in one column, the column over every step; and
     /// at the end it is known which transient steps stay, decision 12).
     pub fn take_printable(&mut self, d: &Draw) -> Vec<String> {
-        let mut out = Vec::new();
         let column = self.column(d);
         // The furthest right so far, kept, so the live area never moves
         // left (decision 11).
         self.column = self.column.max(column);
+        self.take_printable_with_column(d, column)
+    }
+
+    fn take_printable_with_column(&mut self, d: &Draw, column: usize) -> Vec<String> {
+        let mut out = Vec::new();
         if !self.ended {
             return out;
         }
         let mut printed = self.printed;
+        let tail_shown = self.tail_shown(d.rows);
         // A bounded loop over the steps not yet printed.
         for &next in &self.order[self.printed..] {
             if !self.settled(next) || self.last(next).is_none() {
                 break;
             }
             out.push(self.line(next, d, column));
-            out.extend(self.under(next, d, false));
+            out.extend(self.under(next, d, false, tail_shown));
             printed += 1;
         }
         self.printed = printed;
-        self.column = self.column.max(column);
         out
     }
 
@@ -647,17 +797,21 @@ impl Tree {
     /// height"
     /// (<https://docs.rs/ratatui/0.30.2/ratatui/enum.Viewport.html#variant.Inline>).
     /// What to collapse is the tree's own rule.
+    #[cfg(test)]
     pub fn live(&self, d: &Draw) -> Vec<String> {
         let column = self.column(d);
-        let steps: Vec<(usize, Vec<String>)> = self.order[self.printed..]
+        self.live_with_column(d, column)
+    }
+
+    fn live_with_column(&self, d: &Draw, column: usize) -> Vec<String> {
+        let unprinted = &self.order[self.printed..];
+        let notice_cap = (d.rows / 4).clamp(1, TAIL);
+        let tail_shown = self.tail_shown(d.rows);
+        let counts: Vec<usize> = unprinted
             .iter()
-            .map(|&id| {
-                let mut lines = vec![self.line(id, d, column)];
-                lines.extend(self.under(id, d, true));
-                (id, lines)
-            })
+            .map(|&id| self.live_line_count(id, notice_cap, tail_shown))
             .collect();
-        let mut height: usize = steps.iter().map(|(_, lines)| lines.len()).sum();
+        let mut height: usize = counts.iter().sum();
         // Collapse settled steps from the top until the tree fits, each
         // with its whole subtree (settled too, and right after it in tree
         // order). A step joins the run of collapsed steps just above it
@@ -666,10 +820,10 @@ impl Tree {
         // it starts a run of its own, one "… N finished" line, which also
         // says how many of them failed (Task 57, plan decision 35).
         let mut runs: Vec<Run> = Vec::new();
-        let mut collapsed = vec![false; steps.len()];
+        let mut collapsed = vec![false; unprinted.len()];
         let mut i = 0;
-        while i < steps.len() && height > d.rows {
-            let id = steps[i].0;
+        while i < unprinted.len() && height > d.rows {
+            let id = unprinted[i];
             if !self.settled(id) {
                 i += 1;
                 continue;
@@ -687,17 +841,18 @@ impl Tree {
                 });
                 height += 1;
             }
+            let depth = self.nodes[id].depth;
             let end = i
                 + 1
-                + steps[i + 1..]
+                + unprinted[i + 1..]
                     .iter()
-                    .take_while(|(below, _)| self.descends(*below, id))
+                    .take_while(|&&below| self.nodes[below].depth > depth)
                     .count();
             let mut failed = 0;
-            for (j, (step, lines)) in steps.iter().enumerate().take(end).skip(i) {
+            for j in i..end {
                 collapsed[j] = true;
-                height -= lines.len();
-                failed += usize::from(self.nodes[*step].status == Status::Failed);
+                height -= counts[j];
+                failed += usize::from(self.nodes[unprinted[j]].status == Status::Failed);
             }
             if let Some(run) = runs.last_mut() {
                 run.steps += end - i;
@@ -706,10 +861,11 @@ impl Tree {
             i = end;
         }
         let mut runs = runs.into_iter();
-        let mut out = Vec::new();
-        for (i, (id, lines)) in steps.into_iter().enumerate() {
+        let mut out = Vec::with_capacity(height);
+        for (i, &id) in unprinted.iter().enumerate() {
             if !collapsed[i] {
-                out.extend(lines);
+                out.push(self.line(id, d, column));
+                out.extend(self.under(id, d, true, tail_shown));
             } else if let Some(&Run {
                 head,
                 steps: count,
@@ -2066,5 +2222,93 @@ mod tests {
         │   ├── ✓ c4 done                                             0.0s
         │   ├── ⠋ D                                                   1.0s
         ");
+    }
+
+    /// `step_width` and `time_width` agree with formatting `parts` across
+    /// every status, duration unit, reason and nesting depth.
+    #[test]
+    fn step_width_matches_formatted_parts() {
+        let theme = plain();
+        let t0 = Instant::now();
+        for secs_elapsed in [
+            0, 5, 10, 59, 60, 65, 600, 3599, 3600, 3660, 36_000, 86_400, 90_000, 864_000,
+        ] {
+            let dur = Duration::from_secs(secs_elapsed) + Duration::from_millis(400);
+            assert_eq!(time_width(dur), width(&time(dur)), "{secs_elapsed}s");
+        }
+        let mut tree = Tree::default();
+        let root = tree.add(None, Labels::new("Root running", "Root done"), t0);
+        let done = tree.add(Some(root), Labels::new("Done run", "Done label"), t0);
+        let failed = tree.add(
+            Some(root),
+            Labels::new("Fail run", "Fail done").failure("Fail label"),
+            t0,
+        );
+        let failed_plain = tree.add(Some(done), Labels::new("Fail2", "Fail2 done"), t0);
+        let interrupted = tree.add(Some(root), Labels::new("Int run", "Int done"), t0);
+        let stopped = tree.add(Some(root), Labels::new("Stop run", "Stop done"), t0);
+        let sub = tree.add(Some(root), Labels::new("Sub run", "Sub done"), t0);
+        tree.finish(done, Status::Done, t0 + Duration::from_secs(62));
+        tree.set_reason(failed, Some("exit 3".to_owned()));
+        tree.finish(failed, Status::Failed, t0 + Duration::from_hours(1));
+        tree.finish(failed_plain, Status::Failed, t0 + Duration::from_secs(12));
+        tree.finish(
+            interrupted,
+            Status::Interrupted,
+            t0 + Duration::from_secs(9),
+        );
+        tree.finish(stopped, Status::Stopped, t0 + Duration::from_hours(25));
+        tree.finish(sub, Status::SubStepFailed, t0 + Duration::from_mins(2));
+        let d = draw(&theme, t0 + Duration::from_secs(5));
+        for id in 0..tree.nodes.len() {
+            let p = tree.parts(id, &d);
+            let formatted = width(&p.lead) + width(&p.left) + GAP + width(&p.right);
+            assert_eq!(tree.step_width(id, &d), formatted, "node {id}");
+        }
+    }
+
+    /// `live_line_count` matches `1 + under(..., true, tail_shown).len()`
+    /// across every status, notice cap (with and without hidden notices),
+    /// error lines, output tails, and log pointer presence.
+    #[test]
+    fn live_line_count_matches_under_len() {
+        let theme = plain();
+        let t0 = Instant::now();
+        for pointer in [None, Some("/tmp/run.log".to_owned())] {
+            let mut tree = Tree::default();
+            tree.set_pointer(pointer.clone());
+            let running = tree.add(None, Labels::new("Run", "Run done"), t0);
+            for i in 0..5 {
+                tree.notice(running, i % 2 == 0, format!("note {i}"));
+                tree.output(running, format!("out {i}"));
+            }
+            let done = tree.add(None, Labels::new("Done", "Done"), t0);
+            tree.notice(done, false, "one");
+            tree.output(done, "dropped tail");
+            tree.finish(done, Status::Done, t0);
+            let failed = tree.add(None, Labels::new("Fail", "Fail"), t0);
+            tree.set_error(failed, vec!["err 1".to_owned(), "err 2".to_owned()]);
+            for i in 0..12 {
+                tree.output(failed, format!("f {i}"));
+            }
+            tree.finish(failed, Status::Failed, t0);
+            let interrupted = tree.add(None, Labels::new("Int", "Int"), t0);
+            for i in 0..10 {
+                tree.output(interrupted, format!("i {i}"));
+            }
+            tree.finish(interrupted, Status::Interrupted, t0);
+            let mut d = draw(&theme, t0);
+            d.rows = 12;
+            let notice_cap = (d.rows / 4).clamp(1, TAIL);
+            let tail_shown = tree.tail_shown(d.rows);
+            for id in 0..tree.nodes.len() {
+                let actual = 1 + tree.under(id, &d, true, tail_shown).len();
+                assert_eq!(
+                    tree.live_line_count(id, notice_cap, tail_shown),
+                    actual,
+                    "pointer={pointer:?} node={id}"
+                );
+            }
+        }
     }
 }
