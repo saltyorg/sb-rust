@@ -266,8 +266,10 @@ grep -Fq "Setup command failed" "$d/stderr" || fail "setup-fails: $(cat "$d/stde
 # their arguments and print what the case gives them, then exit with the
 # case's status for that source (0 by default; a transfer that breaks
 # after part of the body arrived prints it and exits non-zero, as curl's
-# 18 and wget's 4 do). The bodies are files, $dir/proxy.body and
-# $dir/github.body, which a case can replace.
+# 18 and wget's 4 do; a failing one says so on stderr, as curl -sS and
+# wget -nv do).
+# The bodies are files, $dir/proxy.body and $dir/github.body, which a
+# case can replace.
 # An invented asset digest: `sha256:` and the SHA-256 of the text `$1`.
 digest_of() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"; }
 # A release's JSON object: tag `$1`, its beta and stable assets (the beta
@@ -295,8 +297,8 @@ stub_fetch() {
 #!/usr/bin/env bash
 printf '%s\n' "$name \$*" >>'$dir/fetches'
 case "\$*" in
-  *svm.saltbox.dev*) cat '$dir/proxy.body'; exit ${4:-0} ;;
-  *api.github.com*) cat '$dir/github.body'; exit ${5:-0} ;;
+  *svm.saltbox.dev*) cat '$dir/proxy.body'; [[ ${4:-0} == 0 ]] || echo "$name: (${4:-0}) the proxy broke" >&2; exit ${4:-0} ;;
+  *api.github.com*) cat '$dir/github.body'; [[ ${5:-0} == 0 ]] || echo "$name: (${5:-0}) GitHub broke" >&2; exit ${5:-0} ;;
   *) exit 22 ;;
 esac
 EOF
@@ -396,6 +398,23 @@ for tool in curl wget; do
   stub_fetch "$d" '' '' 22 22
   [[ $(latest_in "$d" "$tool" false) == 1 ]] || fail "tag-fail-both-$tool: stdout '$(cat "$d/stdout")'"
   [[ $(wc -l <"$d/fetches") == 2 ]] || fail "tag-fail-both-$tool: $(cat "$d/fetches")"
+  # Each tool's own error is in the failure, -v or not.
+  grep -Fq "SVM proxy: $tool: (22) the proxy broke" "$d/stderr" || fail "tag-fail-both-$tool: $(cat "$d/stderr")"
+  grep -Fq "GitHub API: $tool: (22) GitHub broke" "$d/stderr" || fail "tag-fail-both-$tool: $(cat "$d/stderr")"
+  # A tool that fails without a word: its exit status.
+  d=$(world "tag-fail-silent-$tool" 24.04)
+  mkdir "$d/bin"
+  printf '#!/bin/sh\nexit 4\n' >"$d/bin/$tool"
+  chmod +x "$d/bin/$tool"
+  [[ $(latest_in "$d" "$tool" false) == 1 ]] || fail "tag-fail-silent-$tool: stdout '$(cat "$d/stdout")'"
+  grep -Fq "GitHub API: $tool exited with status 4" "$d/stderr" || fail "tag-fail-silent-$tool: $(cat "$d/stderr")"
+  # A proxy that fails while GitHub answers: its error with -v only.
+  d=$(world "tag-proxy-error-$tool" 24.04)
+  stub_fetch "$d" '' "$(release_json v1.0.3)" 22
+  [[ $(latest_in "$d" "$tool" false) == 0 ]] || fail "tag-proxy-error-$tool: $(cat "$d/stderr")"
+  ! grep -Fq "the proxy broke" "$d/stderr" || fail "tag-proxy-error-$tool: $(cat "$d/stderr")"
+  [[ $(VERBOSE_MODE=true latest_in "$d" "$tool" false) == 0 ]] || fail "tag-proxy-error-$tool -v: $(cat "$d/stderr")"
+  grep -Fq "SVM proxy: $tool: (22) the proxy broke" "$d/stderr" || fail "tag-proxy-error-$tool -v: $(cat "$d/stderr")"
   # Both answering with an empty body: exit 1.
   d=$(world "tag-empty-both-$tool" 24.04)
   stub_fetch "$d" '' ''
@@ -451,6 +470,13 @@ for case in none null short other; do
   grep -Fq "Release v1.2.3 has no SHA-256 digest for sb_linux_amd64" "$d/stderr" || fail "digest-$case: $(cat "$d/stderr")"
   [[ $(wc -l <"$d/fetches") == 2 ]] || fail "digest-$case: GitHub not asked: $(cat "$d/fetches")"
 done
+# A proxy answer without a digest, and GitHub failing: the refusal names
+# GitHub's error too.
+d=$(world digest-github-fails 24.04)
+stub_fetch "$d" '{"tag_name":"v1.2.3","assets":[]}' '' 0 22
+[[ $(latest_in "$d" curl false) == 1 ]] || fail "digest-github-fails: stdout '$(cat "$d/stdout")'"
+grep -Fq "has no SHA-256 digest" "$d/stderr" || fail "digest-github-fails: $(cat "$d/stderr")"
+grep -Fq "GitHub API: curl: (22) GitHub broke" "$d/stderr" || fail "digest-github-fails: $(cat "$d/stderr")"
 # A proxy answer without a usable digest is not taken: GitHub is asked,
 # as for an empty answer, and its release is used.
 d=$(world digest-fallback 24.04)

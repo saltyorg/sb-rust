@@ -1891,7 +1891,9 @@ sb-go's `install.sh` plus `-b` (decided.md G-Q5):
   transfer fails, gives no tag or gives no usable digest (a transfer
   that breaks after part of the body arrived is a failure, its partial
   body never parsed), exit 1 when neither gives one (the maintainer,
-  2026-12-13); the download from
+  2026-12-13), naming each failed transfer's own error (curl's or
+  wget's), the proxy's also with `-v` when GitHub then answers
+  (2026-12-17); the download from
   `https://github.com/saltyorg/<repo>/releases/download/<tag>/<asset>`
   only (decided.md D-Q2), retried, then the size check, the download's
   SHA-256 against the release asset's `digest` from the same release

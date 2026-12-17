@@ -122,6 +122,10 @@ are tagged `X.Y.Z-rc.N`.
 - **A second Ctrl-C during `sb bench`'s speed test** ends the Speedtest
   program and removes its temporary `/tmp/sb-bench-*` directory; both
   were left behind.
+- **The install script names why it couldn't get the latest release:**
+  curl's or wget's error for the proxy and for GitHub,
+  where it only said both failed. With `-v` it also shows the proxy's
+  error when GitHub then answers.
 
 ## [1.0.0] - 2026-12-15
 

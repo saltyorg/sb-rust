@@ -227,14 +227,16 @@ check_dependencies() {
 # is documented for recursive retrieval only
 # (https://www.gnu.org/software/wget/manual/wget.html#Recursive-Accept_002fReject-Options),
 # so with wget a redirect's scheme isn't checked; curl is used whenever
-# it is there.
+# it is there. A failure's cause goes to stderr: wget's -nv keeps it,
+# where -q drops it
+# (https://www.gnu.org/software/wget/manual/wget.html#Logging-and-Input-File-Options).
 fetch() {
   local url="$1"
   if [[ ${DOWNLOAD_TOOL} == curl ]]; then
     curl --proto =https --proto-redir =https -sSfL \
       --connect-timeout "${CONNECT_TIMEOUT}" --max-time "${METADATA_TIMEOUT}" "${url}" </dev/null
   else
-    wget --https-only -qO- --timeout="${METADATA_TIMEOUT}" --tries=1 "${url}" </dev/null
+    wget --https-only -nv -O- --timeout="${METADATA_TIMEOUT}" --tries=1 "${url}" </dev/null
   fi
 }
 
@@ -316,10 +318,25 @@ highest_release() {
 # `url`'s body, as `<tag> <digest>`, or a failure. The body is read whole
 # and its fetch's status checked before it is parsed: a transfer that
 # breaks after part of the body arrived fails, its partial body dropped
-# (a cut-off release list can hold only older tags).
+# (a cut-off release list can hold only older tags). A failed fetch
+# prints the tool's own error instead (DNS, TLS, a timeout, an HTTP
+# status), or its exit status when it gave none, for the caller's
+# messages. Its stderr is kept meanwhile in a file in TEMP_DIR, which the
+# EXIT trap removes after a Ctrl-C too.
 release_from() { # url pick
-  local body
-  body=$(fetch "$1" 2>/dev/null) || return 1
+  local body errors status=0
+  errors=$(mktemp -p "${TEMP_DIR:-${TMPDIR:-/tmp}}") || return 1
+  body=$(fetch "$1" 2>"${errors}") || status=$?
+  if [[ ${status} != 0 ]]; then
+    if [[ -s ${errors} ]]; then
+      cat -- "${errors}"
+    else
+      printf '%s exited with status %s\n' "${DOWNLOAD_TOOL}" "${status}"
+    fi
+    rm -f -- "${errors}"
+    return 1
+  fi
+  rm -f -- "${errors}"
   "$2" <<<"${body}"
 }
 
@@ -336,8 +353,12 @@ get_latest_version() {
     github_api_url="https://api.github.com/repos/${GITHUB_REPO}/releases"
     pick=highest_release
   fi
-  local fallback=""
-  release=$(release_from "https://svm.saltbox.dev/version?url=${github_api_url}" "${pick}") || release=""
+  local fallback="" proxy_error="" github_error=""
+  # A failed fetch's error is shown with -v, and on the final failure.
+  if ! release=$(release_from "https://svm.saltbox.dev/version?url=${github_api_url}" "${pick}"); then
+    proxy_error=${release}
+    release=""
+  fi
   # An answer without a usable digest is asked of GitHub too, as no
   # answer is; GitHub's is taken when it has one.
   if [[ -z ${release} || ${release##* } == - ]]; then
@@ -346,17 +367,24 @@ get_latest_version() {
     else
       log_warn "SVM proxy's answer has no SHA-256 digest, falling back to GitHub API"
     fi
-    fallback=$(release_from "${github_api_url}" "${pick}") || fallback=""
+    if ! fallback=$(release_from "${github_api_url}" "${pick}"); then
+      github_error=${fallback}
+      fallback=""
+    fi
     [[ -z ${fallback} ]] || release="${fallback}"
     if [[ -z ${release} ]]; then
       log_error "Failed to fetch latest release version from both SVM and GitHub API"
+      [[ -z ${proxy_error} ]] || log_error "SVM proxy: ${proxy_error}"
+      [[ -z ${github_error} ]] || log_error "GitHub API: ${github_error}"
       exit 1
     fi
+    [[ -z ${proxy_error} ]] || log_detail "SVM proxy: ${proxy_error}"
   fi
   read -r version digest <<<"${release}"
   if [[ ${digest} == - ]]; then
     log_error "Release ${version} has no SHA-256 digest for $(asset_name)"
     log_error "Its download can't be verified, so it isn't installed"
+    [[ -z ${github_error} ]] || log_error "GitHub API: ${github_error}"
     exit 1
   fi
   echo "${version} ${digest}"
