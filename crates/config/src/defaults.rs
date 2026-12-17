@@ -40,7 +40,7 @@ use crate::run::File;
 /// terminal. A link isn't followed anywhere on its path, the last part
 /// included ([`READ_RESOLVE`]'s `NO_SYMLINKS`). Constants, as
 /// `facts::session`'s flags.
-const READ_FLAGS: OFlags = OFlags::RDONLY
+pub(crate) const READ_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOCTTY);

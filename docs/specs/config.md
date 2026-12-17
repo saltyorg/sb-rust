@@ -425,7 +425,9 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   `/etc/zoneinfo`, in that order, each file read up to 10 MB (Go's
   limit) and parsed with jiff's `TimeZone::tzif`. The first place
   holding a valid TZif file of that name wins; a missing file, a
-  directory, a larger file or one that isn't TZif moves on to the next;
+  directory, a FIFO or anything else that isn't a regular file (opened
+  without blocking, a link followed as Go follows it), a larger file or
+  one that isn't TZif moves on to the next;
   the name is invalid only when none has one), `cron_time`,
   `rclone_template` (dropbox/google/sftp/nfs in any case, or an absolute
   path that must exist), `ssh_key_or_url`,

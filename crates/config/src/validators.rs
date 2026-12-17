@@ -81,14 +81,22 @@ impl Saltbox {
     }
 }
 
-/// Whether `path` is a `TZif` file of at most 10 MB.
+/// Whether `path` is a `TZif` file of at most 10 MB: a regular file,
+/// opened without blocking on a FIFO (`O_NONBLOCK`) or taking a terminal
+/// (`O_NOCTTY`) and checked on the handle (rustix's `open`,
+/// <https://docs.rs/rustix/1.1.6/rustix/fs/fn.open.html>); a link is
+/// followed, as Go's `LoadLocation` follows it.
 fn zone_file(path: &Path, name: &str) -> bool {
-    let Ok(file) = std::fs::File::open(path) else {
+    let Ok(fd) = rustix::fs::open(path, crate::defaults::READ_FLAGS, rustix::fs::Mode::empty())
+    else {
         return false;
     };
+    let file = std::fs::File::from(fd);
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
     let mut data = Vec::new();
-    // A directory opens but doesn't read; one byte past the limit says
-    // the file is too big.
+    // One byte past the limit says the file is too big.
     if file.take(MAX_ZONE_FILE + 1).read_to_end(&mut data).is_err()
         || data.len() as u64 > MAX_ZONE_FILE
     {
@@ -1110,6 +1118,38 @@ mod tests {
             timezone(dirs, "zone.tab"),
             Verdict::Invalid("invalid timezone: zone.tab".into())
         );
+    }
+
+    /// A FIFO where a zone is looked for moves on to the next place
+    /// without blocking; a link to a zone file is followed, as Go's
+    /// `LoadLocation` follows it.
+    #[test]
+    fn a_fifo_zone_moves_on_without_blocking_and_a_link_is_followed() {
+        let first = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(first.path().join("Europe")).expect("dir");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            first.path().join("Europe/Paris"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .expect("mkfifo");
+        let second = tempfile::tempdir().expect("temp dir");
+        let second = zoneinfo_with(second.path(), "Europe/Paris");
+        std::os::unix::fs::symlink("Paris", second.join("Europe/Lisbon")).expect("link");
+        let dirs = vec![first.path().to_path_buf(), second];
+        let (sent, received) = std::sync::mpsc::channel();
+        let _checker = std::thread::spawn(move || {
+            let _ = sent.send([
+                timezone(dirs.clone(), "Europe/Paris"),
+                timezone(dirs, "Europe/Lisbon"),
+            ]);
+        });
+        let verdicts = received
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the check ended without blocking");
+        assert_eq!(verdicts, [Verdict::Valid, Verdict::Valid]);
     }
 
     /// The places: `ZONEINFO` when it names a directory, then Go's four.
