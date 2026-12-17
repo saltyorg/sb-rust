@@ -1,6 +1,6 @@
 {
     "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-    "description": "sb-rust's dependency updates (ADR-026): patch updates of ordinary crates automerge once CI passes; minor and major updates, the exact pins (ADR-001), the toolchain, the build image and every value outside Cargo always open a PR for review.",
+    "description": "sb-rust's dependency updates (ADR-043): patch updates of ordinary crates automerge once CI passes; minor and major updates, the exact pins (ADR-001), the toolchain, the build image and every value outside Cargo always open a PR for review.",
     "extends": [
         "config:recommended",
         "helpers:pinGitHubActionDigests",
@@ -243,7 +243,7 @@
             "automerge": false
         },
         {
-            "description": "No update of an action's version inputs (the github-actions manager's uses-with dep type): install-action's tool lists move with CONSTRAINTS.md's Tools rows through the custom regex managers; setup-node's node is a system package with a major rule that isn't tracked (ADR-026); the Python actions/setup-python provides (ci.yml, release.yml) is diff-cover's and check-jsonschema's, also named by scripts/install-diff-cover.sh and scripts/install-check-jsonschema.sh (`--python 3.12`) and their locks' headers (`--python-version=3.12`), so it moves by hand with them, never alone, and setup-python takes the newest 3.12 patch release on each run",
+            "description": "No update of an action's version inputs (the github-actions manager's uses-with dep type): install-action's tool lists move with CONSTRAINTS.md's Tools rows through the custom regex managers; setup-node's node is a system package with a major rule that isn't tracked (ADR-043); the Python actions/setup-python provides (ci.yml, release.yml) is diff-cover's and check-jsonschema's, also named by scripts/install-diff-cover.sh and scripts/install-check-jsonschema.sh (`--python 3.12`) and their locks' headers (`--python-version=3.12`), so it moves by hand with them, never alone, and setup-python takes the newest 3.12 patch release on each run",
             "matchManagers": [
                 "github-actions"
             ],

@@ -1,8 +1,11 @@
-# ADR-026: Renovate, with exact pins never automerged
+# ADR-043: Renovate, with exact pins never automerged
 
 ## Status
 
 Accepted (maintainer, 2026-11-18); amended 2026-11-24 (see Amendments).
+Numbered ADR-026 until 2026-12-17, a number the identical code folding
+ADR also holds; renumbered to ADR-043 so each number names one decision.
+Earlier commits that cite ADR-026 about Renovate mean this ADR.
 The config is written locally for the future `saltyorg/sb-rust`
 repository; nothing is pushed and no repository is created.
 

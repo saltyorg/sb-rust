@@ -7,7 +7,7 @@
 # Pinned by digest (sb-L8): a tag can be moved to another image, a digest
 # can't. It is the multi-architecture index's digest of ubuntu:22.04,
 # which Renovate moves with build/qemu.Dockerfile's beside it, the tag
-# never (ADR-026).
+# never (ADR-043).
 # https://docs.docker.com/reference/dockerfile/#from
 #
 # The packages come from Ubuntu's snapshot of its archive
