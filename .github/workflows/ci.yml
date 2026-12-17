@@ -69,10 +69,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.runner }}
-      # The tools at CONSTRAINTS.md's Tools pins, prebuilt (nextest's own
-      # docs point CI at this action:
-      # https://nexte.st/docs/installation/pre-built-binaries/); check.sh
-      # refuses any other version before a stage runs. `fallback: none`:
+      # The tools at their exact pins here, prebuilt; a tool with a
+      # CONSTRAINTS.md Tools row is at or above its minimum, and check.sh
+      # refuses an older one before a stage runs (nextest's own docs point
+      # CI at this action:
+      # https://nexte.st/docs/installation/pre-built-binaries/). `fallback: none`:
       # the action checks each release archive's SHA-256 from its own
       # manifest, and a tool it has no release for is an error instead of
       # its default fallback, cargo-binstall, unchecked by the action

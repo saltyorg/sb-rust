@@ -2,12 +2,11 @@
 
 ## Status
 
-Accepted (maintainer, 2026-11-18); amended 2026-11-24 (see Amendments).
+Accepted (maintainer, 2026-11-18); amended 2026-11-24, 2026-12-15 and
+2026-12-17 (see Amendments).
 Numbered ADR-026 until 2026-12-17, a number the identical code folding
 ADR also holds; renumbered to ADR-043 so each number names one decision.
 Earlier commits that cite ADR-026 about Renovate mean this ADR.
-The config is written locally for the future `saltyorg/sb-rust`
-repository; nothing is pushed and no repository is created.
 
 ## Date
 
@@ -151,3 +150,15 @@ Both are the maintainer's to do when the repository is created.
   is a build image under item 2: its tag never moves, as its check runs
   the aarch64 binary on the oldest supported release's arm64 glibc
   (ADR-020), and its digest is still followed.
+- 2026-12-17 (the maintainer: the Tools rows are fixed floors): since
+  ADR-040 the Tools rows are `minimum` rules for local tools, while the
+  workflows keep exact pins. Item 4 now tracks only the workflows' pins,
+  the install scripts and the locks; Renovate never edits CONSTRAINTS.md's
+  Tools rows, whose versions are floors raised by hand when the gate
+  needs a newer release. The rows' install text no longer repeats a
+  version that moves (diff-cover's and check-jsonschema's come from their
+  locks, gitleaks' from its install script, zizmor's install has no
+  pin). The gate-tools rule matches the tools by name, and setup-node,
+  which no workflow uses any more, is no longer mentioned. The status no
+  longer describes the config as written for a repository yet to exist:
+  the repository and its CI exist, so the Precondition is met.

@@ -152,7 +152,9 @@ tools that the stage and diff will actually execute). Rule: exact is
 the same version; major, the same major version; minimum, that version or a
 later one. Local tool rules use `minimum` so upgrading host tools does not
 break sibling branches; `.github/workflows/` keeps exact pins for
-deterministic CI (ADR-040). Each cargo tool is read from its actual binary's
+deterministic CI (ADR-040). A row's version is a floor raised by hand
+when the gate needs a newer release; Renovate moves only the workflows'
+pins and the install scripts and locks, never these rows (ADR-043). Each cargo tool is read from its actual binary's
 `--version` on `PATH` (falling back to `cargo install --list` if needed;
 `cross` runs with `rustc`'s sysroot on `PATH` and without `rustup`, so it
 prints its version without syncing a toolchain); gitleaks from `gitleaks
@@ -161,18 +163,18 @@ version`; the others from their `--version`.
 | Tool | Version | Rule | Install |
 |---|---|---|---|
 | cargo-llvm-cov | 0.9.4 | minimum | `cargo install --locked cargo-llvm-cov` (needs the `llvm-tools` component, pinned in `rust-toolchain.toml`) |
-| diff-cover | 12.0.0 | minimum | `scripts/install-diff-cover.sh <venv-dir> <bin-dir>`, which installs `diff-cover==12.0.0` with uv into a virtual environment of its own on Python 3.12 (in CI, actions/setup-python's; on a host with no Python 3.12, uv downloads its own CPython and checks its SHA-256), every package at `scripts/diff-cover/requirements.txt`'s version and hashes (`--require-hashes`, wheels only); the lock is `requirements.in` compiled with the command in its header |
+| diff-cover | 12.0.0 | minimum | `scripts/install-diff-cover.sh <venv-dir> <bin-dir>`, which installs diff-cover at the version its lock pins, with uv into a virtual environment of its own on Python 3.12 (in CI, actions/setup-python's; on a host with no Python 3.12, uv downloads its own CPython and checks its SHA-256), every package at `scripts/diff-cover/requirements.txt`'s version and hashes (`--require-hashes`, wheels only); the lock is `requirements.in` compiled with the command in its header |
 | cargo-mutants | 27.1.0 | minimum | `cargo install --locked cargo-mutants` |
 | cargo-nextest | 0.9.152 | minimum | `cargo install --locked cargo-nextest` (runs the mutation passes' tests, ADR-021, the coverage run and sb's tests on the release binary) |
 | cargo-deny | 0.22.3 | minimum | `cargo install --locked cargo-deny` |
 | hyperfine | 2.0.0 | minimum | `cargo install --locked hyperfine` |
-| gitleaks | 8.30.1 | minimum | `scripts/install-gitleaks.sh <bin-dir>`, which downloads the release's prebuilt linux binary and checks its archive against the SHA-256 the script pins for it beside `GITLEAKS_VERSION` (this row's version) |
-| check-jsonschema | 0.40.0 | minimum | `scripts/install-check-jsonschema.sh <venv-dir> <bin-dir>`, which installs `check-jsonschema==0.40.0` with uv into a virtual environment of its own on Python 3.12 (in CI, actions/setup-python's; on a host with no Python 3.12, uv downloads its own CPython and checks its SHA-256), every package at `scripts/check-jsonschema/requirements.txt`'s version and hashes (`--require-hashes`, wheels only); the lock is `requirements.in` compiled with the command in its header; not under `/tmp`, nor its Python: the schemas' tests run it in the gate's sandbox, whose `/tmp` is its own |
-| zizmor | 1.33.1 | minimum | `uv tool install zizmor==1.33.1` |
+| gitleaks | 8.30.1 | minimum | `scripts/install-gitleaks.sh <bin-dir>`, which downloads the release's prebuilt linux binary and checks its archive against the SHA-256 the script pins for it beside `GITLEAKS_VERSION` (this row's version or a later one) |
+| check-jsonschema | 0.40.0 | minimum | `scripts/install-check-jsonschema.sh <venv-dir> <bin-dir>`, which installs check-jsonschema at the version its lock pins, with uv into a virtual environment of its own on Python 3.12 (in CI, actions/setup-python's; on a host with no Python 3.12, uv downloads its own CPython and checks its SHA-256), every package at `scripts/check-jsonschema/requirements.txt`'s version and hashes (`--require-hashes`, wheels only); the lock is `requirements.in` compiled with the command in its header; not under `/tmp`, nor its Python: the schemas' tests run it in the gate's sandbox, whose `/tmp` is its own |
+| zizmor | 1.33.1 | minimum | `uv tool install zizmor` |
 | jq | 1.6 | minimum | system package (the release scripts and their tests; checked when their step runs) |
 | python3 | 3.10 | minimum | system package (runs `scripts/floor-guard.py`, `scripts/sandbox-exec.py`, the parallel gate tests under `scripts/tests/`, `scripts/check.sh`'s JSON checks, `scripts/release.test.sh`'s HTTP stand-in, `scripts/ci-rehearsal/test_job.py`, `crates/sb/tests/hangup-systemd.sh`'s cargo JSON lookup, `install/install.sh`'s release JSON parser, and sb-ansible's argparse stand-in `crates/ansible/tests/fixtures/argparse-ansible-playbook`; ADR-041, ADR-042) |
 | script (util-linux) | 2.37 | minimum | system package (gives the colour tests a terminal; they use only `-e`, `-q` and `-c`, which Ubuntu 22.04's 2.37.2 has) |
-| cross | 0.2.5 | minimum | `cargo install --locked cross --version 0.2.5` or prebuilt via `install-action` (the production glibc build, in the image `Cross.toml` names, ADR-020) |
+| cross | 0.2.5 | minimum | `cargo install --locked cross` or prebuilt via `install-action` (the production glibc build, in the image `Cross.toml` names, ADR-020) |
 | Docker | 29 | minimum | system package (builds and runs cross's image from `build/Dockerfile`, and the `ubuntu:<release>` containers the binary runs in; the first run pulls them; the CI rehearsal's images and containers, which download what they install) |
 
 ## Images the gate keeps
