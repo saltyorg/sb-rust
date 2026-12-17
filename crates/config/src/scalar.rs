@@ -11,6 +11,8 @@
 //! difference: `!!binary` text stays as written (yaml.v3 decodes the
 //! base64; config spec, differences).
 
+use std::borrow::Cow;
+
 use saphyr::{ScalarStyle, Tag};
 
 /// A scalar's value as yaml.v3 decodes it into Go's `interface{}`.
@@ -135,7 +137,11 @@ fn untagged(text: &str, tag: &str) -> (Resolved, Value) {
             if (tag.is_empty() || tag == "!!timestamp") && is_timestamp(text) {
                 return (Resolved::Timestamp, Value::Timestamp(text.to_string()));
             }
-            let plain = text.replace('_', "");
+            let plain = if text.contains('_') {
+                Cow::Owned(text.replace('_', ""))
+            } else {
+                Cow::Borrowed(text)
+            };
             if let Some(int) = go_parse_int(&plain, true) {
                 return (Resolved::Int, Value::Int(int));
             }
@@ -166,17 +172,12 @@ fn go_parse_int(s: &str, signed: bool) -> Option<i128> {
     } else {
         (false, s)
     };
-    let lower = rest.to_ascii_lowercase();
-    let (radix, digits) = if let Some(d) = lower.strip_prefix("0x") {
-        (16, d)
-    } else if let Some(d) = lower.strip_prefix("0o") {
-        (8, d)
-    } else if let Some(d) = lower.strip_prefix("0b") {
-        (2, d)
-    } else if lower.len() > 1 && lower.starts_with('0') {
-        (8, &lower[1..])
-    } else {
-        (10, lower.as_str())
+    let (radix, digits) = match rest.as_bytes() {
+        [b'0', b'x' | b'X', ..] => (16, &rest[2..]),
+        [b'0', b'o' | b'O', ..] => (8, &rest[2..]),
+        [b'0', b'b' | b'B', ..] => (2, &rest[2..]),
+        [b'0', _, ..] => (8, &rest[1..]),
+        _ => (10, rest),
     };
     // `from_str_radix` takes a sign and refuses nothing empty itself:
     // digits only, then it refuses an empty string.

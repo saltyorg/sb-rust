@@ -35,8 +35,9 @@ pub fn completer(command: fn() -> clap::Command) -> ArgValueCompleter {
         };
         let earlier = earlier_tags(command, &words);
         let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
-        let appdata = config::appdata_path(&config::inventory_path(&root));
-        let sandbox = config::sandbox_dir(std::env::var_os("SB_SANDBOX_DIR"), &appdata);
+        let sandbox = config::sandbox_dir_or(std::env::var_os("SB_SANDBOX_DIR"), || {
+            config::appdata_path(&config::inventory_path(&root))
+        });
         candidates(&cached(&root, &sandbox), &earlier, current)
             .into_iter()
             .map(candidate)

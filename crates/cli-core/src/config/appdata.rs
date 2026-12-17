@@ -106,13 +106,15 @@ impl<'input> Reader<'input> {
                 self.insert(node, frame.anchor, mark)?;
             }
             Event::Scalar(text, style, anchor, tag) => {
-                // The loader's early parse (its default).
-                let node = YamlOwned::from_bare_yaml(Yaml::value_from_cow_and_metadata(
-                    text,
-                    style,
-                    tag.as_ref(),
-                ));
-                self.insert(Some(node), anchor, mark)?;
+                let node = self.needs_scalar(anchor).then(|| {
+                    // The loader's early parse (its default).
+                    YamlOwned::from_bare_yaml(Yaml::value_from_cow_and_metadata(
+                        text,
+                        style,
+                        tag.as_ref(),
+                    ))
+                });
+                self.insert(node, anchor, mark)?;
             }
             Event::Alias(id) => {
                 let node = self.resolve_alias(id, mark);
@@ -123,6 +125,35 @@ impl<'input> Reader<'input> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether an `Event::Scalar` at the current stack position is needed
+    /// by [`Self::insert`]: anchored scalars, anything inside a kept
+    /// collection, mapping keys, or the value of the root mapping's
+    /// [`KEY`]. Every other value in an unkept mapping or sequence is
+    /// discarded, so constructing a `YamlOwned` for it would be wasted work.
+    fn needs_scalar(&self, anchor: usize) -> bool {
+        if anchor > 0 {
+            return true;
+        }
+        let Some(parent) = self.stack.last() else {
+            return false;
+        };
+        if parent.node.is_some() {
+            return true;
+        }
+        let Some((pending, _)) = &parent.key else {
+            return false;
+        };
+        if pending.is_badvalue() {
+            return true;
+        }
+        self.stack.len() == 1
+            && parent
+                .tag
+                .as_ref()
+                .is_none_or(|tag| tag.is_yaml_core_schema())
+            && pending.as_str() == Some(KEY)
     }
 
     /// A collection starts: kept when it is anchored, sits where a key
@@ -313,6 +344,36 @@ mod tests {
         reader.open(false, 3, None, at());
         assert!(reader.stack[2].node.is_some(), "anchored");
         assert!(!reader.stack[2].wants_key(), "a sequence takes no key");
+
+        // `needs_scalar` skips discarded values while keeping keys, anchors,
+        // kept collections, and the root mapping's `server_appdata_path`.
+        let mut reader = Reader::default();
+        assert!(!reader.needs_scalar(0), "unanchored root scalar");
+        assert!(reader.needs_scalar(1), "anchored root scalar");
+        reader.open(false, 0, None, at());
+        assert!(!reader.needs_scalar(0), "unkept sequence item");
+        let mut reader = Reader::default();
+        reader.open(true, 0, None, at());
+        assert!(reader.needs_scalar(0), "mapping key");
+        reader.stack[0].key = Some((YamlOwned::Value(ScalarOwned::String("other".into())), at()));
+        assert!(!reader.needs_scalar(0), "unkept mapping non-KEY value");
+        reader.stack[0].key = Some((YamlOwned::Value(ScalarOwned::String(KEY.into())), at()));
+        assert!(reader.needs_scalar(0), "root mapping KEY value");
+        reader.open(true, 0, None, at());
+        reader.stack[1].key = Some((YamlOwned::Value(ScalarOwned::String(KEY.into())), at()));
+        assert!(!reader.needs_scalar(0), "nested mapping KEY value");
+        let mut tagged = Reader::default();
+        tagged.open(
+            true,
+            0,
+            Some(Cow::Owned(Tag {
+                handle: "!".into(),
+                suffix: "custom".into(),
+            })),
+            at(),
+        );
+        tagged.stack[0].key = Some((YamlOwned::Value(ScalarOwned::String(KEY.into())), at()));
+        assert!(!tagged.needs_scalar(0), "non-core-tagged root KEY value");
     }
 
     /// An alias to no anchor is the loader's `BadValue`; the budget runs

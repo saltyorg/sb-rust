@@ -508,15 +508,18 @@ fn go_value(value: &Node) -> String {
 /// Go's `strings.ToLower`: Rust's, except that `İ` becomes a plain `i`
 /// (Go's single-rune mapping; Rust adds a combining dot).
 fn go_lower(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c == 'İ' {
-                "i".to_string()
-            } else {
-                c.to_lowercase().collect()
-            }
-        })
-        .collect()
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == 'İ' {
+            out.push('i');
+        } else {
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
 }
 
 /// sb-go's `validateWholeNumber` (the `validate_whole_number` validator,

@@ -348,8 +348,7 @@ impl Walk<'_> {
         parent: &Node,
         key_at: (usize, usize),
     ) {
-        if let Some(message) = self.checks(value, rule, parent, secret::is_secret(path, rule.kind))
-        {
+        if let Some(message) = self.checks(value, rule, parent, path) {
             self.issue((value.line, value.column), path, message);
             return;
         }
@@ -422,7 +421,7 @@ impl Walk<'_> {
     }
 
     /// The checks on one value in sb-go's order; the first that fails.
-    fn checks(&mut self, value: &Node, rule: &Rule, parent: &Node, secret: bool) -> Option<String> {
+    fn checks(&mut self, value: &Node, rule: &Rule, parent: &Node, path: &str) -> Option<String> {
         if rule
             .not_equals
             .as_ref()
@@ -484,21 +483,24 @@ impl Walk<'_> {
                 return Some(format!("must match the pattern `{}`", pattern.as_str()));
             }
         }
+        let mut is_secret_cached = None;
+        let mut is_secret =
+            || *is_secret_cached.get_or_insert_with(|| secret::is_secret(path, rule.kind));
         match rule.kind {
             Some(Kind::Number) => {
-                if let Some(message) = whole_number(value, secret) {
+                if let Some(message) = whole_number(value, is_secret()) {
                     return Some(message);
                 }
             }
             Some(Kind::Float) => {
-                if let Some(message) = float(value, secret) {
+                if let Some(message) = float(value, is_secret()) {
                     return Some(message);
                 }
             }
             _ => {}
         }
         if let Some(validator) = rule.kind.and_then(type_validator) {
-            if let Some(message) = self.run(validator, value, parent, secret) {
+            if let Some(message) = self.run(validator, value, parent, is_secret()) {
                 return Some(message);
             }
             if rule.kind == Some(Kind::Password)
@@ -511,7 +513,7 @@ impl Walk<'_> {
             // The credential checks are `field`'s.
             Some(Validator::ValidateCloudflareConfig | Validator::ValidateDockerhubConfig)
             | None => None,
-            Some(validator) => self.run(validator, value, parent, secret),
+            Some(validator) => self.run(validator, value, parent, is_secret()),
         }
     }
 

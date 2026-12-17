@@ -48,6 +48,16 @@ pub fn sandbox_dir(var: Option<OsString>, appdata: &Path) -> PathBuf {
         .map_or_else(|| appdata.join("sandbox"), PathBuf::from)
 }
 
+/// The Sandbox checkout, resolving `appdata` lazily when `var` is unset.
+///
+/// Behaves identically to [`sandbox_dir`], avoiding reading and parsing
+/// the inventory when `SB_SANDBOX_DIR` already names the checkout.
+#[must_use]
+pub fn sandbox_dir_or(var: Option<OsString>, appdata: impl FnOnce() -> PathBuf) -> PathBuf {
+    var.filter(|value| !value.is_empty())
+        .map_or_else(|| appdata().join("sandbox"), PathBuf::from)
+}
+
 /// The Saltbox inventory holding `server_appdata_path` under `root`
 /// (sb-go's `SaltboxInventoryConfigPath`).
 #[must_use]
@@ -317,32 +327,44 @@ fn may_hold_key(text: &str) -> bool {
 /// the line and column in `text`; a deep file whose thread couldn't start,
 /// at its start.
 pub fn inventory_appdata(text: &str) -> Result<Option<String>, yaml::Refusal> {
-    let prepared = yaml::prepare(text)?;
-    let refusal = |err: &saphyr_parser::ScanError| {
-        let marker = prepared.original(err.marker());
-        yaml::Refusal {
-            line: marker.line(),
-            column: marker.col() + 1,
-            message: err.info().to_string(),
-            kind: yaml::Refused::Syntax,
+    match yaml::prepare_into(text, Some(appdata::Reader::default()))? {
+        yaml::FirstPass::Loaded(reader) => reader.finish().map_err(|err| {
+            let marker = err.marker();
+            yaml::Refusal {
+                line: marker.line(),
+                column: marker.col() + 1,
+                message: err.info().to_string(),
+                kind: yaml::Refused::Syntax,
+            }
+        }),
+        yaml::FirstPass::Reload(prepared) => {
+            let refusal = |err: &saphyr_parser::ScanError| {
+                let marker = prepared.original(err.marker());
+                yaml::Refusal {
+                    line: marker.line(),
+                    column: marker.col() + 1,
+                    message: err.info().to_string(),
+                    kind: yaml::Refused::Syntax,
+                }
+            };
+            let load = || {
+                // The first document (`prepare` has refused a second), its
+                // scalars as libyaml reads them, decided as saphyr's loader
+                // decides but without its tree (`appdata`).
+                let mut reader = appdata::Reader::default();
+                prepared.load(&mut reader).map_err(|err| refusal(&err))?;
+                reader.finish().map_err(|err| refusal(&err))
+            };
+            yaml::with_stack(prepared.depth(), load).unwrap_or_else(|err| {
+                Err(yaml::Refusal {
+                    line: 1,
+                    column: 1,
+                    message: format!("can't start the YAML reader's thread: {err}"),
+                    kind: yaml::Refused::Syntax,
+                })
+            })
         }
-    };
-    let load = || {
-        // The first document (`prepare` has refused a second), its
-        // scalars as libyaml reads them, decided as saphyr's loader
-        // decides but without its tree (`appdata`).
-        let mut reader = appdata::Reader::default();
-        prepared.load(&mut reader).map_err(|err| refusal(&err))?;
-        reader.finish().map_err(|err| refusal(&err))
-    };
-    yaml::with_stack(prepared.depth(), load).unwrap_or_else(|err| {
-        Err(yaml::Refusal {
-            line: 1,
-            column: 1,
-            message: format!("can't start the YAML reader's thread: {err}"),
-            kind: yaml::Refused::Syntax,
-        })
-    })
+    }
 }
 
 /// sb's config file under the appdata path.
@@ -595,6 +617,20 @@ mod tests {
         assert_eq!(
             sandbox_dir(Some("/work/sandbox".into()), appdata),
             Path::new("/work/sandbox")
+        );
+        assert_eq!(
+            sandbox_dir_or(Some("/work/sandbox".into()), || {
+                panic!("appdata_path must not be called when SB_SANDBOX_DIR is set")
+            }),
+            Path::new("/work/sandbox")
+        );
+        assert_eq!(
+            sandbox_dir_or(None, || appdata.to_path_buf()),
+            Path::new("/data/appdata/sandbox")
+        );
+        assert_eq!(
+            sandbox_dir_or(Some("".into()), || appdata.to_path_buf()),
+            Path::new("/data/appdata/sandbox")
         );
     }
 
@@ -1550,5 +1586,16 @@ mod tests {
             read_bytes_nofollow(&path, usize::MAX).expect("read"),
             Some(b"hello".to_vec())
         );
+    }
+
+    /// A file that needs rewriting (tab after `:`) and also has a duplicate
+    /// key takes the reload path and still reports the original position.
+    #[test]
+    fn rewritten_inventory_reports_duplicate_key_on_reload_path() {
+        let err = inventory_appdata("server_appdata_path:\t/data\nserver_appdata_path:\t/other\n")
+            .expect_err("duplicate key");
+        assert_eq!(err.line, 2);
+        assert_eq!(err.column, 1);
+        assert!(err.message.contains("duplicated key"), "{err}");
     }
 }

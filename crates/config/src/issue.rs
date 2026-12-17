@@ -67,15 +67,18 @@ impl fmt::Display for Issue {
 /// character; this escapes every mark.)
 #[must_use]
 pub fn escape_controls(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if matches!(c, '\\' | '"' | '\'') {
-                c.to_string()
-            } else {
-                c.escape_debug().to_string()
-            }
-        })
-        .collect()
+    if text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\\' | '"' | '\'') {
+            out.push(c);
+        } else {
+            out.extend(c.escape_debug());
+        }
+    }
+    out
 }
 
 #[cfg(test)]

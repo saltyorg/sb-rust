@@ -229,7 +229,7 @@ pub async fn body_within(response: reqwest::Response, cap: usize) -> Result<Vec<
         .collect()
         .await
     {
-        Ok(collected) => Ok(collected.to_bytes().to_vec()),
+        Ok(collected) => Ok(Vec::from(collected.to_bytes())),
         Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => {
             Err(format!("the answer is larger than {}", size_words(cap)))
         }

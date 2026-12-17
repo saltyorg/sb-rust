@@ -70,10 +70,9 @@ pub(crate) fn check(
     prepared: &Prepared,
 ) -> Found {
     let saltbox = Roles::saltbox(root);
-    let sandbox_root = sb_cli_core::config::sandbox_dir(
-        sandbox_var,
-        &sb_cli_core::config::appdata_path(&sb_cli_core::config::inventory_path(root)),
-    );
+    let sandbox_root = sb_cli_core::config::sandbox_dir_or(sandbox_var, || {
+        sb_cli_core::config::appdata_path(&sb_cli_core::config::inventory_path(root))
+    });
     let sandbox = Roles::sandbox(&sandbox_root, root);
     let mut declared: Vec<(&Roles, String)> = role_names(root, SALTBOX_DIRECTORIES)
         .into_iter()

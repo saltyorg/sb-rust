@@ -17,9 +17,6 @@ serde.workspace = true
 serde_json.workspace = true
 saphyr.workspace = true
 saphyr-parser.workspace = true
-# `PyYAML`'s timestamp pattern, as its constructor matches a `!!timestamp`
-# value (config/yaml/construct.rs); already in sb through sb-config.
-regex.workspace = true
 # A `!!timestamp`'s date and time checked as Python's `date` and `time`
 # check them (config/yaml/construct.rs); already in sb.
 jiff.workspace = true
@@ -62,6 +59,10 @@ testing = []
 # Itself with `testing`, for its tests' stand-in sudo (as sb-repo's
 # tests take its own `testing`).
 sb-cli-core = { workspace = true, features = ["testing"] }
+# Differential equivalence tests for `config::yaml::construct`'s
+# hand-written `PyYAML` 6.0.3 matchers against the upstream regexes.
+proptest.workspace = true
+regex.workspace = true
 tempfile.workspace = true
 
 [lints]

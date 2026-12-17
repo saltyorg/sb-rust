@@ -17,55 +17,12 @@
 //! 1.1 booleans take `y`, `n` and any case, which `PyYAML` reads as
 //! strings.
 
-use std::sync::LazyLock;
+use std::borrow::Cow;
 
 use super::Refused;
 
 /// The core schema's tag prefix, as saphyr-parser resolves `!!`.
 pub(super) const CORE: &str = "tag:yaml.org,2002:";
-
-/// `PyYAML` 6.0.3's implicit resolvers, the ones Ansible's loader uses
-/// (<https://github.com/yaml/pyyaml/blob/6.0.3/lib/yaml/resolver.py>):
-/// bool, float, int, merge, null, timestamp and value, in that file's
-/// order, written out of its verbose mode; the first that matches gives
-/// the tag. Each resolver is tried only on the first characters it lists
-/// (`resolve` picks them by `value[0]`, or `''` for an empty text): its
-/// own pattern implies them, but for null's empty match, which Python's
-/// `$` would also give a lone line break; [`yaml11_implicit`] keeps that
-/// one a string. The eighth, `yaml` (`!`, `&`, `*`), is left out: as its
-/// own comment says, a plain scalar can't start with those. Why not
-/// saphyr's resolver: it is YAML 1.2's core schema (no `yes`, `0755`, `_`,
-/// sexagesimals or timestamps).
-static RESOLVERS: LazyLock<[(Implicit, regex::Regex); 7]> = LazyLock::new(|| {
-    let resolver = |implicit, pattern: &str| {
-        let anchored = format!("^(?:{pattern})$");
-        (
-            implicit,
-            regex::Regex::new(&anchored).expect("PyYAML's implicit resolvers compile"),
-        )
-    };
-    [
-        resolver(
-            Implicit::Bool,
-            r"yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF",
-        ),
-        resolver(
-            Implicit::Float,
-            r"[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)",
-        ),
-        resolver(
-            Implicit::Int,
-            r"[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+",
-        ),
-        resolver(Implicit::Merge, r"<<"),
-        resolver(Implicit::Null, r"~|null|Null|NULL|"),
-        resolver(
-            Implicit::Timestamp,
-            r"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?",
-        ),
-        resolver(Implicit::Value, r"="),
-    ]
-});
 
 /// A core-schema type YAML 1.1 resolves a plain scalar to: `PyYAML`'s
 /// implicit resolvers' tags.
@@ -106,17 +63,322 @@ impl Implicit {
 }
 
 /// The core-schema type YAML 1.1 resolves `text` to as a plain scalar,
-/// as Ansible's loader resolves it, or `None` for a string. Python's `$`
-/// also matches before a final line break, so a text ending in one (a
-/// block scalar that `!unsafe` resolves again) resolves as without it,
-/// unless nothing is left: `resolve` picks resolvers by the first
-/// character, and a line break has none, so a lone one is a string.
+/// as `PyYAML` 6.0.3's implicit resolvers resolve it
+/// (<https://github.com/yaml/pyyaml/blob/6.0.3/lib/yaml/resolver.py>),
+/// or `None` for a string. Dispatched by the first byte and matched by
+/// hand rather than running `regex` on every plain scalar of every start
+/// (why not `regex`: compiling and executing seven patterns per plain
+/// scalar dominated inventory startup; the tests verify equivalence
+/// against `PyYAML`'s exact regexes with `proptest`). Python's `$` also
+/// matches before a final line break, so a text ending in one (a block
+/// scalar that `!unsafe` resolves again) resolves as without it, unless
+/// nothing is left: `resolve` picks resolvers by the first character,
+/// and a line break has none, so a lone one is a string.
 #[must_use]
 pub fn yaml11_implicit(text: &str) -> Option<Implicit> {
-    let line = text.strip_suffix('\n').filter(|line| !line.is_empty());
-    RESOLVERS.iter().find_map(|(implicit, pattern)| {
-        let matched = pattern.is_match(text) || line.is_some_and(|line| pattern.is_match(line));
-        matched.then_some(*implicit)
+    if text.is_empty() {
+        return Some(Implicit::Null);
+    }
+    if text == "\n" {
+        return None;
+    }
+    let s = text.strip_suffix('\n').unwrap_or(text);
+    match s.as_bytes()[0] {
+        b'y' | b'Y' | b'n' | b'N' | b't' | b'T' | b'f' | b'F' | b'o' | b'O' => match s {
+            "yes" | "Yes" | "YES" | "no" | "No" | "NO" | "true" | "True" | "TRUE" | "false"
+            | "False" | "FALSE" | "on" | "On" | "ON" | "off" | "Off" | "OFF" => {
+                Some(Implicit::Bool)
+            }
+            "null" | "Null" | "NULL" => Some(Implicit::Null),
+            _ => None,
+        },
+        b'~' => (s == "~").then_some(Implicit::Null),
+        b'<' => (s == "<<").then_some(Implicit::Merge),
+        b'=' => (s == "=").then_some(Implicit::Value),
+        b'.' => is_dot_float(s).then_some(Implicit::Float),
+        b'-' | b'+' => {
+            let rest = &s[1..];
+            if matches!(rest, ".inf" | ".Inf" | ".INF") || is_unsigned_float(rest) {
+                Some(Implicit::Float)
+            } else if is_unsigned_int(rest) {
+                Some(Implicit::Int)
+            } else {
+                None
+            }
+        }
+        b'0'..=b'9' => {
+            if is_unsigned_float(s) {
+                Some(Implicit::Float)
+            } else if is_unsigned_int(s) {
+                Some(Implicit::Int)
+            } else if parse_timestamp(s, true).is_some() {
+                Some(Implicit::Timestamp)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `s` (starting with `.`) matches `PyYAML`'s `.`-leading float
+/// branches: `\.(?:inf|Inf|INF|nan|NaN|NAN)` or
+/// `\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?`.
+fn is_dot_float(s: &str) -> bool {
+    if matches!(s, ".inf" | ".Inf" | ".INF" | ".nan" | ".NaN" | ".NAN") {
+        return true;
+    }
+    let b = s.as_bytes();
+    if b.len() < 2 || !b[1].is_ascii_digit() {
+        return false;
+    }
+    let mut i = 2;
+    while b.get(i).is_some_and(|&c| c.is_ascii_digit() || c == b'_') {
+        i += 1;
+    }
+    i == b.len() || matches_float_exponent(b, i)
+}
+
+/// Whether `s` (without leading sign) matches `PyYAML`'s digit-leading
+/// float branches: `[0-9][0-9_]*\.[0-9_]*(?:[eE][-+][0-9]+)?` or
+/// `[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*`.
+fn is_unsigned_float(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() || !b[0].is_ascii_digit() {
+        return false;
+    }
+    let mut i = 1;
+    while b.get(i).is_some_and(|&c| c.is_ascii_digit() || c == b'_') {
+        i += 1;
+    }
+    match b.get(i) {
+        Some(&b'.') => {
+            i += 1;
+            while b.get(i).is_some_and(|&c| c.is_ascii_digit() || c == b'_') {
+                i += 1;
+            }
+            i == b.len() || matches_float_exponent(b, i)
+        }
+        Some(&b':') => {
+            while b.get(i) == Some(&b':') {
+                i += 1;
+                let Some(next) = consume_sexagesimal_part(b, i) else {
+                    return false;
+                };
+                i = next;
+            }
+            if b.get(i) != Some(&b'.') {
+                return false;
+            }
+            i += 1;
+            while b.get(i).is_some_and(|&c| c.is_ascii_digit() || c == b'_') {
+                i += 1;
+            }
+            i == b.len()
+        }
+        _ => false,
+    }
+}
+
+/// Whether `b[i..]` matches `PyYAML`'s float exponent `[eE][-+][0-9]+`.
+fn matches_float_exponent(b: &[u8], mut i: usize) -> bool {
+    if !matches!(b.get(i), Some(b'e' | b'E')) {
+        return false;
+    }
+    i += 1;
+    if !matches!(b.get(i), Some(b'-' | b'+')) {
+        return false;
+    }
+    i += 1;
+    let start = i;
+    while b.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    i > start && i == b.len()
+}
+
+/// Consume `[0-5]?[0-9]` at `b[i..]`, returning the index after it.
+fn consume_sexagesimal_part(b: &[u8], i: usize) -> Option<usize> {
+    let first = *b.get(i)?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    if matches!(first, b'0'..=b'5') && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+        Some(i + 2)
+    } else {
+        Some(i + 1)
+    }
+}
+
+/// Whether `s` (without leading sign) matches `PyYAML`'s implicit int
+/// branches: `0b[0-1_]+`, `0[0-7_]+`, `0|[1-9][0-9_]*`,
+/// `0x[0-9a-fA-F_]+`, or `[1-9][0-9_]*(?::[0-5]?[0-9])+`.
+fn is_unsigned_int(s: &str) -> bool {
+    let b = s.as_bytes();
+    let Some(&first) = b.first() else {
+        return false;
+    };
+    if first == b'0' {
+        return match b.get(1) {
+            None => true,
+            Some(b'b') => b.len() > 2 && b[2..].iter().all(|&c| matches!(c, b'0' | b'1' | b'_')),
+            Some(b'x') => b.len() > 2 && b[2..].iter().all(|&c| c.is_ascii_hexdigit() || c == b'_'),
+            Some(_) => b[1..].iter().all(|&c| matches!(c, b'0'..=b'7' | b'_')),
+        };
+    }
+    if !matches!(first, b'1'..=b'9') {
+        return false;
+    }
+    let mut i = 1;
+    while b.get(i).is_some_and(|&c| c.is_ascii_digit() || c == b'_') {
+        i += 1;
+    }
+    if i == b.len() {
+        return true;
+    }
+    while b.get(i) == Some(&b':') {
+        i += 1;
+        let Some(next) = consume_sexagesimal_part(b, i) else {
+            return false;
+        };
+        i = next;
+    }
+    i == b.len()
+}
+
+/// Parsed fields of `PyYAML`'s timestamp pattern.
+struct TimestampParts {
+    year: i16,
+    month: i16,
+    day: i16,
+    time: Option<(i16, i16, i16)>,
+    offset: Option<(i16, i16)>,
+}
+
+/// Read exact `n` ASCII digits (at most 4) into an `i16`.
+fn read_exact_digits(b: &[u8], i: &mut usize, n: usize) -> Option<i16> {
+    let slice = b.get(*i..*i + n)?;
+    let mut val = 0_i16;
+    for &c in slice {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        val = val * 10 + i16::from(c - b'0');
+    }
+    *i += n;
+    Some(val)
+}
+
+/// Read 1 or 2 ASCII digits into `(value, digit_count)`.
+fn read_1_or_2_digits(b: &[u8], i: &mut usize) -> Option<(i16, usize)> {
+    let first = *b.get(*i)?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    *i += 1;
+    let val = i16::from(first - b'0');
+    if let Some(&second) = b.get(*i)
+        && second.is_ascii_digit()
+    {
+        *i += 1;
+        Some((val * 10 + i16::from(second - b'0'), 2))
+    } else {
+        Some((val, 1))
+    }
+}
+
+/// Parse `PyYAML`'s timestamp pattern. When `strict_date_only` is true
+/// (implicit resolver), a date without time requires 2-digit month and
+/// day (`YYYY-MM-DD`); when false (`!!timestamp` constructor), 1-or-2
+/// digit month and day are accepted for dates too.
+fn parse_timestamp(s: &str, strict_date_only: bool) -> Option<TimestampParts> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let year = read_exact_digits(b, &mut i, 4)?;
+    if b.get(i) != Some(&b'-') {
+        return None;
+    }
+    i += 1;
+    let (month, month_len) = read_1_or_2_digits(b, &mut i)?;
+    if b.get(i) != Some(&b'-') {
+        return None;
+    }
+    i += 1;
+    let (day, day_len) = read_1_or_2_digits(b, &mut i)?;
+    if i == b.len() {
+        if strict_date_only && (month_len != 2 || day_len != 2) {
+            return None;
+        }
+        return Some(TimestampParts {
+            year,
+            month,
+            day,
+            time: None,
+            offset: None,
+        });
+    }
+    match b.get(i) {
+        Some(b'T' | b't') => i += 1,
+        Some(b' ' | b'\t') => {
+            while matches!(b.get(i), Some(b' ' | b'\t')) {
+                i += 1;
+            }
+        }
+        _ => return None,
+    }
+    let (hour, _) = read_1_or_2_digits(b, &mut i)?;
+    if b.get(i) != Some(&b':') {
+        return None;
+    }
+    i += 1;
+    let minute = read_exact_digits(b, &mut i, 2)?;
+    if b.get(i) != Some(&b':') {
+        return None;
+    }
+    i += 1;
+    let second = read_exact_digits(b, &mut i, 2)?;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+    }
+    if i == b.len() {
+        return Some(TimestampParts {
+            year,
+            month,
+            day,
+            time: Some((hour, minute, second)),
+            offset: None,
+        });
+    }
+    while matches!(b.get(i), Some(b' ' | b'\t')) {
+        i += 1;
+    }
+    let offset = match b.get(i) {
+        Some(b'Z') if i + 1 == b.len() => None,
+        Some(b'-' | b'+') => {
+            i += 1;
+            let (tz_hour, _) = read_1_or_2_digits(b, &mut i)?;
+            let tz_min = if b.get(i) == Some(&b':') {
+                i += 1;
+                read_exact_digits(b, &mut i, 2)?
+            } else {
+                0
+            };
+            if i != b.len() {
+                return None;
+            }
+            Some((tz_hour, tz_min))
+        }
+        _ => return None,
+    };
+    Some(TimestampParts {
+        year,
+        month,
+        day,
+        time: Some((hour, minute, second)),
+        offset,
     })
 }
 
@@ -160,7 +422,7 @@ pub(super) enum Scalar {
 /// `_resolve_and_construct_object`), and `!vault` then needs a string.
 /// The resolved type's constructor must take the text: `value` and
 /// `merge` have none. A core-schema tag's constructor must take it
-/// ([`scalar_fits`]). Any other tag is the caller's (`constructed`).
+/// ([`scalar_fits`]). Any other tag is the caller's (`constructed_text`).
 /// The message never quotes the value, which may be a secret.
 pub(super) fn scalar(tag: Option<&str>, plain: bool, text: &str, flattened_key: bool) -> Scalar {
     let (keys_read, vault) = match tag {
@@ -275,10 +537,14 @@ pub(super) fn collection(tag: &str, kind: Kind) -> Option<String> {
 /// (`!!int "٣"`, `!!float "٣"`), which this refuses: a kept difference.
 fn scalar_fits(name: &str, text: &str) -> bool {
     match name {
-        "bool" => matches!(
-            text.to_lowercase().as_str(),
-            "yes" | "no" | "true" | "false" | "on" | "off"
-        ),
+        "bool" => {
+            text.eq_ignore_ascii_case("yes")
+                || text.eq_ignore_ascii_case("no")
+                || text.eq_ignore_ascii_case("true")
+                || text.eq_ignore_ascii_case("false")
+                || text.eq_ignore_ascii_case("on")
+                || text.eq_ignore_ascii_case("off")
+        }
         "int" => constructs_int(text),
         "float" => constructs_float(text),
         "timestamp" => constructs_timestamp(text),
@@ -298,7 +564,11 @@ fn unsigned(text: &str) -> &str {
 /// `0x`, a leading `0` (octal), sexagesimal parts, or decimal, each read
 /// by Python's `int()`.
 fn constructs_int(text: &str) -> bool {
-    let plain = text.replace('_', "");
+    let plain = if text.contains('_') {
+        Cow::Owned(text.replace('_', ""))
+    } else {
+        Cow::Borrowed(text)
+    };
     let value = unsigned(&plain);
     if value == "0" {
         true
@@ -337,7 +607,14 @@ fn python_int(text: &str, base: u32) -> bool {
 /// reads (Rust's `f64` parser takes the same forms: digits with an
 /// optional point and exponent, `inf`, `infinity`, `nan`, signed).
 fn constructs_float(text: &str) -> bool {
-    let plain = text.replace('_', "").to_lowercase();
+    let plain = if text.is_ascii()
+        && !text.contains('_')
+        && !text.bytes().any(|b| b.is_ascii_uppercase())
+    {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.replace('_', "").to_lowercase())
+    };
     let value = unsigned(&plain);
     // Without a `:` the one part is the value, as Python's `float()`
     // reads it.
@@ -346,15 +623,6 @@ fn constructs_float(text: &str) -> bool {
             .split(':')
             .all(|part| part.trim().parse::<f64>().is_ok())
 }
-
-/// `PyYAML`'s `timestamp_regexp`, as `construct_yaml_timestamp` matches
-/// a value against it.
-static TIMESTAMP: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(
-        r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:(?:[Tt]|[ \t]+)([0-9]{1,2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+]([0-9]{1,2})(?::([0-9]{2}))?))?)?$",
-    )
-    .expect("PyYAML's timestamp pattern compiles")
-});
 
 /// `construct_yaml_timestamp`: the pattern matches (Python's `$` also
 /// before a final line break), and Python's `date`, `datetime` and
@@ -369,28 +637,21 @@ static TIMESTAMP: LazyLock<regex::Regex> = LazyLock::new(|| {
 /// Python's `timezone` less than 24 hours; and the pattern is `PyYAML`'s.
 fn constructs_timestamp(text: &str) -> bool {
     let text = text.strip_suffix('\n').unwrap_or(text);
-    let Some(parts) = TIMESTAMP.captures(text) else {
+    let Some(parts) = parse_timestamp(text, false) else {
         return false;
-    };
-    // Every group is ASCII digits, at most four of them: each parses.
-    let number = |index: usize| {
-        parts
-            .get(index)
-            .map(|part| part.as_str().parse::<i16>().unwrap_or_default())
     };
     let small = |value: i16| i8::try_from(value).unwrap_or(i8::MAX);
-    let (Some(year), Some(month), Some(day)) = (number(1), number(2), number(3)) else {
-        return false;
-    };
-    if year == 0 || jiff::civil::Date::new(year, small(month), small(day)).is_err() {
+    if parts.year == 0
+        || jiff::civil::Date::new(parts.year, small(parts.month), small(parts.day)).is_err()
+    {
         return false;
     }
-    let time = number(4).is_none_or(|hour| {
-        let minute = number(5).unwrap_or_default();
-        let second = number(6).unwrap_or_default();
+    let time = parts.time.is_none_or(|(hour, minute, second)| {
         jiff::civil::Time::new(small(hour), small(minute), small(second), 0).is_ok()
     });
-    let offset = number(7).is_none_or(|hours| hours * 60 + number(8).unwrap_or(0) < 24 * 60);
+    let offset = parts
+        .offset
+        .is_none_or(|(hours, minutes)| hours * 60 + minutes < 24 * 60);
     time && offset
 }
 
@@ -787,6 +1048,156 @@ mod tests {
                 scalar(Some("!vault"), false, text, false),
                 Scalar::Taken,
                 "{text:?}"
+            );
+        }
+    }
+
+    /// Reference `PyYAML` 6.0.3 implicit resolver using the upstream regexes.
+    fn ref_yaml11_implicit(text: &str) -> Option<Implicit> {
+        static RESOLVERS: std::sync::LazyLock<[(Implicit, regex::Regex); 7]> =
+            std::sync::LazyLock::new(|| {
+                let resolver = |implicit, pattern: &str| {
+                    let anchored = format!("^(?:{pattern})$");
+                    (
+                        implicit,
+                        regex::Regex::new(&anchored).expect("PyYAML regex compiles"),
+                    )
+                };
+                [
+                    resolver(
+                        Implicit::Bool,
+                        r"yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF",
+                    ),
+                    resolver(
+                        Implicit::Float,
+                        r"[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)",
+                    ),
+                    resolver(
+                        Implicit::Int,
+                        r"[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+",
+                    ),
+                    resolver(Implicit::Merge, r"<<"),
+                    resolver(Implicit::Null, r"~|null|Null|NULL|"),
+                    resolver(
+                        Implicit::Timestamp,
+                        r"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?",
+                    ),
+                    resolver(Implicit::Value, r"="),
+                ]
+            });
+        let line = text.strip_suffix('\n').filter(|line| !line.is_empty());
+        RESOLVERS.iter().find_map(|(implicit, pattern)| {
+            let matched = pattern.is_match(text) || line.is_some_and(|line| pattern.is_match(line));
+            matched.then_some(*implicit)
+        })
+    }
+
+    fn ref_constructs_timestamp(text: &str) -> bool {
+        static TIMESTAMP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:(?:[Tt]|[ \t]+)([0-9]{1,2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+]([0-9]{1,2})(?::([0-9]{2}))?))?)?$",
+            )
+            .expect("PyYAML timestamp regex compiles")
+        });
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let Some(parts) = TIMESTAMP.captures(text) else {
+            return false;
+        };
+        let number = |index: usize| {
+            parts
+                .get(index)
+                .map(|part| part.as_str().parse::<i16>().unwrap_or_default())
+        };
+        let small = |value: i16| i8::try_from(value).unwrap_or(i8::MAX);
+        let (Some(year), Some(month), Some(day)) = (number(1), number(2), number(3)) else {
+            return false;
+        };
+        if year == 0 || jiff::civil::Date::new(year, small(month), small(day)).is_err() {
+            return false;
+        }
+        let time = number(4).is_none_or(|hour| {
+            let minute = number(5).unwrap_or_default();
+            let second = number(6).unwrap_or_default();
+            jiff::civil::Time::new(small(hour), small(minute), small(second), 0).is_ok()
+        });
+        let offset = number(7).is_none_or(|hours| hours * 60 + number(8).unwrap_or(0) < 24 * 60);
+        time && offset
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn yaml11_implicit_matches_pyyaml_regexes(
+            s in "[0-9a-fA-FxX_.eE:+\\-~<=TtZz \t\n]{0,32}"
+        ) {
+            proptest::prop_assert_eq!(yaml11_implicit(&s), ref_yaml11_implicit(&s), "input: {:?}", s);
+            proptest::prop_assert_eq!(constructs_timestamp(&s), ref_constructs_timestamp(&s), "input: {:?}", s);
+        }
+
+        #[test]
+        fn yaml11_implicit_matches_special_scalars(
+            prefix in proptest::sample::select(vec!["", "+", "-", "."]),
+            word in proptest::sample::select(vec![
+                "yes", "Yes", "YES", "no", "No", "NO", "true", "True", "TRUE",
+                "false", "False", "FALSE", "on", "On", "ON", "off", "Off", "OFF",
+                "null", "Null", "NULL", "inf", "Inf", "INF", "nan", "NaN", "NAN",
+                ".inf", ".Inf", ".INF", ".nan", ".NaN", ".NAN",
+                "0b01_0", "0x1A_f", "0755", "08", "1:23", "1:23.4", "1:60.0", "1:23:45",
+                "1.5e+2", "1.5E-2", "1.5e2", ".5e+1", ".5e1", ".5e+",
+            ]),
+            suffix in proptest::sample::select(vec!["", "\n", "\n\n", "x", ":0"]),
+        ) {
+            let s = format!("{prefix}{word}{suffix}");
+            proptest::prop_assert_eq!(yaml11_implicit(&s), ref_yaml11_implicit(&s), "input: {:?}", s);
+            proptest::prop_assert_eq!(constructs_timestamp(&s), ref_constructs_timestamp(&s), "input: {:?}", s);
+        }
+
+        #[test]
+        fn yaml11_implicit_matches_generated_timestamps(
+            y in 0_u16..10000,
+            m in 0_u8..15,
+            d in 0_u8..35,
+            sep in proptest::sample::select(vec!["", "T", "t", " ", "  \t"]),
+            h in 0_u8..26,
+            min in 0_u8..62,
+            sec in 0_u8..62,
+            frac in proptest::sample::select(vec!["", ".", ".0", ".123456"]),
+            tz in proptest::sample::select(vec!["", "Z", " Z", " ", "+0", "-5", "+02:30", " -24:00", "+23:59", "+99:00"]),
+            nl in proptest::bool::ANY,
+        ) {
+            let mut s = if sep.is_empty() {
+                format!("{y:04}-{m}-{d}")
+            } else {
+                format!("{y:04}-{m}-{d}{sep}{h}:{min:02}:{sec:02}{frac}{tz}")
+            };
+            if nl {
+                s.push('\n');
+            }
+            proptest::prop_assert_eq!(yaml11_implicit(&s), ref_yaml11_implicit(&s), "input: {:?}", s);
+            proptest::prop_assert_eq!(constructs_timestamp(&s), ref_constructs_timestamp(&s), "input: {:?}", s);
+        }
+    }
+
+    #[test]
+    fn yaml11_implicit_edges_match_pyyaml_regexes() {
+        for s in [
+            "10.5",
+            "1_0.5",
+            "1.0e+",
+            "1.0e-",
+            "10:59",
+            "10:59.5",
+            "0b",
+            "0x",
+            "0b1",
+            "0x1",
+            "2027-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Zx",
+        ] {
+            assert_eq!(yaml11_implicit(s), ref_yaml11_implicit(s), "input: {s:?}");
+            assert_eq!(
+                constructs_timestamp(s),
+                ref_constructs_timestamp(s),
+                "input: {s:?}"
             );
         }
     }

@@ -3267,6 +3267,7 @@ dependencies = [
  "icu_properties",
  "jiff",
  "procfs",
+ "proptest",
  "regex",
  "rustix",
  "rustls",

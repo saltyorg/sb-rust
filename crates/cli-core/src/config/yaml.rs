@@ -278,9 +278,8 @@ const CONSTRUCTED: [&str; 17] = [
 /// `Options::reject_unsupported_tags`: its set is fixed, without
 /// `!unsafe`, `!vault`, `!!omap`, `!!pairs` or `!!set`, and it reads with
 /// granit-parser, not the stream this pass checks.
-fn constructed(tag: &Tag) -> bool {
-    let full = tag_text(tag);
-    full == "!" || CONSTRUCTED.contains(&full.as_str())
+fn constructed_text(full: &str) -> bool {
+    full == "!" || CONSTRUCTED.contains(&full)
 }
 
 impl Prepared {
@@ -578,6 +577,24 @@ fn document_marker(line: &[char]) -> Option<char> {
     }
 }
 
+/// Outcome of [`prepare_into`]: either `receiver` already received the
+/// first document's exact events during `prepare`'s single parser pass
+/// (positions map to themselves), or the caller must load the returned
+/// [`Prepared`] through [`with_stack`] (rewritten text, EOF block-scalar
+/// trim, or nesting deeper than [`SHALLOW`]).
+pub(super) enum FirstPass<R> {
+    Loaded(R),
+    Reload(Prepared),
+}
+
+/// No-op event receiver used by [`prepare`] when no caller needs events
+/// from the first pass.
+struct NoopReceiver;
+
+impl<'input> SpannedEventReceiver<'input> for NoopReceiver {
+    fn on_event(&mut self, _event: Event<'input>, _span: Span) {}
+}
+
 /// `text` prepared for saphyr-parser, or the first thing Ansible's loader
 /// refuses in it: as it is when saphyr reads its first document already,
 /// else padded and with tabs after a key's colon made spaces.
@@ -590,13 +607,27 @@ fn document_marker(line: &[char]) -> Option<char> {
 /// deeper than [`MAX_DEPTH`], saphyr-parser's own syntax error, or a tag
 /// Ansible's loader has no constructor for.
 pub fn prepare(text: &str) -> Result<Prepared, Refusal> {
+    match prepare_into::<NoopReceiver>(text, None)? {
+        FirstPass::Reload(prepared) => Ok(prepared),
+        FirstPass::Loaded(_) => unreachable!("None receiver always returns Reload"),
+    }
+}
+
+/// [`prepare`] that, when `text` parses as written without needing a
+/// rewrite, an EOF block-scalar trim, or a deep stack, feeds the first
+/// document's events directly into `receiver` during that single
+/// `saphyr-parser` pass (avoiding a second parse and copying `text`).
+pub(super) fn prepare_into<'input, R: SpannedEventReceiver<'input>>(
+    text: &'input str,
+    mut receiver: Option<R>,
+) -> Result<FirstPass<R>, Refusal> {
     characters(text)?;
     // Positions in the text as written, which map to themselves (only
     // the mapping is read, never its text).
     let as_is = Prepared::as_written(String::new());
     // One parser pass over the text as written: whether its first
     // document reads, and its whole stream, used when that text is.
-    let (parses, streamed) = read_as_written(text, &as_is);
+    let (parses, streamed) = read_as_written(text, &as_is, &mut receiver);
     // The scan runs either way (it refuses what libyaml refuses); its
     // rewritten text is built only when saphyr can't read the original.
     let mut rewritten = rewrite(text, !parses)?;
@@ -608,6 +639,11 @@ pub fn prepare(text: &str) -> Result<Prepared, Refusal> {
     }
     let mut prepared = if parses && !blanked {
         let streamed = streamed.map_err(|stop| stop.refusal(&as_is))?;
+        if !rewritten.eof_break
+            && let Some(loaded) = receiver
+        {
+            return Ok(FirstPass::Loaded(loaded));
+        }
         Prepared {
             text: text.to_string(),
             eof_break: rewritten.eof_break,
@@ -621,8 +657,10 @@ pub fn prepare(text: &str) -> Result<Prepared, Refusal> {
         rewritten.self_alias = streamed.self_alias;
         rewritten
     };
-    prepared.chars = prepared.text.chars().count();
-    Ok(prepared)
+    if prepared.eof_break {
+        prepared.chars = prepared.text.chars().count();
+    }
+    Ok(FirstPass::Reload(prepared))
 }
 
 /// `f`, run where a tree `depth` levels deep can be built, walked and
@@ -754,7 +792,9 @@ fn refused_at(bytes: &[u8]) -> Option<usize> {
 /// no alias heights and knows nothing of the pre-pass's positions.
 fn stream(prepared: &Prepared) -> Result<Streamed, Refusal> {
     let mut parser = Parser::new_from_str(prepared.text());
-    stream_of(prepared, &mut parser, &mut First::default()).map_err(|stop| stop.refusal(prepared))
+    let mut none: Option<NoopReceiver> = None;
+    stream_of(prepared, &mut parser, &mut First::default(), &mut none)
+        .map_err(|stop| stop.refusal(prepared))
 }
 
 /// The anchors [`stream_of`] has met, by saphyr-parser's id (one for each
@@ -837,19 +877,54 @@ struct First {
     failed: bool,
 }
 
+/// Push a newly opened mapping or sequence onto `open`, checking key and
+/// depth limits and dropping `receiver` once deeper than [`SHALLOW`].
+fn open_collection<R>(
+    prepared: &Prepared,
+    open: &mut Vec<Open>,
+    anchors: &mut Anchors,
+    start: constructor::Start,
+    as_key: bool,
+    (anchor, mapping, at): (usize, bool, Marker),
+    receiver: &mut Option<R>,
+) -> Result<(), Stop> {
+    if as_key {
+        return Err(Stop::Refused(refusal_at(prepared, &at, COLLECTION_KEY)));
+    }
+    anchors.opened(anchor);
+    open.push(Open {
+        anchor,
+        tallest: 0,
+        key_next: mapping.then_some(true),
+        start: at,
+        keys: 0,
+        item_of: start.item_of.filter(|_| mapping),
+        merge_value: false,
+        items: start.items,
+        of_mappings: true,
+    });
+    if open.len() > MAX_DEPTH {
+        return Err(Stop::Refused(refusal_at(prepared, &at, &too_deep())));
+    }
+    if open.len() > SHALLOW {
+        // Drop the inline receiver while shallow; reload on `with_stack`.
+        *receiver = None;
+    }
+    Ok(())
+}
+
 /// [`stream`] over `parser`'s events on `prepared`'s text (or on a text
 /// whose positions `prepared` maps as they are), noting in `first` how
 /// far the first document read.
-fn stream_of(
+fn stream_of<'input, R: SpannedEventReceiver<'input>>(
     prepared: &Prepared,
-    parser: &mut Parser<'_, StrInput<'_>>,
+    parser: &mut Parser<'input, StrInput<'input>>,
     first: &mut First,
+    receiver: &mut Option<R>,
 ) -> Result<Streamed, Stop> {
     let at = |marker: &Marker, message: &str| Stop::Refused(refusal_at(prepared, marker, message));
     let mut open: Vec<Open> = Vec::new();
     let mut anchors = Anchors::default();
-    // The first node Ansible's loader can't construct: its constructor
-    // runs after the parser, so a syntax error anywhere comes first.
     let mut constructor = Constructor::default();
     let mut documents = 0;
     let mut deepest = 0;
@@ -863,83 +938,71 @@ fn stream_of(
                 return Err(Stop::Syntax(err));
             }
         };
-        // A comment ended the top-level scalar (`top_scalar_ends`): the
-        // first document must be that one scalar, its lines blank, or the
-        // scan and saphyr have read the text apart and libyaml's value
-        // can't stand in for saphyr's.
         if prepared.top_scalar.is_some()
             && documents == 1
             && !only_top_scalar(&event, &mut top_scalars)
         {
             return Err(at(&span.start, AFTER_TOP_SCALAR));
         }
-        // A collection (or an alias to one) where a mapping wants a key:
-        // `PyYAML`'s constructor refuses it ("found unhashable key"), and
-        // saphyr's loader would hash it whole at every level.
         let as_key = open
             .last()
             .is_some_and(|parent| parent.key_next == Some(true));
         let start = constructor.starts(&event, span.start, &mut open, as_key);
-        let height = match event {
+        let height = match &event {
             Event::DocumentStart(explicit) => {
                 documents += 1;
                 if documents > 1 {
-                    let message = if explicit { SECOND_DOCUMENT } else { AFTER_END };
-                    return Err(at(&span.start, message));
+                    let msg = if *explicit {
+                        SECOND_DOCUMENT
+                    } else {
+                        AFTER_END
+                    };
+                    return Err(at(&span.start, msg));
                 }
-                continue;
+                None
             }
             Event::MappingStart(anchor, _) | Event::SequenceStart(anchor, _) => {
-                if as_key {
-                    return Err(at(&span.start, COLLECTION_KEY));
-                }
                 let mapping = matches!(event, Event::MappingStart(..));
-                anchors.opened(anchor);
-                open.push(Open {
-                    anchor,
-                    tallest: 0,
-                    key_next: mapping.then_some(true),
-                    start: span.start,
-                    keys: 0,
-                    item_of: start.item_of.filter(|_| mapping),
-                    merge_value: false,
-                    items: start.items,
-                    of_mappings: true,
-                });
-                if open.len() > MAX_DEPTH {
-                    return Err(at(&span.start, &too_deep()));
-                }
+                open_collection(
+                    prepared,
+                    &mut open,
+                    &mut anchors,
+                    start,
+                    as_key,
+                    (*anchor, mapping, span.start),
+                    receiver,
+                )?;
                 deepest = deepest.max(open.len());
-                continue;
+                None
             }
-            Event::MappingEnd | Event::SequenceEnd => {
-                let Some(ended) = open.pop() else {
-                    continue;
-                };
+            Event::MappingEnd | Event::SequenceEnd => open.pop().map(|ended| {
                 constructor.ends(&ended);
                 anchors.ended(ended.anchor, ended.tallest + 1);
                 ended.tallest + 1
-            }
+            }),
             Event::Alias(anchor) => {
-                let (height, open_now) = anchors.of(anchor);
+                let (height, open_now) = anchors.of(*anchor);
                 let inside = alias(prepared, open.len(), open_now, height, as_key, &span.start)?;
                 self_alias = self_alias.or(inside);
                 deepest = deepest.max(open.len() + height);
-                height
+                if open.len() + height > SHALLOW {
+                    *receiver = None;
+                }
+                Some(height)
             }
-            Event::Scalar(..) => 0,
+            Event::Scalar(..) => Some(0),
             Event::DocumentEnd | Event::StreamEnd => {
                 first.ended = true;
-                continue;
+                None
             }
-            _ => continue,
+            _ => None,
         };
-        // A node has ended in its parent: a mapping's key gives way to its
-        // value, and its value to the next key.
-        if let Some(parent) = open.last_mut() {
+        if let Some(recv) = receiver.as_mut() {
+            recv.on_event(event, span);
+        }
+        if let (Some(height), Some(parent)) = (height, open.last_mut()) {
             parent.tallest = parent.tallest.max(height);
             parent.key_next = parent.key_next.map(|key| !key);
-            // A merge key's value has ended.
             parent.merge_value &= parent.key_next == Some(false);
         }
     }
@@ -1016,10 +1079,14 @@ fn too_deep() -> String {
 /// when the rewritten text is used after all (a blanked top-level
 /// scalar; the next document's start at most). The performance pass,
 /// 2026-11-20: one parser pass is about 170 instructions per byte.
-fn read_as_written(text: &str, as_is: &Prepared) -> (bool, Result<Streamed, Stop>) {
+fn read_as_written<'input, R: SpannedEventReceiver<'input>>(
+    text: &'input str,
+    as_is: &Prepared,
+    receiver: &mut Option<R>,
+) -> (bool, Result<Streamed, Stop>) {
     let mut parser = Parser::new_from_str(text);
     let mut first = First::default();
-    let streamed = stream_of(as_is, &mut parser, &mut first);
+    let streamed = stream_of(as_is, &mut parser, &mut first, receiver);
     while !(first.ended || first.failed) {
         match parser.next() {
             None => break,
@@ -1060,12 +1127,14 @@ fn rewrite(text: &str, build: bool) -> Result<Prepared, Refusal> {
     // The first document ended at a `...` line.
     let mut after_end = false;
     let mut eof_break = false;
+    let mut chars = Vec::new();
     for (index, (line, end)) in lines(text).enumerate() {
         if build {
             before.push(total);
             removed.push(gone);
         }
-        let mut chars: Vec<char> = line.chars().collect();
+        chars.clear();
+        chars.extend(line.chars());
         // A byte order mark starts the stream, not a column (libyaml's
         // reader drops it).
         let bom = index == 0 && chars.first() == Some(&'\u{feff}');
@@ -1119,7 +1188,7 @@ fn rewrite(text: &str, build: bool) -> Result<Prepared, Refusal> {
                 out.push('\n');
             }
             out.extend(std::iter::repeat_n(' ', pad));
-            out.extend(chars);
+            out.extend(chars.iter().copied());
             out.push_str(end);
         }
     }

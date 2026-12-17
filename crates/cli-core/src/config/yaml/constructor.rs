@@ -7,12 +7,12 @@
 
 use saphyr_parser::{Event, Marker, ScalarStyle};
 
-use super::{NO_CONSTRUCTOR, Refused, construct, constructed, tag_text};
+use super::{NO_CONSTRUCTOR, Refused, construct, constructed_text, tag_text};
 
 /// What a node's own tag and text make Ansible's constructor do, for
 /// the node `event` starts under `parent` (`as_key` when it is a
 /// mapping's key): refuse a tag it has no constructor for
-/// ([`constructed`]); a scalar as [`construct::scalar`] reads it (YAML
+/// ([`constructed_text`]); a scalar as [`construct::scalar`] reads it (YAML
 /// 1.1's implicit types for an untagged plain scalar and one tagged `!`,
 /// `!unsafe` or `!vault`, a core-schema tag's constructor on its text),
 /// where a `<<` key of a mapping `construct_mapping` builds is a merge
@@ -38,20 +38,29 @@ fn own_tag(
     if !built {
         return Ok(construct::Scalar::Taken);
     }
-    if tag.as_deref().is_some_and(|tag| !constructed(tag)) {
+    let Some(tag) = tag.as_deref() else {
+        let Event::Scalar(text, style, ..) = event else {
+            return Ok(construct::Scalar::Taken);
+        };
+        let flattened_key = as_key && parent.is_some_and(Open::flattened);
+        return match construct::scalar(None, *style == ScalarStyle::Plain, text, flattened_key) {
+            construct::Scalar::Refused(problem, kind) => Err((problem, kind)),
+            taken => Ok(taken),
+        };
+    };
+    let full = tag_text(tag);
+    if !constructed_text(&full) {
         return Err((NO_CONSTRUCTOR.to_string(), Refused::Syntax));
     }
-    let full = tag.as_deref().map(tag_text);
     let Event::Scalar(text, style, ..) = event else {
-        return full
-            .and_then(|tag| construct::collection(&tag, kind))
+        return construct::collection(&full, kind)
             .map_or(Ok(construct::Scalar::Taken), |problem| {
                 Err((problem, Refused::TagMismatch))
             });
     };
     let flattened_key = as_key && parent.is_some_and(Open::flattened);
     match construct::scalar(
-        full.as_deref(),
+        Some(&full),
         *style == ScalarStyle::Plain,
         text,
         flattened_key,
@@ -91,6 +100,9 @@ fn unwanted(
     event: &Event<'_>,
     shapes: &std::collections::HashMap<usize, Shape>,
 ) -> Option<String> {
+    if wants == Wants::Anything {
+        return None;
+    }
     let found = match event {
         Event::Alias(anchor) => shapes.get(anchor).copied()?,
         Event::MappingStart(..) => Shape::Mapping { keys: 1 },
@@ -135,6 +147,7 @@ pub(super) struct Constructor {
 }
 
 /// What a node that starts needs of what it holds.
+#[derive(Clone, Copy)]
 pub(super) struct Start {
     /// A sequence's: what each item must be.
     pub(super) items: Wants,
@@ -219,8 +232,7 @@ impl Constructor {
                     _ => Wants::Anything,
                 };
             }
-            // An unanchored scalar is noted under 0, which no alias names.
-            Event::Scalar(_, _, anchor, _) => {
+            Event::Scalar(_, _, anchor, _) if *anchor != 0 => {
                 self.shapes.insert(*anchor, Shape::Scalar);
             }
             _ => {}

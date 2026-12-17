@@ -78,10 +78,12 @@ impl Checkouts {
     /// `appdata_path` and `sandbox_dir`).
     #[must_use]
     pub fn new(root: &Path, sandbox_var: Option<OsString>) -> Self {
-        let appdata = config::appdata_path(&config::inventory_path(root));
+        let sandbox = config::sandbox_dir_or(sandbox_var, || {
+            config::appdata_path(&config::inventory_path(root))
+        });
         Self {
             root: root.to_path_buf(),
-            sandbox: config::sandbox_dir(sandbox_var, &appdata),
+            sandbox,
         }
     }
 

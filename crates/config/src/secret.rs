@@ -19,7 +19,9 @@ pub const REDACTED: &str = "[REDACTED]";
 /// against the pinned schemas (`rules`' tests). Each ends in a key the
 /// shared key-name rule masks as well (2026-11-18), so the list documents
 /// Saltbox's known credentials and keeps them masked should that rule
-/// narrow; masking no longer waits for it to grow.
+/// narrow; masking no longer waits for it to grow. Entries must stay
+/// strictly sorted in ASCII order because [`is_secret`] uses
+/// `binary_search` (verified by a unit test).
 const SECRET_PATHS: [&str; 32] = [
     "apprise",
     "backup.restore_service.pass",
@@ -64,7 +66,7 @@ const SECRET_PATHS: [&str; 32] = [
 #[must_use]
 pub fn is_secret(path: &str, kind: Option<Kind>) -> bool {
     kind == Some(Kind::Password)
-        || SECRET_PATHS.contains(&any_item(path).as_ref())
+        || SECRET_PATHS.binary_search(&any_item(path).as_ref()).is_ok()
         || crate::facts::secret::is_secret_key(key_name(path))
 }
 
@@ -313,5 +315,10 @@ mod tests {
         assert_eq!(hide("aa aa", "aa"), "[REDACTED] [REDACTED]");
         assert_eq!(hide("a-aa_aa", "aa"), "a-aa_aa");
         assert_eq!(hide("x", ""), "x");
+    }
+
+    #[test]
+    fn secret_paths_table_is_strictly_sorted_for_binary_search() {
+        assert!(SECRET_PATHS.windows(2).all(|w| w[0] < w[1]));
     }
 }

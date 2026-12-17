@@ -423,7 +423,8 @@ fn one_pass_answers_as_the_two_did() {
     ];
     let as_is = Prepared::as_written(String::new());
     let one_pass = |text: &str| {
-        let (parses, streamed) = read_as_written(text, &as_is);
+        let mut none: Option<NoopReceiver> = None;
+        let (parses, streamed) = read_as_written(text, &as_is, &mut none);
         (parses, streamed.map_err(|stop| stop.refusal(&as_is)))
     };
     for text in cases {
@@ -615,6 +616,39 @@ fn no_short_input_panics() {
 
 /// The scan's tracking, edge by edge: each case reads differently if
 /// one rule slips (found by mutation testing).
+#[test]
+fn prepare_into_loads_shallow_and_reloads_past_shallow() {
+    let block_seq = |depth: usize| format!("{}x\n", "- ".repeat(depth));
+    assert!(matches!(
+        prepare_into(&block_seq(SHALLOW), Some(NoopReceiver)).expect("shallow"),
+        FirstPass::Loaded(_)
+    ));
+    assert!(matches!(
+        prepare_into(&block_seq(SHALLOW + 1), Some(NoopReceiver)).expect("past shallow"),
+        FirstPass::Reload(_)
+    ));
+    // Alias whose combined depth stays at SHALLOW loads inline; one level
+    // deeper drops the inline receiver and falls back to Reload.
+    let anchor_seq = |depth: usize| {
+        use std::fmt::Write as _;
+        let mut s = String::from("a: &a\n");
+        for i in 0..depth {
+            let _ = writeln!(s, "{}-", " ".repeat(2 + i * 2));
+        }
+        s
+    };
+    let at_shallow = format!("{}b:\n  c: *a\n", anchor_seq(SHALLOW - 2));
+    assert!(matches!(
+        prepare_into(&at_shallow, Some(NoopReceiver)).expect("alias at shallow"),
+        FirstPass::Loaded(_)
+    ));
+    let past_shallow = format!("{}b:\n  c: *a\n", anchor_seq(SHALLOW - 1));
+    assert!(matches!(
+        prepare_into(&past_shallow, Some(NoopReceiver)).expect("alias past shallow"),
+        FirstPass::Reload(_)
+    ));
+}
+
 #[test]
 fn the_tracking_holds_at_its_edges() {
     let indent = "a tab in the indentation (YAML indents with spaces)";
