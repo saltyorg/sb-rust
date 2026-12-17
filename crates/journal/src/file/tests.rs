@@ -1792,6 +1792,27 @@ fn a_fields_values_are_its_data_objects_newest_first() {
     );
 }
 
+/// A field's values are walked up to a bound: past it the lookup is
+/// refused (the caller then seeks as journalctl does), so a crafted list
+/// of millions of values isn't read and held. Values left out for their
+/// length count too: each is a read.
+#[test]
+fn a_fields_values_past_the_bound_refuse_the_lookup() {
+    let (mut c, _data, _field) = boot_field_file(3);
+    let (_t, f) = c.write();
+    assert_eq!(
+        f.field_values_within(b"_BOOT_ID", 64, 2)
+            .expect("reads")
+            .len(),
+        2
+    );
+    let err = f
+        .field_values_within(b"_BOOT_ID", 64, 1)
+        .expect_err("past the bound");
+    assert!(err.to_string().contains("more than 1 values"), "{err}");
+    assert!(f.field_values_within(b"_BOOT_ID", 40, 1).is_err());
+}
+
 /// Another FIELD object in the same bucket is passed over by its hash
 /// and name (`journal_file_find_field_object_with_hash`).
 #[test]

@@ -72,6 +72,12 @@ pub(crate) const DATA_SIZE_MAX: usize = 768 * 1024 * 1024;
 /// the arena bound in `object` is the tight one.
 const ENTRY_SIZE_MAX: u64 = 770 * 1024 * 1024;
 
+/// Our own bound on the values one field lookup walks (`field_values`),
+/// not a journald value: a file holds one `_BOOT_ID` value per boot it
+/// saw, and a crafted list of millions would be read and held. Past it the
+/// lookup is refused, and the cursor's seek falls back to journalctl's.
+const FIELD_VALUES_MAX: usize = 65_536;
+
 /// Our own bound on xz decoder memory, not a journald value: journald
 /// compresses with explicit LZMA2 options and a 1 MiB dictionary
 /// (compress.c, `compress_blob_xz`), so 64 MiB is ample and still bounds what
@@ -1071,13 +1077,23 @@ impl JournalFile {
     /// over `max` bytes is left out: the caller looks for none so long.
     /// One pread for the bucket, one per FIELD object in its chain, one per
     /// value (its payload read with it unless compressed or larger than
-    /// the read).
+    /// the read). At most [`FIELD_VALUES_MAX`] values are walked.
     ///
     /// # Errors
     ///
-    /// A bad field table, a link that can't be followed, or an object that
-    /// can't be read.
+    /// A bad field table, a link that can't be followed, an object that
+    /// can't be read, or more values than the bound.
     pub(crate) fn field_values(&self, field: &[u8], max: usize) -> Result<Vec<(DataRef, Vec<u8>)>> {
+        self.field_values_within(field, max, FIELD_VALUES_MAX)
+    }
+
+    /// [`Self::field_values`], walking at most `values` values.
+    pub(crate) fn field_values_within(
+        &self,
+        field: &[u8],
+        max: usize,
+        values: usize,
+    ) -> Result<Vec<(DataRef, Vec<u8>)>> {
         let offset = self.header.field_hash_table_offset;
         let buckets = self.table_buckets("field", offset, self.header.field_hash_table_size)?;
         if buckets == 0 {
@@ -1102,7 +1118,15 @@ impl JournalFile {
         }
         let mut out = Vec::new();
         let start = self.data_header();
+        let mut walked = 0;
         while head != 0 {
+            walked += 1;
+            self.check(walked <= values, || {
+                format!(
+                    "field {} has more than {values} values",
+                    String::from_utf8_lossy(field)
+                )
+            })?;
             let (flags, osize, b) = self.object_head(head, OBJECT_DATA, READ_GUESS)?;
             self.check(osize >= start, || "short data object".into())?;
             let d = DataRef {

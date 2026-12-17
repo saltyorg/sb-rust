@@ -1108,8 +1108,9 @@ passed the matrix (the plan's Task 12), and its FINDINGS moved to
       one seqnum id, so file order is the release's order there). 259's
       seek is kept where per-boot seeking gives its landing anyway: a
       file of the cursor's seqnum space, one with no `_BOOT_ID` values
-      sb can read, or one of a single boot, not the cursor's, that the
-      table leaves equal to it. On 24.04 and 26.04 a file that holds the
+      sb can read (a field list of more than 65,536 values is not
+      read: the lookup is refused, reported), or one of a single boot,
+      not the cursor's, that the table leaves equal to it. On 24.04 and 26.04 a file that holds the
       cursor's boot is sought per boot (the hardening plan's decision
       33): where none of
       its matching entries of that boot reaches the cursor's monotonic
