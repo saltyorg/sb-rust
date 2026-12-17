@@ -9,7 +9,7 @@
 //! and says so. Each problem carries its stable code (Saltbox's contract,
 //! `schema/announcements.v1.md`; [`codes`]), which its line ends with.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -64,10 +64,10 @@ impl Tags {
             let head = repo.head(&token).await.ok()?;
             cache.fresh(&checkouts.playbooks(checkout), &head)
         };
-        Self {
-            saltbox: fresh(Checkout::Saltbox).await,
-            sandbox: fresh(Checkout::Sandbox).await,
-        }
+        // Read Saltbox and Sandbox HEADs concurrently
+        // (<https://docs.rs/tokio/1.54.2/tokio/macro.join.html>).
+        let (saltbox, sandbox) = tokio::join!(fresh(Checkout::Saltbox), fresh(Checkout::Sandbox));
+        Self { saltbox, sandbox }
     }
 
     fn of(&self, checkout: Checkout) -> Option<&[String]> {
@@ -99,6 +99,12 @@ pub fn problems(
 ) -> Vec<Problem> {
     let mut found = Vec::new();
     let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
+    let own = tags.of(repo).map(|list| {
+        (
+            list,
+            list.iter().map(String::as_str).collect::<HashSet<_>>(),
+        )
+    });
     for (index, entry) in entries.iter().enumerate() {
         let number = index + 1;
         let mut add = |code: &'static str, text: String| {
@@ -125,8 +131,9 @@ pub fn problems(
             );
         }
         if !tag.trim().is_empty()
-            && let Some(own) = tags.of(repo)
-            && let Some(text) = tag_problem(tag, repo, own, tags)
+            && let Some((own_tags, own_set)) = own.as_ref()
+            && !own_set.contains(tag.as_str())
+            && let Some(text) = tag_problem(tag, repo, own_tags, tags)
         {
             add(codes::MIGRATION_TAG_UNKNOWN, text);
         }

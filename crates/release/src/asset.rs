@@ -182,14 +182,34 @@ pub fn sha256_file(path: &Path) -> std::io::Result<[u8; 32]> {
 /// instructions than sha2's over a venv's 461 MB (1.109 against 1.067 G,
 /// round 5), and the rule is no cost anywhere.
 ///
+/// Scratch buffer size (64 KiB) used when streaming files into SHA-256.
+pub const SHA256_BUF_LEN: usize = 65_536;
+
 /// # Errors
 ///
 /// The reader's error.
 pub fn sha256_reader(reader: impl Read) -> std::io::Result<[u8; 32]> {
+    let mut buf = vec![0; SHA256_BUF_LEN];
+    sha256_reader_with(reader, &mut buf)
+}
+
+/// The SHA-256 of `reader`, reusing a caller-supplied scratch buffer.
+///
+/// Callers hashing many files pass one buffer of [`SHA256_BUF_LEN`] bytes
+/// per worker thread to avoid allocating 64 KiB per file. Falls back to a
+/// fresh buffer if `buf` is empty.
+///
+/// # Errors
+///
+/// The reader's error.
+pub fn sha256_reader_with(reader: impl Read, buf: &mut [u8]) -> std::io::Result<[u8; 32]> {
+    if buf.is_empty() {
+        return sha256_reader(reader);
+    }
     if has_sha_instructions() {
-        sha256_with_sha2(reader)
+        sha256_with_sha2_into(reader, buf)
     } else {
-        sha256_with_aws_lc(reader)
+        sha256_with_aws_lc_into(reader, buf)
     }
 }
 
@@ -207,33 +227,46 @@ fn has_sha_instructions() -> bool {
     true
 }
 
-/// `update(part)` for each part `reader` yields, to its end.
-fn parts(mut reader: impl Read, mut update: impl FnMut(&[u8])) -> std::io::Result<()> {
-    let mut part = vec![0; 64 << 10];
+/// `update(part)` for each part `reader` yields into `buf`, to its end.
+fn parts(
+    mut reader: impl Read,
+    buf: &mut [u8],
+    mut update: impl FnMut(&[u8]),
+) -> std::io::Result<()> {
     loop {
-        match reader.read(&mut part) {
+        match reader.read(buf) {
             Ok(0) => return Ok(()),
-            Ok(read) => update(&part[..read]),
+            Ok(read) => update(&buf[..read]),
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(err) => return Err(err),
         }
     }
 }
 
-/// [`sha256_reader`] with sha2's hasher.
-fn sha256_with_sha2(reader: impl Read) -> std::io::Result<[u8; 32]> {
+/// [`sha256_reader_with`] with sha2's hasher.
+fn sha256_with_sha2_into(reader: impl Read, buf: &mut [u8]) -> std::io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
-    parts(reader, |part| hasher.update(part))?;
+    parts(reader, buf, |part| hasher.update(part))?;
     Ok(hasher.finalize().into())
 }
 
-/// [`sha256_reader`] with aws-lc's.
-fn sha256_with_aws_lc(reader: impl Read) -> std::io::Result<[u8; 32]> {
+/// [`sha256_reader_with`] with aws-lc's.
+fn sha256_with_aws_lc_into(reader: impl Read, buf: &mut [u8]) -> std::io::Result<[u8; 32]> {
     let mut hasher = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
-    parts(reader, |part| hasher.update(part))?;
+    parts(reader, buf, |part| hasher.update(part))?;
     let mut digest = [0; 32];
     digest.copy_from_slice(hasher.finish().as_ref());
     Ok(digest)
+}
+
+#[cfg(test)]
+fn sha256_with_sha2(reader: impl Read) -> std::io::Result<[u8; 32]> {
+    sha256_with_sha2_into(reader, &mut vec![0; SHA256_BUF_LEN])
+}
+
+#[cfg(test)]
+fn sha256_with_aws_lc(reader: impl Read) -> std::io::Result<[u8; 32]> {
+    sha256_with_aws_lc_into(reader, &mut vec![0; SHA256_BUF_LEN])
 }
 
 /// `digest` as exactly `sha256:` and 64 hex digits (sb-go trims
@@ -625,5 +658,24 @@ mod tests {
         // read's error, not a loop.
         let err = sha256_file(dir.path()).expect_err("a directory");
         assert_eq!(err.kind(), std::io::ErrorKind::IsADirectory);
+    }
+
+    #[test]
+    fn sha256_reader_with_reuses_caller_buffer_and_handles_empty() {
+        let a = b"first payload for reusable buffer";
+        let b = b"second payload reusing the same buffer";
+        let mut buf = [0u8; 8];
+        assert_eq!(
+            sha256_reader_with(&a[..], &mut buf).expect("a"),
+            <[u8; 32]>::from(Sha256::digest(a))
+        );
+        assert_eq!(
+            sha256_reader_with(&b[..], &mut buf).expect("b"),
+            <[u8; 32]>::from(Sha256::digest(b))
+        );
+        assert_eq!(
+            sha256_reader_with(&a[..], &mut []).expect("empty buf"),
+            <[u8; 32]>::from(Sha256::digest(a))
+        );
     }
 }

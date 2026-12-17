@@ -259,8 +259,12 @@ pub async fn run(
         let current = repo.current_branch(&token).await?;
         Ok(Opened { repo, current })
     };
-    let saltbox = open(Checkout::Saltbox, update.checkouts.path(Checkout::Saltbox)).await;
-    let sandbox = open(Checkout::Sandbox, update.checkouts.path(Checkout::Sandbox)).await;
+    // Read Saltbox and Sandbox branches concurrently
+    // (<https://docs.rs/tokio/1.54.2/tokio/macro.join.html>).
+    let (saltbox, sandbox) = tokio::join!(
+        open(Checkout::Saltbox, update.checkouts.path(Checkout::Saltbox)),
+        open(Checkout::Sandbox, update.checkouts.path(Checkout::Sandbox)),
+    );
     let answer = update.args.branch_flags.answer();
     let (skip_git, discard_local) = (update.args.skip_git, update.args.discard.discard_local);
     // Under `--skip-git` nothing is asked (decision 41).
@@ -392,19 +396,22 @@ async fn up_front(
         .filter(|opened| branch_choice(&opened.current, DEFAULT_BRANCH, None) == Choice::Ask)
         .map(|opened| (opened.repo.name(), opened.current.as_str()))
         .collect();
-    let mut read = [None, None];
-    if no_terminal.is_some() && !args.discard.discard_local {
-        for (slot, opened) in read.iter_mut().zip(checkouts) {
-            let Ok(opened) = opened else { continue };
+    let read = if no_terminal.is_some() && !args.discard.discard_local {
+        let read_one = async |opened: &anyhow::Result<Opened>| -> Option<UpFront> {
+            let Ok(opened) = opened else { return None };
             let branch = match branch_choice(&opened.current, DEFAULT_BRANCH, answer) {
                 Choice::Use(branch) | Choice::Keep(branch) => branch,
-                Choice::Ask => continue,
+                Choice::Ask => return None,
             };
-            *slot = discard::read(&opened.repo, &opened.current, &branch, shutdown)
+            discard::read(&opened.repo, &opened.current, &branch, shutdown)
                 .await
-                .map(|discards| UpFront { branch, discards });
-        }
-    }
+                .map(|discards| UpFront { branch, discards })
+        };
+        let (saltbox, sandbox) = tokio::join!(read_one(checkouts[0]), read_one(checkouts[1]));
+        [saltbox, sandbox]
+    } else {
+        [None, None]
+    };
     // A read is there only for a checkout that opened: its name.
     let dirty: Vec<(&str, String)> = read
         .iter()

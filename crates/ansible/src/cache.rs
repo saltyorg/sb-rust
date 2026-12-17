@@ -18,6 +18,7 @@ use regex::Regex;
 use sb_cli_core::exit::Exit;
 use sb_exec::Cmd;
 use sb_term_ui::{DisplayText, Labels, Runner, Step};
+use serde::Deserialize as _;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -131,10 +132,13 @@ impl TagCache {
     }
 
     /// `repo`'s entry, if there is one of sb-go's shape.
+    /// Deserializes directly from `&Value` (`serde_json`'s `Deserializer for &Value`,
+    /// <https://docs.rs/serde_json/1.0.157/serde_json/enum.Value.html#impl-Deserializer%3C%27de%3E-for-%26%27de+Value>)
+    /// without cloning the underlying JSON tree.
     #[must_use]
     pub fn entry(&self, repo: &Repo) -> Option<RepoTags> {
         let value = self.entries.get(&key(repo))?;
-        serde_json::from_value(value.clone()).ok()
+        RepoTags::deserialize(value).ok()
     }
 
     /// The strings in `repo`'s entry's `tags`, whatever its commit, any

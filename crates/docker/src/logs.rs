@@ -111,19 +111,28 @@ struct Lines {
     previous: i128,
     /// The newest parsed time.
     newest: i128,
+    /// Cached UTC whole-second prefix (`YYYY-MM-DDTHH:MM:SS`) and its epoch
+    /// nanoseconds so bursts within one second parse only fractional digits.
+    cached_sec: Option<([u8; 19], i128)>,
     /// A TTY log's bytes after the last newline it has given, kept for
-    /// the next piece ([`Lines::push`]).
+    /// the next piece ([`Lines::push_each`]).
     tty: Vec<u8>,
 }
 
 impl Lines {
-    /// The lines in one piece of the daemon's output.
-    fn push(&mut self, output: LogOutput) -> Vec<LogLine> {
+    /// Pass each line in one piece of the daemon's output to `emit`,
+    /// stopping early if `emit` breaks (avoids allocating a 1-element `Vec`
+    /// per stdout/stderr frame).
+    fn push_each(
+        &mut self,
+        output: LogOutput,
+        mut emit: impl FnMut(LogLine) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         match output {
-            LogOutput::StdOut { message } => vec![self.entry(LogStream::Stdout, &message)],
-            LogOutput::StdErr { message } => vec![self.entry(LogStream::Stderr, &message)],
+            LogOutput::StdOut { message } => emit(self.entry(LogStream::Stdout, &message)),
+            LogOutput::StdErr { message } => emit(self.entry(LogStream::Stderr, &message)),
             // The daemon sends no stdin in a log.
-            LogOutput::StdIn { .. } => Vec::new(),
+            LogOutput::StdIn { .. } => ControlFlow::Continue(()),
             // bollard 0.22.0 hands a TTY log on as it reads it, a piece
             // holding several lines or ending inside one (raw framing:
             // `decode_into_stream_string` sets its decoder's `is_tcp`,
@@ -137,23 +146,37 @@ impl Lines {
             // keeps, and `LinesCodec` wants UTF-8. Why not tokio's
             // `StreamReader` with `read_until`: it needs tokio's
             // `io-util` and tokio-util's `io` features, and a read path
-            // for TTY logs apart from `Lines::push`. Only the new piece
+            // for TTY logs apart from `Lines::push_each`. Only the new piece
             // is searched for its last newline: the held bytes have none.
             LogOutput::Console { message } => {
                 let held = self.tty.len();
                 self.tty.extend_from_slice(&message);
                 let Some(last) = message.iter().rposition(|&b| b == b'\n') else {
-                    return Vec::new();
+                    return ControlFlow::Continue(());
                 };
                 let rest = self.tty.split_off(held + last + 1);
                 let whole = std::mem::replace(&mut self.tty, rest);
-                whole
-                    .split_inclusive(|&b| b == b'\n')
-                    .flat_map(tty_parts)
-                    .map(|part| self.entry(LogStream::Tty, part))
-                    .collect()
+                for line in whole.split_inclusive(|&b| b == b'\n') {
+                    for part in tty_parts(line) {
+                        if emit(self.entry(LogStream::Tty, part)).is_break() {
+                            return ControlFlow::Break(());
+                        }
+                    }
+                }
+                ControlFlow::Continue(())
             }
         }
+    }
+
+    /// Collect all lines from one piece of output (tests).
+    #[cfg(test)]
+    fn push(&mut self, output: LogOutput) -> Vec<LogLine> {
+        let mut out = Vec::new();
+        let _ = self.push_each(output, |line| {
+            out.push(line);
+            ControlFlow::Continue(())
+        });
+        out
     }
 
     /// The lines still held at the log's end: a TTY log's last line,
@@ -173,8 +196,8 @@ impl Lines {
     /// keeps the previous entry's time, with the next ordinal, and its
     /// bytes whole.
     fn entry(&mut self, stream: LogStream, payload: &[u8]) -> LogLine {
-        let (time_ns, bytes) = match split_time(payload) {
-            Some((time, bytes)) => (time.as_nanosecond(), bytes),
+        let (time_ns, bytes) = match self.split_time_cached(payload) {
+            Some((time_ns, bytes)) => (time_ns, bytes),
             None => (self.previous, payload),
         };
         self.previous = time_ns;
@@ -193,6 +216,75 @@ impl Lines {
             bytes: bytes.to_vec(),
         }
     }
+
+    /// Like [`split_time`], reusing the cached UTC whole-second prefix so
+    /// entries within the same second skip `jiff::Timestamp::from_str`.
+    ///
+    /// Why not `jiff::Timestamp::from_str` alone: Docker bursts emit hundreds
+    /// to thousands of lines per second sharing the same 19-byte extended UTC
+    /// second prefix (`YYYY-MM-DDTHH:MM:SS`), and `jiff 1.1.1` provides no
+    /// public prefix-caching timestamp parser (`parse_temporal_fraction` is
+    /// crate-private). Only extended `YYYY-MM-DDTHH:MM:SS(.frac)?Z` prefixes
+    /// (with non-negative epoch seconds and non-leap second `!= 60`) are
+    /// cached; every other format falls through to `jiff`.
+    fn split_time_cached<'a>(&mut self, payload: &'a [u8]) -> Option<(i128, &'a [u8])> {
+        let space = payload.iter().take(40).position(|b| *b == b' ')?;
+        let stamp = &payload[..space];
+        let rest = &payload[space + 1..];
+        if let Some((prefix, sec_ns)) = self.cached_sec
+            && stamp.len() >= 20
+            && stamp[stamp.len() - 1] == b'Z'
+            && stamp[..19] == prefix
+        {
+            if stamp.len() == 20 {
+                return Some((sec_ns, rest));
+            }
+            if stamp[19] == b'.'
+                && let Some(frac) = parse_frac_nanos(&stamp[20..stamp.len() - 1])
+            {
+                return Some((sec_ns + i128::from(frac), rest));
+            }
+        }
+        let time: Timestamp = std::str::from_utf8(stamp).ok()?.parse().ok()?;
+        if is_cacheable_utc_prefix(stamp, time)
+            && let Ok(prefix) = <[u8; 19]>::try_from(&stamp[..19])
+        {
+            self.cached_sec = Some((prefix, i128::from(time.as_second()) * NANOS));
+        }
+        Some((time.as_nanosecond(), rest))
+    }
+}
+
+/// Whether `stamp` (already validated by `jiff::Timestamp::from_str`) has the
+/// exact extended RFC 3339 UTC shape `YYYY-MM-DDTHH:MM:SS(.frac)?Z` with a
+/// non-negative non-leap second, safe to reuse as a 19-byte prefix cache.
+fn is_cacheable_utc_prefix(stamp: &[u8], time: Timestamp) -> bool {
+    stamp.len() >= 20
+        && stamp[stamp.len() - 1] == b'Z'
+        && (stamp.len() == 20 || stamp[19] == b'.')
+        && stamp[4] == b'-'
+        && stamp[7] == b'-'
+        && stamp[10] == b'T'
+        && stamp[13] == b':'
+        && stamp[16] == b':'
+        && time.as_nanosecond() >= 0
+        && &stamp[17..19] != b"60"
+}
+
+/// Parse 1..=9 ASCII fractional second digits into nanoseconds.
+fn parse_frac_nanos(digits: &[u8]) -> Option<u32> {
+    if digits.is_empty() || digits.len() > 9 {
+        return None;
+    }
+    let mut value: u32 = 0;
+    for &byte in digits {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + u32::from(byte - b'0');
+    }
+    let scale = 10_u32.pow(9 - u32::try_from(digits.len()).ok()?);
+    Some(value * scale)
 }
 
 /// The time at the start of `payload` and the bytes after its space.
@@ -278,10 +370,8 @@ async fn read(
     let mut lines = Lines::default();
     while let Some(output) = stream.next().await {
         let output = output.with_context(|| format!("reading the log of {id}"))?;
-        for line in lines.push(output) {
-            if keep(line).is_break() {
-                return Ok(());
-            }
+        if lines.push_each(output, &mut keep).is_break() {
+            return Ok(());
         }
     }
     for line in lines.finish() {
@@ -594,11 +684,18 @@ pub async fn scan(
     let mut unyielded = 0;
     while let Some(output) = stream.next().await {
         let output = output.with_context(|| format!("reading the log of {id}"))?;
-        for line in lines.push(output) {
-            unyielded += line.bytes.len();
-            if keep(line.position) && each(line).is_break() {
-                return Ok(ControlFlow::Break(()));
-            }
+        if lines
+            .push_each(output, |line| {
+                unyielded += line.bytes.len();
+                if keep(line.position) && each(line).is_break() {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_break()
+        {
+            return Ok(ControlFlow::Break(()));
         }
         if unyielded >= YIELD_EVERY {
             unyielded = 0;
@@ -679,8 +776,14 @@ pub fn follow(
             }
             match state.outputs.next().await {
                 Some(Ok(output)) => {
-                    let lines = state.lines.push(output);
-                    state.keep(lines);
+                    let after = state.after;
+                    let queue = &mut state.queue;
+                    let _ = state.lines.push_each(output, |line| {
+                        if line.position > after {
+                            queue.push_back(line);
+                        }
+                        ControlFlow::Continue(())
+                    });
                 }
                 Some(Err(err)) => {
                     state.done = true;
@@ -2015,6 +2118,98 @@ mod tests {
             }
             if all_strictly_newer && all_streams_clean {
                 proptest::prop_assert!(cuts.is_empty(), "unexpected cuts: {:?}", cuts);
+            }
+        }
+    }
+
+    #[test]
+    fn split_time_cached_matches_jiff_across_same_and_new_seconds() {
+        assert_eq!(parse_frac_nanos(b"5"), Some(500_000_000));
+        assert_eq!(parse_frac_nanos(b"000000009"), Some(9));
+        assert_eq!(parse_frac_nanos(b"123456789"), Some(123_456_789));
+        assert_eq!(parse_frac_nanos(b""), None);
+        assert_eq!(parse_frac_nanos(b"1234567890"), None);
+        assert_eq!(parse_frac_nanos(b"12a"), None);
+
+        // Non-extended / pre-1970 / offset / leap-second shapes must never
+        // populate `cached_sec` or corrupt subsequent lines.
+        let non_cacheable = [
+            "20260412T101530.123Z basic-iso\n",
+            "20260412T101530.123Z basic-iso-repeat\n",
+            "20260412T101530.123.5Z invalid-double-dot\n",
+            "+002026-04-12T10:15Z six-digit-no-sec\n",
+            "+002026-04-12T10:15.5Z invalid-frac-min\n",
+            "1969-12-31T23:59:59.5Z pre-epoch\n",
+            "2026-04-12T10:15:31.25+02:00 with-offset\n",
+            "2016-12-31T23:59:60Z leap-sec\n",
+        ];
+        let mut isolated = Lines::default();
+        for sample in non_cacheable {
+            let expected = split_time(sample.as_bytes()).map(|(t, rest)| (t.as_nanosecond(), rest));
+            assert_eq!(
+                isolated.split_time_cached(sample.as_bytes()),
+                expected,
+                "{sample:?}"
+            );
+            assert_eq!(isolated.cached_sec, None, "must not cache {sample:?}");
+        }
+
+        let mut lines = Lines::default();
+        let samples = [
+            "2026-04-12T10:15:30.100000000Z first\n",
+            "2026-04-12T10:15:30Z whole-second\n",
+            "2026-04-12T10:15:30.5Z one-digit\n",
+            "2026-04-12T10:15:30.000000009Z nine-digits\n",
+            "2026-04-12T10:15:30.123456789Z full-nanos\n",
+            "2026-04-12T10:15:31.25Z next-second\n",
+            "2026-04-12T10:15:31.25+02:00 with-offset\n",
+            "2026-04-12T10:15:31.Z bad-empty-frac\n",
+            "2026-04-12T10:15:31.12aZ bad-alpha-frac\n",
+            "2026-04-12T10:15:31.1234567890Z ten-digits\n",
+            "no-timestamp-here\n",
+        ];
+        for sample in samples {
+            let expected = split_time(sample.as_bytes()).map(|(t, rest)| (t.as_nanosecond(), rest));
+            let actual = lines.split_time_cached(sample.as_bytes());
+            assert_eq!(actual, expected, "{sample:?}");
+        }
+        assert_eq!(
+            lines.cached_sec.map(|(prefix, _)| prefix),
+            Some(*b"2026-04-12T10:15:31")
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn split_time_cached_always_matches_jiff(
+            entries in proptest::collection::vec(
+                (
+                    0u32..4,
+                    0u32..5,
+                    proptest::option::of(0u32..1_000_000_000),
+                    1usize..=9,
+                    proptest::bool::ANY,
+                ),
+                1..24,
+            )
+        ) {
+            let mut lines = Lines::default();
+            for (kind, sec, frac, width, utc) in entries {
+                let s = match kind {
+                    0 => match frac {
+                        None => format!("2026-04-12T10:15:{sec:02}{} body\n", if utc { "Z" } else { "+02:00" }),
+                        Some(f) => {
+                            let full = format!("{f:09}");
+                            format!("2026-04-12T10:15:{sec:02}.{}{}", &full[..width], if utc { "Z body\n" } else { "+02:00 body\n" })
+                        }
+                    },
+                    1 => format!("20260412T1015{sec:02}.123Z basic\n"),
+                    2 => format!("+002026-04-12T10:1{sec}Z six-digit\n"),
+                    _ => format!("2026-04-12T10:15:{sec:02}.badZ invalid\n"),
+                };
+                let expected = split_time(s.as_bytes()).map(|(t, rest)| (t.as_nanosecond(), rest));
+                let actual = lines.split_time_cached(s.as_bytes());
+                proptest::prop_assert_eq!(actual, expected, "input: {:?}", s);
             }
         }
     }

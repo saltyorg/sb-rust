@@ -34,7 +34,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::Engine as _;
 use rustix::fs::{Mode, OFlags, ResolveFlags};
@@ -357,7 +357,13 @@ fn regular(file: File) -> io::Result<Option<(File, std::fs::Metadata)>> {
 
 /// Check one file: missing, bad (not a regular file, another size or
 /// digest, unreadable) or good.
-fn check(root: &OwnedFd, expected: &Expected, token: &CancellationToken, findings: &mut Findings) {
+fn check(
+    root: &OwnedFd,
+    expected: &Expected,
+    token: &CancellationToken,
+    buf: &mut [u8],
+    findings: &mut Findings,
+) {
     let (file, meta) = match open_beneath(root, &expected.relative) {
         Ok(Some(opened)) => opened,
         Ok(None) => {
@@ -374,7 +380,7 @@ fn check(root: &OwnedFd, expected: &Expected, token: &CancellationToken, finding
         findings.bad.push(expected.path.clone());
         return;
     }
-    match sb_release::sha256_reader(Cancellable { file, token }) {
+    match sb_release::sha256_reader_with(Cancellable { file, token }, buf) {
         Ok(digest) if digest == expected.sha256 => {}
         _ => findings.bad.push(expected.path.clone()),
     }
@@ -411,11 +417,12 @@ fn check_all(
     let found = Mutex::new(Findings::default());
     let work = || {
         let mut findings = Findings::default();
+        let mut buf = vec![0; sb_release::SHA256_BUF_LEN];
         while !token.is_cancelled() {
             let Some(file) = expected.get(next.fetch_add(1, Ordering::Relaxed)) else {
                 break;
             };
-            check(root, file, token, &mut findings);
+            check(root, file, token, &mut buf, &mut findings);
         }
         found
             .lock()
@@ -515,7 +522,7 @@ pub fn write_release_manifest(
             held.st_uid
         ))));
     }
-    let mut files = BTreeMap::new();
+    let mut to_hash: Vec<(PathBuf, PathBuf, String)> = Vec::new();
     let mut links = BTreeMap::new();
     let walk = walkdir::WalkDir::new(release)
         .follow_links(false)
@@ -533,24 +540,19 @@ pub fn write_release_manifest(
         };
         let name = relative.to_string_lossy().into_owned();
         let kind = entry.file_type();
-        let hash_failed = |cause| WriteError::Hash {
-            path: path.to_path_buf(),
-            cause,
-        };
         if kind.is_symlink() {
             let target = link_beneath(&root, relative)
                 .and_then(|found| found.ok_or_else(|| io::ErrorKind::NotFound.into()))
-                .map_err(hash_failed)?;
+                .map_err(|cause| WriteError::Hash {
+                    path: path.to_path_buf(),
+                    cause,
+                })?;
             links.insert(name, target.to_string_lossy().into_owned());
         } else if kind.is_file() && path.extension().is_none_or(|ext| ext != "pyc") {
-            let hashed = open_beneath(&root, relative)
-                .and_then(|opened| opened.ok_or_else(|| io::ErrorKind::NotFound.into()))
-                .and_then(|(file, meta)| Ok((sb_release::sha256_reader(file)?, meta.len())));
-            let (digest, size) = hashed.map_err(hash_failed)?;
-            let sha256 = hex::encode(digest);
-            files.insert(name, FileEntry { sha256, size });
+            to_hash.push((path.to_path_buf(), relative.to_path_buf(), name));
         }
     }
+    let files = hash_release_files(&root, &to_hash)?;
     let count = files.len();
     let text = serde_json::to_vec(&ReleaseManifest {
         schema: SCHEMA,
@@ -581,6 +583,85 @@ pub fn write_release_manifest(
         .persist(manifest)
         .map_err(|err| failed(err.error))?;
     Ok(count)
+}
+
+/// Hash `to_hash` beneath `root` on [`THREADS`] scoped threads, each worker
+/// reusing one 64 KiB read buffer (matching [`check_all`];
+/// <https://doc.rust-lang.org/std/thread/fn.scope.html>).
+fn hash_release_files(
+    root: &OwnedFd,
+    to_hash: &[(PathBuf, PathBuf, String)],
+) -> Result<BTreeMap<String, FileEntry>, WriteError> {
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let results: Mutex<BTreeMap<String, FileEntry>> = Mutex::new(BTreeMap::new());
+    let first_err: Mutex<Option<WriteError>> = Mutex::new(None);
+    let work = || {
+        let mut local = Vec::new();
+        let mut buf = vec![0; sb_release::SHA256_BUF_LEN];
+        while !stop.load(Ordering::Relaxed) {
+            let Some((path, relative, name)) = to_hash.get(next.fetch_add(1, Ordering::Relaxed))
+            else {
+                break;
+            };
+            let hashed = open_beneath(root, relative)
+                .and_then(|opened| opened.ok_or_else(|| io::ErrorKind::NotFound.into()))
+                .and_then(|(file, meta)| {
+                    Ok((sb_release::sha256_reader_with(file, &mut buf)?, meta.len()))
+                });
+            match hashed {
+                Ok((digest, size)) => local.push((
+                    name.clone(),
+                    FileEntry {
+                        sha256: hex::encode(digest),
+                        size,
+                    },
+                )),
+                Err(cause) => {
+                    stop.store(true, Ordering::Relaxed);
+                    let mut slot = first_err
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() {
+                        *slot = Some(WriteError::Hash {
+                            path: path.clone(),
+                            cause,
+                        });
+                    }
+                    return;
+                }
+            }
+        }
+        if !stop.load(Ordering::Relaxed) {
+            results
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(local);
+        }
+    };
+    let worker_count = THREADS.min(to_hash.len().max(1));
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (1..worker_count)
+            .filter_map(|_| {
+                sb_cli_core::spawn::scoped_thread(std::thread::Builder::new(), scope, work).ok()
+            })
+            .collect();
+        work();
+        for worker in workers {
+            if let Err(panic) = worker.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    });
+    if let Some(err) = first_err
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        return Err(err);
+    }
+    Ok(results
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 /// What [`check_release`] did.
@@ -1377,5 +1458,40 @@ mod tests {
                 manifest.display()
             )))
         );
+    }
+
+    #[test]
+    fn hash_release_files_hashes_in_parallel_and_reports_hash_error() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut to_hash = Vec::new();
+        for i in 0..8 {
+            let rel = PathBuf::from(format!("f{i}.py"));
+            let full = dir.path().join(&rel);
+            std::fs::write(&full, format!("body-{i}")).expect("write");
+            to_hash.push((full, rel, format!("f{i}.py")));
+        }
+        let root = open_root(dir.path()).expect("root");
+        let hashed = hash_release_files(&root, &to_hash).expect("hashed");
+        assert_eq!(hashed.len(), 8);
+        for i in 0..8 {
+            let entry = &hashed[&format!("f{i}.py")];
+            assert_eq!(
+                entry.size,
+                u64::try_from(format!("body-{i}").len()).unwrap()
+            );
+        }
+        let missing = dir.path().join("gone.py");
+        let err = hash_release_files(
+            &root,
+            &[(missing.clone(), PathBuf::from("gone.py"), "gone.py".into())],
+        )
+        .expect_err("missing file fails");
+        match err {
+            WriteError::Hash { path, cause } => {
+                assert_eq!(path, missing);
+                assert_eq!(cause.kind(), io::ErrorKind::NotFound);
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }

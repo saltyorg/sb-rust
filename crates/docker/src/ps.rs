@@ -275,8 +275,9 @@ impl Row {
     pub fn new(summary: &ContainerSummary, inspect: &ContainerInspectResponse) -> Self {
         let id = summary.id.clone().unwrap_or_default();
         let names = summary.names.as_deref().unwrap_or_default();
-        let state = inspect.state.clone().unwrap_or_default();
-        let (status, role) = status(&state);
+        let default_state = ContainerState::default();
+        let state = inspect.state.as_ref().unwrap_or(&default_state);
+        let (status, role) = status(state);
         let labels = inspect
             .config
             .as_ref()
@@ -291,6 +292,7 @@ impl Row {
             // `none` and empty mean no health check (docker spec).
             health: state
                 .health
+                .as_ref()
                 .and_then(|h| h.status)
                 .filter(|h| !matches!(h, Health::NONE | Health::EMPTY))
                 .map(|h| h.to_string()),

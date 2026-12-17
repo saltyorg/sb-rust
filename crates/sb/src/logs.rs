@@ -49,20 +49,37 @@ pub fn logs(shutdown: &Shutdown) -> anyhow::Result<()> {
 
 async fn run(shutdown: &Shutdown) -> anyhow::Result<()> {
     let token = shutdown.token();
-    let services = Systemd::new().services(&default_filters(), &token).await?;
+    let systemd = Systemd::new();
+    let filters = default_filters();
+    let docker_token = token.child_token();
+    // List systemd services and Docker containers concurrently, cancelling the
+    // Docker probe immediately if the systemd listing fails
+    // (<https://docs.rs/tokio/1.54.2/tokio/macro.join.html>).
+    let services_fut = async {
+        let result = systemd.services(&filters, &token).await;
+        if result.is_err() {
+            docker_token.cancel();
+        }
+        result
+    };
+    let docker_fut = async {
+        match docker::address() {
+            Ok(address) => docker_token
+                .run_until_cancelled(docker::containers(&address))
+                .await
+                .ok_or_else(|| anyhow::anyhow!("interrupted")),
+            Err(err) => Ok(Err(err)),
+        }
+    };
+    let (services, listed) = tokio::join!(services_fut, docker_fut);
+    let services = services?;
     // A signal during the list: finish_run shows "interrupted".
     if token.is_cancelled() {
         anyhow::bail!("interrupted");
     }
     // An unreachable daemon isn't an error here: the Containers section
     // says so (tui spec, "First load before the screen").
-    let listed = match docker::address() {
-        Ok(address) => token
-            .run_until_cancelled(docker::containers(&address))
-            .await
-            .ok_or_else(|| anyhow::anyhow!("interrupted"))?,
-        Err(err) => Err(err),
-    };
+    let listed = listed?;
     let docker = match listed {
         Ok((daemon, rows)) => sb_tui::Docker::Listed { daemon, rows },
         Err(err) => {
@@ -160,16 +177,20 @@ async fn show(
 async fn with_journal(list: Vec<Service>) -> anyhow::Result<sb_tui::Services> {
     let release = sb_host::ubuntu_release()?;
     let source = journal_source(set_override(std::env::var_os("SB_JOURNAL_DIR")));
-    // The run's span goes along to each thread (cli-core's `spawn`).
-    let journal = sb_cli_core::spawn::blocking(move || Journal::open(source, &release)).await??;
-    let coredump_uid = sb_cli_core::spawn::blocking(journal::coredump_uid)
-        .await?
-        .unwrap_or_else(|err| {
-            // The unit's own entries still show; only 26.04's coredump
-            // term needs the uid.
-            tracing::warn!(error = %err, "systemd-coredump's uid not looked up");
-            None
-        });
+    // The run's span goes along to each thread (cli-core's `spawn`), and
+    // both blocking probes run concurrently
+    // (<https://docs.rs/tokio/1.54.2/tokio/macro.join.html>).
+    let (journal, coredump) = tokio::join!(
+        sb_cli_core::spawn::blocking(move || Journal::open(source, &release)),
+        sb_cli_core::spawn::blocking(journal::coredump_uid),
+    );
+    let journal = journal??;
+    let coredump_uid = coredump?.unwrap_or_else(|err| {
+        // The unit's own entries still show; only 26.04's coredump
+        // term needs the uid.
+        tracing::warn!(error = %err, "systemd-coredump's uid not looked up");
+        None
+    });
     Ok(sb_tui::Services {
         list,
         journal,

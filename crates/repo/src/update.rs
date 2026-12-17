@@ -105,8 +105,9 @@ impl Repo {
     ///    must have an upstream that is still there, both checked before
     ///    the worktree changes (decision 8; "Order": a refused run leaves
     ///    the checkout as it was);
-    /// 5. "Resetting repository to `branch`": clean, reset to `HEAD`
-    ///    (decision 7), `checkout <branch> --`, clean, reset to `@{u}`;
+    /// 5. "Resetting repository to `branch`": when switching branches, clean,
+    ///    reset to `HEAD` (decision 7), `checkout <branch> --`, clean, and
+    ///    reset to `@{u}`; when already on `branch`, clean and reset to `@{u}`;
     ///    never `clean -x`, so ignored files (Saltbox's config) stay;
     /// 6. "Updating git submodules", when the checkout has a
     ///    `.gitmodules` (difference 15);
@@ -185,9 +186,10 @@ impl Repo {
         }
         self.require_upstream(branch, current == branch, &token)
             .await?;
+        let same_branch = current == branch;
         let resetting = format!("Resetting repository to {branch}");
         step.step(Labels::new(&resetting, &resetting), async |step| {
-            self.reset_to(step, branch).await
+            self.reset_to(step, branch, same_branch).await
         })
         .await?;
         let submodules = "Updating git submodules";
@@ -693,25 +695,35 @@ impl Repo {
     }
 
     /// The reset sub-step's commands (sb-go's `resetCommands`, with the
-    /// reset before checkout to `HEAD` and `--` after the branch).
-    async fn reset_to(&self, step: &mut Step, branch: &str) -> anyhow::Result<()> {
+    /// reset before checkout to `HEAD` and `--` after the branch). When
+    /// already on `branch` (`same_branch`), `require_upstream` already verified
+    /// tracking and `clean -df` followed by `reset --hard @{u}` reaches the
+    /// same state without four redundant git spawns.
+    async fn reset_to(
+        &self,
+        step: &mut Step,
+        branch: &str,
+        same_branch: bool,
+    ) -> anyhow::Result<()> {
         let clean = || self.git().arg("clean").arg("--quiet").arg("-df");
         self.change(step, clean()).await?;
-        let reset = self.git().arg("reset").arg("--quiet").arg("--hard");
-        self.change(step, reset).await?;
-        let checkout = self
-            .git()
-            .arg("checkout")
-            .arg("--quiet")
-            .shown_value(branch)
-            .arg("--");
-        self.change(step, checkout).await?;
-        self.change(step, clean()).await?;
-        // Checked before anything changed too ([`Repo::require_upstream`]);
-        // here again for the branch now checked out, which git's checkout
-        // guess may have left without one (root's `branch.autoSetupMerge`
-        // off; repo spec, Known limits).
-        self.require_tracked(branch, &step.token()).await?;
+        if !same_branch {
+            let reset = self.git().arg("reset").arg("--quiet").arg("--hard");
+            self.change(step, reset).await?;
+            let checkout = self
+                .git()
+                .arg("checkout")
+                .arg("--quiet")
+                .shown_value(branch)
+                .arg("--");
+            self.change(step, checkout).await?;
+            self.change(step, clean()).await?;
+            // Checked before anything changed too ([`Repo::require_upstream`]);
+            // here again for the branch now checked out, which git's checkout
+            // guess may have left without one (root's `branch.autoSetupMerge`
+            // off; repo spec, Known limits).
+            self.require_tracked(branch, &step.token()).await?;
+        }
         let reset = self
             .git()
             .arg("reset")

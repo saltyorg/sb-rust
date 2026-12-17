@@ -245,10 +245,19 @@ fn check(requested: &[String], repo: Side, own: &[String], other: &[String]) -> 
 /// agnivade/levenshtein counts runes
 /// (<https://docs.rs/strsim/0.11.1/strsim/fn.levenshtein.html>).
 fn closest<'a>(tag: &str, tags: &'a [String]) -> Option<&'a str> {
+    let tag_len = tag.chars().count();
     let mut best: Option<(usize, &str)> = None;
     for candidate in tags {
+        // Edit distance is at least the scalar-count difference; skip
+        // candidates that cannot beat `best` (or exceed `MOST_EDITS`).
+        let Some(limit) = best.map_or(Some(MOST_EDITS), |(fewest, _)| fewest.checked_sub(1)) else {
+            break;
+        };
+        if tag_len.abs_diff(candidate.chars().count()) > limit {
+            continue;
+        }
         let edits = strsim::levenshtein(tag, candidate);
-        if edits <= MOST_EDITS && best.is_none_or(|(fewest, _)| edits < fewest) {
+        if edits <= limit {
             best = Some((edits, candidate));
         }
     }
