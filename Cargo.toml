@@ -38,9 +38,11 @@ anstyle-lossy = "1.1.5"
 anstyle-parse = "1.0.0"
 console = "0.16.6"
 # term-ui's prompts (term-ui spec, "Prompts"; stack table "Prompts"):
-# the confirm only for now; the password feature comes with its first user.
+# the confirms, read through its `Input`; the password feature comes with
+# its first user.
 dialoguer = { version = "0.12.0", default-features = false }
-# Only the colour type for now; tables bring `Table` with their task.
+# term-ui's tables (`builder::Builder`) and their colour type; cli-core's
+# help wrapping.
 tabled = { version = "0.22.0", default-features = false, features = ["std", "ansi"] }
 termtree = "1.0.0"
 indicatif = "0.18.6"

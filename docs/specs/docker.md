@@ -931,7 +931,9 @@ overrides.
 4. **`DOCKER_HOST` through the sudo relaunch:** sb-go's behaviour;
    cli-core's preserve list is unchanged, so a non-root user's `DOCKER_HOST`
    and `DOCKER_API_VERSION` don't reach the root run (Saltbox's Docker is
-   local).
+   local). Errors and the run log name the address as set, userinfo
+   included: Saltbox never sets up a remote or authenticated Docker
+   connection (the maintainer, 2026-11-05).
 
 ## Decisions (maintainer, 2026-11-06: start, stop and restart)
 

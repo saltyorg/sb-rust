@@ -68,8 +68,8 @@ deny = [
     # editors: crates/sb/src/edit.rs); python-env's uv, Python and git;
     # ops' locale programs and bench's systemd-detect-virt.
     { crate = "sb-exec", wrappers = ["sb", "sb-ops", "sb-docker", "sb-release", "sb-host", "sb-repo", "sb-motd", "sb-ansible", "sb-python-env", "sb-completion"] },
-    # docker: sb docker ps (and later start/stop/restart, the picker's
-    # list, log streams), used by the binary.
+    # docker: sb docker's commands, the picker's list and log streams,
+    # used by the binary, sb-tui and sb-motd.
     { crate = "sb-docker", wrappers = ["sb", "sb-tui", "sb-motd"] },
     # host: the supported-release check and the journal reader's wrapper
     # (sb-journal's types and its tokio glue), used by the binary; ops'
@@ -86,8 +86,8 @@ deny = [
     { crate = "sb-toilet", wrappers = ["sb-motd"] },
     # sb's boxes port (ADR-035): motd's banner alone.
     { crate = "sb-boxes", wrappers = ["sb-motd"] },
-    # repo: git on Saltbox's checkouts (repo spec); used by ops' branch
-    # commands (and later update and setup) and ansible. Its own name is
+    # repo: git on Saltbox's checkouts (repo spec); used by ops' branch,
+    # update and setup commands and ansible. Its own name is
     # its self dev-dependency, which turns `testing` on for its tests (as
     # sb-journal's).
     { crate = "sb-repo", wrappers = ["sb-ops", "sb-repo", "sb-ansible"] },
@@ -101,7 +101,7 @@ deny = [
     # inline form (ops spec, assumption 4).
     { crate = "sb-tui", wrappers = ["sb", "sb-ops"] },
     # release: GitHub release lookup, verified downloads and sb
-    # self-update, used by the binary (and later python-env and ops). Its
+    # self-update, used by the binary, python-env and ops. Its
     # own name is its self dev-dependency, which turns `testing` on for
     # its tests (as sb-journal's).
     { crate = "sb-release", wrappers = ["sb", "sb-release", "sb-python-env", "sb-ops"] },
@@ -111,8 +111,8 @@ deny = [
     { crate = "sb-motd", wrappers = ["sb"] },
     # ansible: playbook runs by tag, the tag listing and its cache (sb
     # install, list and diag) over exec, host, repo, term-ui and cli-core
-    # (ansible spec, amendment 4), used by the binary (and later
-    # completion and ops).
+    # (ansible spec, amendment 4), used by the binary, completion and
+    # ops.
     { crate = "sb-ansible", wrappers = ["sb", "sb-ops", "sb-completion"] },
     # python-env: the uv-managed Python, the Ansible venv, deadsnakes and
     # saltbox.fact (python-env spec), over exec, term-ui, host and release;
@@ -140,7 +140,7 @@ deny = [
     { crate = "bollard", wrappers = ["sb-docker"] },
     # completion: Tab completion through clap_complete's engine, the tag
     # completer over ansible's cache, and the shells' registration files
-    # (completion spec), used by the binary (and later ops' refresh).
+    # (completion spec), used by the binary and ops' refresh.
     { crate = "sb-completion", wrappers = ["sb", "sb-ops"] },
 ]
 

@@ -50,7 +50,7 @@
 # - the job: scripts/ci-rehearsal/job.py reads ci.yml and runs the job's
 #   steps as the runner does, each `run` step as written and each action
 #   from its repository at the pinned commit (install-action's binaries,
-#   setup-node, setup-python, rust-cache), so the tools come at
+#   setup-python, rust-cache), so the tools come at
 #   ci.yml's versions the way CI installs them, and check.sh task runs
 #   with the command and environment ci.yml gives it, as root through
 #   sudo, as a push to main does: the push's earlier commit (its event's
