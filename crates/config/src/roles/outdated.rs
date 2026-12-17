@@ -10,9 +10,9 @@
 //! file adds nothing; one whose file sb can't read adds nothing, and
 //! [`Roles::metadata`] records why in the run log.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use saphyr_parser::{Event, Parser};
@@ -71,24 +71,29 @@ pub(crate) fn check(
 ) -> Found {
     let saltbox = Roles::saltbox(root);
     let sandbox_root = sb_cli_core::config::sandbox_dir_or(sandbox_var, || {
-        sb_cli_core::config::appdata_path(&sb_cli_core::config::inventory_path(root))
+        sb_cli_core::config::appdata_from_prepared(prepared)
     });
     let sandbox = Roles::sandbox(&sandbox_root, root);
-    let mut declared: Vec<(&Roles, String)> = role_names(root, SALTBOX_DIRECTORIES)
-        .into_iter()
-        .map(|role| (&saltbox, role))
-        .collect();
+    let mut declared: Vec<(&Roles, String, Option<PathBuf>)> =
+        role_files(root, SALTBOX_DIRECTORIES)
+            .into_iter()
+            .map(|(role, file)| (&saltbox, role, file))
+            .collect();
     if sandbox_root.is_dir() {
         declared.extend(
-            role_names(&sandbox_root, SANDBOX_DIRECTORIES)
+            role_files(&sandbox_root, SANDBOX_DIRECTORIES)
                 .into_iter()
-                .map(|role| (&sandbox, role)),
+                .map(|(role, file)| (&sandbox, role, file)),
         );
     }
     let read: Vec<Read<'_>> = declared
         .into_iter()
-        .filter_map(|(roles, role)| {
-            let metadata = roles.metadata(&role).ok()?;
+        .filter_map(|(roles, role, file)| {
+            let metadata = match file {
+                Some(file) => roles.load_live(&role, &file),
+                None => roles.metadata(&role),
+            }
+            .ok()?;
             Some((roles, role, metadata))
         })
         .collect();
@@ -203,25 +208,40 @@ fn reported(findings: &HashMap<String, Finding>, file: &str, keys: &[Key]) -> Fo
 
 /// The role folders under `repository`'s roles `directories` (the
 /// resolver's, so the two read the same roles) that have a metadata file,
-/// by name, each once.
-fn role_names(repository: &Path, directories: &[&str]) -> Vec<String> {
-    let mut names: Vec<String> = directories
-        .iter()
-        .filter_map(|directory| {
-            let directory = repository.join(directory);
-            let entries = std::fs::read_dir(&directory).ok()?;
-            Some((directory, entries))
-        })
-        .flat_map(|(directory, entries)| {
-            entries
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                .filter(|name| is_role_name(name))
-                .filter(move |name| directory.join(name).join("meta/saltbox_role.yml").is_file())
-        })
-        .collect();
-    names.sort();
-    names.dedup();
-    names
+/// sorted by name, each once. When the metadata file is in the first
+/// directory (`directories[0]`), its path is kept so the caller can read it
+/// directly without repeating the `stat` lookup; later directories return
+/// `None` so `Roles::metadata` still enforces higher-precedence error
+/// checks (for example a symlink loop in `roles/`).
+fn role_files(repository: &Path, directories: &[&str]) -> BTreeMap<String, Option<PathBuf>> {
+    let mut found = BTreeMap::new();
+    for (dir_index, directory) in directories.iter().enumerate() {
+        let directory = repository.join(directory);
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !is_role_name(&name) || found.contains_key(&name) {
+                continue;
+            }
+            // Skip plain files directly from directory-entry metadata
+            // (`d_type`) without issuing a `stat` for `meta/saltbox_role.yml`.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if !kind.is_dir() && !kind.is_symlink() {
+                continue;
+            }
+            let file = directory.join(&name).join("meta/saltbox_role.yml");
+            if file.is_file() {
+                found.insert(name, (dir_index == 0).then_some(file));
+            }
+        }
+    }
+    found
 }
 
 /// The root mapping's scalar keys with their positions (1-based line and

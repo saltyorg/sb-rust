@@ -15,7 +15,7 @@ use std::fmt;
 use std::path::Path;
 
 use saphyr::{MarkedYamlOwned, ScalarStyle, YamlDataOwned};
-use saphyr_parser::{Event, Span, SpannedEventReceiver};
+use saphyr_parser::Event;
 use sb_cli_core::config::yaml;
 
 use crate::issue::Issue;
@@ -259,13 +259,11 @@ pub fn read(path: &Path, role: &str, place: Place) -> Result<Metadata, String> {
     };
     let prepared = crate::parse::prepare(FILE, &text).map_err(|issues| not_yaml(&issues))?;
     yaml::with_stack(prepared.depth(), || {
-        let root = crate::parse::load(FILE, &prepared).map_err(|issues| not_yaml(&issues))?;
+        let mut refused = Refused(None);
+        let root = crate::parse::load_observing(FILE, &prepared, |event| refused.record(event))
+            .map_err(|issues| not_yaml(&issues))?;
         // The version first, so a newer format reads as one.
         version(field(&mapping(&root, "")?, "schema"))?;
-        let mut refused = Refused(None);
-        prepared
-            .load_raw(&mut refused)
-            .map_err(|err| format!("it isn't YAML Ansible accepts: {err}"))?;
         if let Some(what) = refused.0 {
             return Err(format!("it has {what}"));
         }
@@ -280,9 +278,12 @@ pub fn read(path: &Path, role: &str, place: Place) -> Result<Metadata, String> {
 /// collection (`!!map`).
 struct Refused(Option<&'static str>);
 
-impl<'input> SpannedEventReceiver<'input> for Refused {
-    fn on_event(&mut self, event: Event<'input>, _span: Span) {
-        let found = match event {
+impl Refused {
+    fn record(&mut self, event: &Event<'_>) {
+        if self.0.is_some() {
+            return;
+        }
+        self.0 = match event {
             Event::Alias(_)
             | Event::Scalar(_, _, 1.., _)
             | Event::MappingStart(1.., _)
@@ -292,9 +293,6 @@ impl<'input> SpannedEventReceiver<'input> for Refused {
             | Event::SequenceStart(_, Some(_)) => Some("a tag"),
             _ => None,
         };
-        if self.0.is_none() {
-            self.0 = found;
-        }
     }
 }
 

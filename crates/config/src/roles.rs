@@ -103,19 +103,34 @@ impl Roles {
         answer
     }
 
+    /// Loads `role`'s live metadata directly from `file` (when the caller
+    /// already verified `file` is in the highest-precedence roles directory)
+    /// and caches the result identically to [`Self::metadata`].
+    pub(crate) fn load_live(&self, role: &str, file: &Path) -> Answer {
+        if let Some(answer) = self.read.borrow().get(role) {
+            return answer.clone();
+        }
+        let answer = metadata::read(file, role, Place::Live)
+            .map_err(|reason| format!("{}: {reason}", file.display()))
+            .map(Rc::new)
+            .map_err(|reason| {
+                tracing::warn!(role, reason = %reason, "role metadata unknown");
+                Rc::from(reason)
+            });
+        self.read
+            .borrow_mut()
+            .insert(role.to_string(), answer.clone());
+        answer
+    }
+
     /// The first file that has `role`, read.
     fn find(&self, role: &str) -> Result<Metadata, String> {
         // A role name is a path component, so nothing else reaches a path.
         if !metadata::is_role_name(role) {
             return Err(format!("`{role}` isn't a role name"));
         }
-        // Whether some roles directory has the role's folder, to tell a
-        // role without metadata from one that isn't there; for the
-        // message only, so an unreadable folder counts as absent.
-        let mut folder = false;
         for repository in &self.repositories {
             for directory in repository.directories {
-                folder |= repository.root.join(directory).join(role).is_dir();
                 // The first file found wins, as Saltbox's
                 // `saltbox_role_defaults` plugin finds it: a role folder
                 // without one is passed over.
@@ -141,6 +156,15 @@ impl Roles {
                     .map_err(|reason| format!("{}: {reason}", file.display()));
             }
         }
+        // Only check whether a role folder exists when no metadata file was
+        // found, to tell a role without metadata from one that isn't there;
+        // an unreadable folder counts as absent.
+        let folder = self.repositories.iter().any(|repository| {
+            repository
+                .directories
+                .iter()
+                .any(|directory| repository.root.join(directory).join(role).is_dir())
+        });
         if folder {
             Err(format!("role {role} has no role metadata"))
         } else {

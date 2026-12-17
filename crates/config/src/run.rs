@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use sb_cli_core::cancel::CancellationToken;
 use sb_cli_core::config::{read_inventory, read_small, yaml};
 use sb_cli_core::exit::Exit;
 use sb_term_ui::{Labels, Runner, Step};
@@ -284,17 +285,41 @@ pub async fn run_recording(
             let mut failed = false;
             // One root for every file's default copy (`defaults::Root`).
             let root = Root::new(&settings.root);
-            for file in FILES {
+            let mut precheck: Option<Precheck> = None;
+            let first = FILES[0];
+            let first_result = step
+                .step(file_labels(first), async |step| {
+                    let before = Before {
+                        results: Some(&results),
+                        precheck_slot: Some(&mut precheck),
+                        ..Before::default()
+                    };
+                    validate_file_into(step, settings, &root, first, Checks::Run, backups, before)
+                        .await
+                })
+                .await;
+            failed |= first_result.is_err();
+            let mut prechecked = match precheck {
+                Some(precheck) => precheck.finish(step.token().is_cancelled()).await,
+                None => Vec::new(),
+            };
+            let mut prechecked_iter = prechecked.drain(..);
+            for file in &FILES[1..] {
+                let before = Before {
+                    results: Some(&results),
+                    prechecked: prechecked_iter.next().flatten(),
+                    ..Before::default()
+                };
                 let result = step
-                    .step(file_labels(file), async |step| {
+                    .step(file_labels(*file), async |step| {
                         validate_file_into(
                             step,
                             settings,
                             &root,
-                            file,
+                            *file,
                             Checks::Run,
                             backups,
-                            Some(&results),
+                            before,
                         )
                         .await
                     })
@@ -305,6 +330,90 @@ pub async fn run_recording(
         })
         .await;
     (result, results.into_inner())
+}
+
+/// Read-only pre-check of the static schema-backed files in `FILES[1..]`
+/// run on tokio's blocking pool while `accounts.yml`'s credential checks
+/// wait on the network, sharing one compiled regex cache across schemas.
+/// Skips `motd.yml` (may migrate on disk), `INVENTORY` (uncapped length,
+/// emits resolver run-log records and may depend on earlier default copies),
+/// and missing files with Saltbox defaults (copied in step order).
+struct Precheck {
+    cancel: CancellationToken,
+    handle: tokio::task::JoinHandle<Vec<Option<Result<Checked, FileError>>>>,
+}
+
+impl Precheck {
+    fn start(step: &Step, settings: &Settings) -> Self {
+        let settings = settings.clone();
+        // Child token observes parent cancellation and lets `Drop`/`finish`
+        // stop remaining files independently
+        // (<https://docs.rs/tokio-util/0.7.20/tokio_util/sync/struct.CancellationToken.html#method.child_token>).
+        let cancel = step.token().child_token();
+        let worker_cancel = cancel.clone();
+        // Carry the caller's active tracing dispatcher onto the blocking
+        // worker
+        // (<https://docs.rs/tracing/0.1.45/tracing/dispatcher/fn.with_default.html>).
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let handle = sb_cli_core::spawn::blocking(move || {
+            tracing::dispatcher::with_default(&dispatch, || {
+                let _compiled = schema::Compiled::start();
+                let _skip_docs = schema::SkipDocs::start();
+                let mut results = Vec::with_capacity(FILES.len() - 1);
+                for &file in &FILES[1..] {
+                    if worker_cancel.is_cancelled() {
+                        break;
+                    }
+                    if file.path == crate::migrate::MOTD.path || file.path == INVENTORY {
+                        results.push(None);
+                        continue;
+                    }
+                    let entry = match check_file_quiet(&settings, file, None) {
+                        // Missing files with a Saltbox default get copied in
+                        // their own step; leave them un-cached so the step
+                        // checks the copied file in order.
+                        Err(FileError::Missing(_) | FileError::Skipped(_))
+                            if file.default.is_some() =>
+                        {
+                            None
+                        }
+                        Ok(mut checked) => {
+                            // `validate_checked` never reads the tree; drop it
+                            // now rather than holding every file's tree at once.
+                            checked.tree = None;
+                            Some(Ok(checked))
+                        }
+                        other => Some(other),
+                    };
+                    results.push(entry);
+                }
+                results
+            })
+        });
+        Self { cancel, handle }
+    }
+
+    async fn finish(mut self, cancelled: bool) -> Vec<Option<Result<Checked, FileError>>> {
+        if cancelled {
+            self.cancel.cancel();
+            self.handle.abort();
+        }
+        // Always join so background reads never outlive `run_recording`
+        // (every pre-checked file is <= 1 MiB). Propagate panics rather
+        // than swallowing them.
+        match (&mut self.handle).await {
+            Ok(results) => results,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+impl Drop for Precheck {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        self.handle.abort();
+    }
 }
 
 /// What a run found (validate-config's `--json`).
@@ -592,6 +701,30 @@ fn check_file_parsed(
     file: File,
     parsed: Option<Parsed>,
 ) -> Result<Checked, FileError> {
+    let checked = check_file_quiet(settings, file, parsed)?;
+    log_checked(file, &checked);
+    Ok(checked)
+}
+
+/// Records `file`'s check summary in the run log in step order.
+fn log_checked(file: File, checked: &Checked) {
+    tracing::info!(
+        file = file.path,
+        issues = checked.report.issues.len(),
+        warnings = checked.report.warnings.len(),
+        checks = checked.report.requests.len(),
+        "config file checked"
+    );
+}
+
+/// [`check_file_parsed`] without emitting the `"config file checked"` log
+/// record, so pre-checked files log only when their own step runs.
+fn check_file_quiet(
+    settings: &Settings,
+    file: File,
+    parsed: Option<Parsed>,
+) -> Result<Checked, FileError> {
+    let _skip_docs = schema::SkipDocs::start();
     let text = read_text(settings, file)?;
     let mut notices = Vec::new();
     let rules = match file.schema {
@@ -626,13 +759,6 @@ fn check_file_parsed(
         _ => parse_and_check(settings, file, &text, rules.as_ref())?,
     };
     checked.notices = notices;
-    tracing::info!(
-        file = file.path,
-        issues = checked.report.issues.len(),
-        warnings = checked.report.warnings.len(),
-        checks = checked.report.requests.len(),
-        "config file checked"
-    );
     Ok(checked)
 }
 
@@ -743,18 +869,50 @@ pub async fn validate_file(
     checks: Checks,
 ) -> anyhow::Result<()> {
     let root = Root::new(&settings.root);
-    validate_checked(step, settings, &root, file, checks, None, Before::default()).await
+    validate_checked(step, settings, &root, file, checks, Before::default()).await
 }
 
-/// What motd.yml's migration left for the file's check: a current
-/// file's parse, and the notes its step showed, recorded first.
+/// Per-file state threaded into [`validate_checked`]: motd.yml's migration
+/// parse and notes, an optional recorder (`--json`), an optional read-only
+/// pre-check result, and (for `accounts.yml` in [`run_recording`]) the slot
+/// to start pre-checking remaining files while credential checks wait on
+/// the network.
 #[derive(Default)]
-struct Before {
+struct Before<'a> {
     parsed: Option<Parsed>,
     notes: Notes,
+    results: Option<&'a RefCell<Results>>,
+    prechecked: Option<Result<Checked, FileError>>,
+    precheck_slot: Option<&'a mut Option<Precheck>>,
 }
 
-/// [`validate_file`], its outcome recorded in `results` when given, a
+/// Copies a missing default if needed, then returns either the read-only
+/// pre-checked outcome (logging its summary in step order) or a fresh
+/// [`check_file_parsed`] run.
+fn check_or_prechecked(
+    step: &mut Step,
+    settings: &Settings,
+    root: &Root<'_>,
+    file: File,
+    notes: &mut Notes,
+    parsed: Option<Parsed>,
+    prechecked: Option<Result<Checked, FileError>>,
+) -> Result<Checked, FileError> {
+    let copy_notes = Notes::of_copy(step, root, file);
+    let copied = !copy_notes.notices.is_empty() || !copy_notes.warnings.is_empty();
+    notes.append(copy_notes);
+    match prechecked {
+        Some(outcome) if !copied && parsed.is_none() => {
+            if let Ok(checked) = &outcome {
+                log_checked(file, checked);
+            }
+            outcome
+        }
+        _ => check_file_parsed(settings, file, parsed),
+    }
+}
+
+/// [`validate_file`], its outcome recorded in `before.results` when given, a
 /// missing file's default copied in through `root`.
 async fn validate_checked(
     step: &mut Step,
@@ -762,16 +920,20 @@ async fn validate_checked(
     root: &Root<'_>,
     file: File,
     checks: Checks,
-    results: Option<&RefCell<Results>>,
-    before: Before,
+    before: Before<'_>,
 ) -> anyhow::Result<()> {
+    let Before {
+        parsed,
+        mut notes,
+        results,
+        prechecked,
+        precheck_slot,
+    } = before;
     let record = |result: FileResult| {
         if let Some(results) = results {
             results.borrow_mut().files.push(result);
         }
     };
-    let Before { parsed, mut notes } = before;
-    notes.append(Notes::of_copy(step, root, file));
     let ended = |outcome, detail, notes: Notes| FileResult {
         file: file.path,
         outcome,
@@ -780,18 +942,19 @@ async fn validate_checked(
         warnings: notes.warnings,
         notices: notes.notices,
     };
-    let checked = match check_file_parsed(settings, file, parsed) {
-        Ok(checked) => checked,
-        Err(skipped @ FileError::Skipped(_)) => {
-            record(ended(Outcome::Skipped, Some(skipped.to_string()), notes));
-            step.info(skipped.to_string());
-            return Ok(());
-        }
-        Err(err) => {
-            record(ended(Outcome::Failed, Some(err.to_string()), notes));
-            return Err(err.into());
-        }
-    };
+    let checked =
+        match check_or_prechecked(step, settings, root, file, &mut notes, parsed, prechecked) {
+            Ok(checked) => checked,
+            Err(skipped @ FileError::Skipped(_)) => {
+                record(ended(Outcome::Skipped, Some(skipped.to_string()), notes));
+                step.info(skipped.to_string());
+                return Ok(());
+            }
+            Err(err) => {
+                record(ended(Outcome::Failed, Some(err.to_string()), notes));
+                return Err(err.into());
+            }
+        };
     for notice in &checked.notices {
         step.info(notice.as_str());
     }
@@ -800,6 +963,43 @@ async fn validate_checked(
     for warning in &report.warnings {
         step.warn(warning.as_str());
     }
+    let (check_results, checks_failed) =
+        run_credential_checks(step, settings, report, checks, precheck_slot).await;
+    if let Some(results) = results {
+        results.borrow_mut().checks.extend(check_results);
+    }
+    let outcome = if report.issues.is_empty() && !checks_failed {
+        Outcome::Validated
+    } else {
+        Outcome::Failed
+    };
+    record(FileResult {
+        file: file.path,
+        outcome,
+        detail: None,
+        issues: report.issues.clone(),
+        warnings: [notes.warnings, report.warnings.clone()].concat(),
+        notices: notes.notices,
+    });
+    if !report.issues.is_empty() {
+        return Err(Issues::new(&report.issues).into());
+    }
+    if checks_failed {
+        return Err(Exit(1).into());
+    }
+    Ok(())
+}
+
+/// Records skipped/blocked credential checks, optionally starts overlapping
+/// pre-checks while network requests run, and returns the sorted check
+/// outcomes plus whether any check failed.
+async fn run_credential_checks(
+    step: &mut Step,
+    settings: &Settings,
+    report: &Report,
+    checks: Checks,
+    precheck_slot: Option<&mut Option<Precheck>>,
+) -> (Vec<CheckResult>, bool) {
     let mut check_results = Vec::new();
     for validator in &report.skipped {
         if let Some((id, name)) = credential_check(*validator) {
@@ -825,6 +1025,12 @@ async fn validate_checked(
                     step.info(reason);
                 }
             }
+            if let Some(slot) = precheck_slot
+                && !report.requests.is_empty()
+                && !step.token().is_cancelled()
+            {
+                *slot = Some(Precheck::start(step, settings));
+            }
             let ran = run_checks(step, settings, &report.requests).await;
             let failed = ran.iter().any(|check| check.outcome == Outcome::Failed);
             check_results.extend(ran);
@@ -838,29 +1044,7 @@ async fn validate_checked(
         }
     };
     check_results.sort_by_key(|check| CHECK_ORDER.iter().position(|id| *id == check.check));
-    if let Some(results) = results {
-        results.borrow_mut().checks.extend(check_results);
-    }
-    let outcome = if report.issues.is_empty() && !checks_failed {
-        Outcome::Validated
-    } else {
-        Outcome::Failed
-    };
-    record(FileResult {
-        file: file.path,
-        outcome,
-        detail: None,
-        issues: report.issues.clone(),
-        warnings: [notes.warnings, report.warnings.clone()].concat(),
-        notices: notes.notices,
-    });
-    if !report.issues.is_empty() {
-        return Err(Issues::new(&report.issues).into());
-    }
-    if checks_failed {
-        return Err(Exit(1).into());
-    }
-    Ok(())
+    (check_results, checks_failed)
 }
 
 /// The notices and warnings a file's step showed besides its check's
@@ -976,11 +1160,20 @@ pub async fn validate_file_migrating(
     backups: &Path,
 ) -> anyhow::Result<()> {
     let root = Root::new(&settings.root);
-    validate_file_into(step, settings, &root, file, checks, backups, None).await
+    validate_file_into(
+        step,
+        settings,
+        &root,
+        file,
+        checks,
+        backups,
+        Before::default(),
+    )
+    .await
 }
 
-/// [`validate_file_migrating`], its outcome recorded in `results` when
-/// given.
+/// [`validate_file_migrating`], its outcome recorded in `before.results`
+/// when given.
 async fn validate_file_into(
     step: &mut Step,
     settings: &Settings,
@@ -988,9 +1181,8 @@ async fn validate_file_into(
     file: File,
     checks: Checks,
     backups: &Path,
-    results: Option<&RefCell<Results>>,
+    mut before: Before<'_>,
 ) -> anyhow::Result<()> {
-    let mut before = Before::default();
     if file.path == crate::migrate::MOTD.path {
         // The same notes on the screen and in the record (`--json`).
         let outcome = crate::migrate::motd(settings, backups, &mut before.parsed);
@@ -1002,7 +1194,7 @@ async fn validate_file_into(
             step.warn(warning.as_str());
         }
     }
-    validate_checked(step, settings, root, file, checks, results, before).await
+    validate_checked(step, settings, root, file, checks, before).await
 }
 
 /// A check under `step`, ended early when the step is cancelled (Ctrl-C,
@@ -2825,5 +3017,218 @@ mod tests {
             line("✗ Validating Docker Hub credentials").contains("stopped"),
             "{screen}"
         );
+    }
+
+    /// Overlapping pre-checks leave `motd.yml` migration and missing-default
+    /// copies to their own steps, and `check_or_prechecked` discards any
+    /// stale pre-check if a default was copied in.
+    #[tokio::test]
+    async fn precheck_respects_motd_migration_and_default_copies() {
+        let root = saltbox_root("valid").expect("root");
+        // Move `hetzner_vlan.yml` to defaults so its step copies it in after
+        // `accounts.yml` checks trigger `Precheck`.
+        let defaults = root.path().join("defaults");
+        std::fs::create_dir(&defaults).expect("defaults");
+        std::fs::rename(
+            root.path().join("hetzner_vlan.yml"),
+            defaults.join("hetzner_vlan.yml.default"),
+        )
+        .expect("move default");
+        // Write a legacy-format `motd.yml` so migration runs during the same
+        // overlapping run.
+        std::fs::write(
+            root.path().join("motd.yml"),
+            "plex:\n  - name: Plex\n    url: http://plex:32400\n    token: plex-token-zz\n",
+        )
+        .expect("legacy motd");
+        let (result, results) = record_on(root.path(), &healthy()).await;
+        assert!(result.is_ok(), "{results:?}");
+        let vlan = results
+            .files
+            .iter()
+            .find(|f| f.file == "hetzner_vlan.yml")
+            .expect("vlan");
+        assert_eq!(vlan.outcome, Outcome::Validated);
+        assert!(
+            vlan.notices
+                .iter()
+                .any(|n| n.contains("copied Saltbox's default")),
+            "{vlan:?}"
+        );
+        let motd = results
+            .files
+            .iter()
+            .find(|f| f.file == "motd.yml")
+            .expect("motd");
+        assert_eq!(motd.outcome, Outcome::Validated);
+        assert!(
+            motd.notices
+                .iter()
+                .any(|n| n.contains("Migrated motd.yml to the current format")),
+            "{motd:?}"
+        );
+    }
+
+    /// `check_or_prechecked` discards a pre-checked outcome when a default
+    /// was copied in the step, and returns it directly when the file already
+    /// existed.
+    #[tokio::test]
+    async fn check_or_prechecked_respects_default_copy_and_reuses_existing() {
+        let root = saltbox_root("valid").expect("root");
+        let defaults = root.path().join("defaults");
+        std::fs::create_dir(&defaults).expect("defaults");
+        std::fs::rename(
+            root.path().join("hetzner_vlan.yml"),
+            defaults.join("hetzner_vlan.yml.default"),
+        )
+        .expect("move default");
+        let term = indicatif::InMemoryTerm::new(40, 120);
+        let shutdown = Shutdown::new();
+        let mut runner = Runner::start(
+            "test",
+            &shutdown,
+            None,
+            Options {
+                target: Target::InMemory {
+                    term,
+                    colour: false,
+                },
+            },
+        );
+        let settings = Settings {
+            root: root.path().to_path_buf(),
+            sandbox_var: None,
+            zoneinfo: Vec::new(),
+            http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
+            cloudflare_url: "http://127.0.0.1:1/".to_string(),
+            dockerhub_url: "http://127.0.0.1:1/".to_string(),
+            backoff: no_wait,
+        };
+        let root_fd = Root::new(&settings.root);
+        let vlan_file = FILES
+            .iter()
+            .copied()
+            .find(|f| f.path == "hetzner_vlan.yml")
+            .expect("vlan file");
+        let checked = runner
+            .step(Labels::new("test", "test"), async |step| {
+                let mut notes = Notes::default();
+                let outcome = check_or_prechecked(
+                    step,
+                    &settings,
+                    &root_fd,
+                    vlan_file,
+                    &mut notes,
+                    None,
+                    Some(Err(FileError::Missing("stale".to_string()))),
+                );
+                assert!(outcome.is_ok(), "{outcome:?}");
+                assert!(
+                    notes
+                        .notices
+                        .iter()
+                        .any(|n| n.contains("copied Saltbox's default"))
+                );
+                // When the file already exists (`copied == false`), the
+                // pre-checked result is returned directly.
+                let settings_file = FILES
+                    .iter()
+                    .copied()
+                    .find(|f| f.path == "settings.yml")
+                    .expect("settings file");
+                let mut notes = Notes::default();
+                let reused = check_or_prechecked(
+                    step,
+                    &settings,
+                    &root_fd,
+                    settings_file,
+                    &mut notes,
+                    None,
+                    Some(Err(FileError::Missing("from-precheck".to_string()))),
+                );
+                assert_eq!(
+                    reused.expect_err("reused"),
+                    FileError::Missing("from-precheck".to_string())
+                );
+                Ok(())
+            })
+            .await;
+        runner.finish();
+        assert!(checked.is_ok());
+    }
+
+    /// `Precheck` caches static schema-backed files, skips `motd.yml`,
+    /// `INVENTORY`, and missing files with defaults, and cancels its child
+    /// token on drop.
+    #[tokio::test]
+    async fn precheck_slots_and_drop_cancellation() {
+        let root = saltbox_root("valid").expect("root");
+        // Remove `hetzner_vlan.yml` (has a Saltbox default) and create
+        // `localhost.yml` so both skip branches are exercised.
+        std::fs::remove_file(root.path().join("hetzner_vlan.yml")).expect("rm vlan");
+        let inv = root.path().join(INVENTORY);
+        std::fs::create_dir_all(inv.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&inv, "other: 1\n").expect("inv");
+        // Corrupt `backup_config.schema.yml` so `Precheck` caches `Err(Schema)`.
+        std::fs::write(
+            root.path().join("schema/backup_config.schema.yml"),
+            "bad: [\n",
+        )
+        .expect("bad schema");
+
+        let term = indicatif::InMemoryTerm::new(40, 120);
+        let shutdown = Shutdown::new();
+        let mut runner = Runner::start(
+            "test",
+            &shutdown,
+            None,
+            Options {
+                target: Target::InMemory {
+                    term,
+                    colour: false,
+                },
+            },
+        );
+        let settings = Settings {
+            root: root.path().to_path_buf(),
+            sandbox_var: None,
+            zoneinfo: Vec::new(),
+            http: Http::new(&Proxy::Off, Duration::from_secs(5)).expect("client"),
+            cloudflare_url: "http://127.0.0.1:1/".to_string(),
+            dockerhub_url: "http://127.0.0.1:1/".to_string(),
+            backoff: no_wait,
+        };
+        let done = runner
+            .step(Labels::new("test", "test"), async |step| {
+                let pre = Precheck::start(step, &settings);
+                let results = pre.finish(false).await;
+                assert_eq!(results.len(), FILES.len() - 1);
+                let slot = |path: &str| {
+                    let idx = FILES[1..]
+                        .iter()
+                        .position(|f| f.path == path)
+                        .expect("file in FILES[1..]");
+                    &results[idx]
+                };
+                assert!(matches!(slot("adv_settings.yml"), Some(Ok(_))));
+                assert!(matches!(
+                    slot("backup_config.yml"),
+                    Some(Err(FileError::Schema(_)))
+                ));
+                assert!(slot("hetzner_vlan.yml").is_none());
+                assert!(matches!(slot("settings.yml"), Some(Ok(_))));
+                assert!(slot("motd.yml").is_none());
+                assert!(slot(INVENTORY).is_none());
+
+                // Dropping `Precheck` cancels its child token.
+                let dropped = Precheck::start(step, &settings);
+                let child = dropped.cancel.clone();
+                drop(dropped);
+                assert!(child.is_cancelled());
+                Ok(())
+            })
+            .await;
+        runner.finish();
+        assert!(done.is_ok());
     }
 }

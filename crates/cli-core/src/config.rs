@@ -265,13 +265,57 @@ fn read_beneath(dir: &Path, relative: &str) -> Result<Option<String>, ConfigErro
 /// the process ([`appdata_in`]).
 #[must_use]
 pub fn appdata_path(inventory: &Path) -> PathBuf {
-    read_inventory(inventory)
-        .ok()
-        .flatten()
-        .and_then(appdata_in)
+    normalize_appdata(
+        read_inventory(inventory)
+            .ok()
+            .flatten()
+            .and_then(appdata_in),
+    )
+}
+
+/// `server_appdata_path` from an already-prepared inventory
+/// (`yaml::Prepared`), with [`appdata_path`]'s rules and `/opt` fallback
+/// without re-reading from disk or re-running the YAML pre-pass.
+#[must_use]
+pub fn appdata_from_prepared(prepared: &yaml::Prepared) -> PathBuf {
+    let text = prepared.text();
+    if !may_hold_key(text) {
+        return PathBuf::from("/opt");
+    }
+    if let Some(cached) = cached_appdata(text) {
+        return cached;
+    }
+    let found = yaml::with_stack(prepared.depth(), || {
+        let mut reader = appdata::Reader::default();
+        prepared.load(&mut reader).ok()?;
+        reader.finish().ok().flatten()
+    })
+    .ok()
+    .flatten();
+    normalize_appdata(found)
+}
+
+/// Cleans an absolute `server_appdata_path` value, falling back to `/opt`.
+fn normalize_appdata(found: Option<String>) -> PathBuf {
+    found
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .map_or_else(|| PathBuf::from("/opt"), |path| path.components().collect())
+}
+
+/// The last inventory text parsed by [`appdata_in`] and its value.
+static LAST_APPDATA: std::sync::Mutex<Option<(String, Option<String>)>> =
+    std::sync::Mutex::new(None);
+
+/// Cached, normalized [`appdata_in`] path when `text` matches the last text
+/// parsed.
+fn cached_appdata(text: &str) -> Option<PathBuf> {
+    let last = LAST_APPDATA
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    last.as_ref()
+        .filter(|(seen, _)| seen == text)
+        .map(|(_, value)| normalize_appdata(value.clone()))
 }
 
 /// [`inventory_appdata`]'s string for `text`, refusals as none: skipped
@@ -282,15 +326,14 @@ pub fn appdata_path(inventory: &Path) -> PathBuf {
 /// system calls, parsing it about 2 M instructions for a few KB of role
 /// overrides (performance research, round 3).
 fn appdata_in(text: String) -> Option<String> {
-    use std::sync::{Mutex, PoisonError};
-    /// The last text parsed and its value.
-    static LAST: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
     if !may_hold_key(&text) {
         return None;
     }
     // A panic in an earlier parse leaves nothing half-written here: the
     // pair is set whole, after the parse.
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut last = LAST_APPDATA
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((seen, value)) = last.as_ref()
         && *seen == text
     {
@@ -1597,5 +1640,35 @@ mod tests {
         assert_eq!(err.line, 2);
         assert_eq!(err.column, 1);
         assert!(err.message.contains("duplicated key"), "{err}");
+    }
+
+    #[test]
+    fn appdata_from_prepared_matches_appdata_path_and_cache() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for (text, expected) in [
+            ("other: 1\n", "/opt"),
+            ("server_appdata_path: /srv/appdata/.\n", "/srv/appdata"),
+            ("server_appdata_path: relative/path\n", "/opt"),
+            (
+                "\"server_appdata_\\x70ath\": /srv/escaped\n",
+                "/srv/escaped",
+            ),
+        ] {
+            let prepared = yaml::prepare(text).expect("prepared");
+            assert_eq!(
+                appdata_from_prepared(&prepared),
+                PathBuf::from(expected),
+                "{text}"
+            );
+            // Populate LAST_APPDATA via appdata_path, then verify the cache hit
+            // returns the same normalized path.
+            let inv = file(dir.path(), "localhost.yml", text);
+            assert_eq!(appdata_path(&inv), PathBuf::from(expected), "{text}");
+            assert_eq!(
+                appdata_from_prepared(&prepared),
+                PathBuf::from(expected),
+                "cached: {text}"
+            );
+        }
     }
 }

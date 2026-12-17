@@ -293,3 +293,57 @@ fn only_the_root_mappings_keys_are_read() {
         "positions as written, 1-based"
     );
 }
+
+#[test]
+fn appdata_from_prepared_matches_fast_and_parsed_paths() {
+    for (text, expected) in [
+        ("other: 1\n", "/opt"),
+        ("server_appdata_path: /srv/appdata/.\n", "/srv/appdata"),
+        ("server_appdata_path: relative/path\n", "/opt"),
+        (
+            "\"server_appdata_\\x70ath\": /srv/escaped\n",
+            "/srv/escaped",
+        ),
+    ] {
+        let prepared = crate::parse::prepare(FILE, text).expect("prepared");
+        assert_eq!(
+            sb_cli_core::config::appdata_from_prepared(&prepared),
+            PathBuf::from(expected),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn role_files_skips_plain_files_and_keeps_first_directory_precedence() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    put(dir.path(), "roles/readme", "not a folder");
+    put(dir.path(), "roles/alpha/meta/saltbox_role.yml", SONARR);
+    put(
+        dir.path(),
+        "resources/roles/alpha/meta/saltbox_role.yml",
+        SONARR,
+    );
+    put(
+        dir.path(),
+        "resources/roles/beta/meta/saltbox_role.yml",
+        SONARR,
+    );
+    put(dir.path(), "target_role/meta/saltbox_role.yml", SONARR);
+    std::os::unix::fs::symlink(
+        dir.path().join("target_role"),
+        dir.path().join("roles/gamma"),
+    )
+    .expect("symlink");
+    let found = role_files(dir.path(), SALTBOX_DIRECTORIES);
+    assert_eq!(found.len(), 3);
+    assert_eq!(
+        found["alpha"],
+        Some(dir.path().join("roles/alpha/meta/saltbox_role.yml"))
+    );
+    assert_eq!(found["beta"], None);
+    assert_eq!(
+        found["gamma"],
+        Some(dir.path().join("roles/gamma/meta/saltbox_role.yml"))
+    );
+}

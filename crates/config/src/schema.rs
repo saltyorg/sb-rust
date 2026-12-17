@@ -5,12 +5,14 @@
 //! pattern that doesn't compile fails loading, naming the file and the
 //! line and column (and the key or value, where one is at fault).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::marker::PhantomData;
 use std::path::Path;
 
 use serde::Deserialize;
-use serde::de::{self, Deserializer, IntoDeserializer, MapAccess, Visitor};
+use serde::de::{self, Deserializer, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 
 mod events;
 
@@ -51,10 +53,12 @@ pub struct Rule {
     pub additional_properties: Option<Additional>,
     /// For the example a file's generator writes (`sb motd
     /// --generate-config`, motd decision 18); no check reads it.
+    #[serde(default, deserialize_with = "description")]
     pub description: Option<String>,
     /// The example value, as written (any YAML value with string keys);
     /// for the generator, as `description`. A `null` reads as none, as
     /// yaml.v3's `nil` does for sb-go.
+    #[serde(default, deserialize_with = "example")]
     pub example: Option<serde_json::Value>,
 }
 
@@ -231,6 +235,122 @@ fn pattern<'de, D: Deserializer<'de>>(de: D) -> Result<Option<regex::Regex>, D::
         .transpose()
 }
 
+/// A rule's `description`: validated as a string or null, and discarded
+/// without allocating when [`SKIP_DOCS`] is active (validation runs never
+/// read descriptions; `--generate-config` keeps them).
+fn description<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    struct SkipOptionStr;
+    impl<'de> Visitor<'de> for SkipOptionStr {
+        type Value = Option<String>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a string or null")
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
+            SkipStr::deserialize(de).map(|SkipStr| None)
+        }
+    }
+    if SKIP_DOCS.get() == 0 {
+        return Option::<String>::deserialize(de);
+    }
+    de.deserialize_option(SkipOptionStr)
+}
+
+/// A rule's `example`: validated with the exact same rules as
+/// `Option<serde_json::Value>` (string map keys, duplicate keys, finite
+/// floats, depth and node budgets), without allocating a JSON value tree
+/// when [`SKIP_DOCS`] is active.
+fn example<'de, D: Deserializer<'de>>(de: D) -> Result<Option<serde_json::Value>, D::Error> {
+    struct SkipOptionValue;
+    impl<'de> Visitor<'de> for SkipOptionValue {
+        type Value = Option<serde_json::Value>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("any valid YAML value")
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
+            SkipValue::deserialize(de).map(|SkipValue| None)
+        }
+    }
+    if SKIP_DOCS.get() == 0 {
+        return Option::<serde_json::Value>::deserialize(de);
+    }
+    de.deserialize_option(SkipOptionValue)
+}
+
+/// Validates a borrowed string without allocating a `String`
+/// (<https://serde.rs/impl-deserialize.html>).
+struct SkipStr;
+
+impl<'de> Deserialize<'de> for SkipStr {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct StrVisitor;
+        impl Visitor<'_> for StrVisitor {
+            type Value = SkipStr;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a string")
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<SkipStr, E> {
+                Ok(SkipStr)
+            }
+        }
+        de.deserialize_str(StrVisitor)
+    }
+}
+
+/// Validates any JSON-compatible YAML value (with string map keys, matching
+/// `serde_json::Value`'s `Deserialize`) without allocating a value tree
+/// (<https://serde.rs/impl-deserialize.html>). Why not
+/// `serde::de::IgnoredAny`: its `visit_map` deserializes keys with
+/// `IgnoredAny` too, which would accept non-string map keys (such as
+/// `{[k]: 1}` or `{~: 1}`) that `serde_json::Value` refuses.
+struct SkipValue;
+
+impl<'de> Deserialize<'de> for SkipValue {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct ValueVisitor;
+        impl<'de> Visitor<'de> for ValueVisitor {
+            type Value = SkipValue;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any valid YAML value")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<SkipValue, E> {
+                Ok(SkipValue)
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<SkipValue, E> {
+                Ok(SkipValue)
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<SkipValue, E> {
+                Ok(SkipValue)
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<SkipValue, E> {
+                Ok(SkipValue)
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<SkipValue, E> {
+                Ok(SkipValue)
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<SkipValue, E> {
+                Ok(SkipValue)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<SkipValue, A::Error> {
+                while seq.next_element::<SkipValue>()?.is_some() {}
+                Ok(SkipValue)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SkipValue, A::Error> {
+                while map.next_key::<SkipStr>()?.is_some() {
+                    map.next_value::<SkipValue>()?;
+                }
+                Ok(SkipValue)
+            }
+        }
+        de.deserialize_any(ValueVisitor)
+    }
+}
+
 std::thread_local! {
     /// The patterns compiled while a schema loads ([`parse`]), by their
     /// text: Saltbox's motd schema holds one colour pattern nine times
@@ -244,22 +364,58 @@ std::thread_local! {
     /// (<https://docs.rs/regex/1.13.1/regex/index.html#sharing-a-regex-across-threads-can-result-in-contention>).
     static COMPILED: std::cell::RefCell<Option<HashMap<String, regex::Regex>>> =
         const { std::cell::RefCell::new(None) };
+
+    /// Nesting depth of active [`Compiled`] guards on this thread, so
+    /// non-LIFO drops cannot clear the cache while an inner guard is live.
+    static COMPILED_DEPTH: Cell<usize> = const { Cell::new(0) };
+
+    /// Nesting depth of active [`SkipDocs`] guards on this thread: when
+    /// non-zero, `description` and `example` are validated without
+    /// allocating strings or JSON value trees.
+    static SKIP_DOCS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// [`COMPILED`] kept for one schema load: started empty, then dropped
-/// with the guard, so no load sees another's.
-struct Compiled;
+/// [`COMPILED`] kept for one schema load or a multi-schema validation pass:
+/// re-entrant and `!Send + !Sync` (cannot be held across an `.await` in a
+/// `Send` future). Cleared when the last active guard on this thread drops.
+pub(crate) struct Compiled(PhantomData<*const ()>);
 
 impl Compiled {
-    fn start() -> Self {
-        COMPILED.with_borrow_mut(|compiled| *compiled = Some(HashMap::new()));
-        Self
+    pub(crate) fn start() -> Self {
+        let depth = COMPILED_DEPTH.get();
+        COMPILED_DEPTH.set(depth + 1);
+        if depth == 0 {
+            COMPILED.with_borrow_mut(|compiled| *compiled = Some(HashMap::new()));
+        }
+        Self(PhantomData)
     }
 }
 
 impl Drop for Compiled {
     fn drop(&mut self) {
-        COMPILED.with_borrow_mut(|compiled| *compiled = None);
+        let remaining = COMPILED_DEPTH.get().saturating_sub(1);
+        COMPILED_DEPTH.set(remaining);
+        if remaining == 0 {
+            COMPILED.with_borrow_mut(|compiled| *compiled = None);
+        }
+    }
+}
+
+/// Skips allocating `description` and `example` values during schema loads
+/// on this thread while keeping full validation. Re-entrant and `!Send + !Sync`
+/// (cannot be held across an `.await` in a `Send` future).
+pub(crate) struct SkipDocs(PhantomData<*const ()>);
+
+impl SkipDocs {
+    pub(crate) fn start() -> Self {
+        SKIP_DOCS.set(SKIP_DOCS.get() + 1);
+        Self(PhantomData)
+    }
+}
+
+impl Drop for SkipDocs {
+    fn drop(&mut self) {
+        SKIP_DOCS.set(SKIP_DOCS.get().saturating_sub(1));
     }
 }
 
@@ -816,5 +972,56 @@ h:
             message.contains("one.schema.yml") && message.contains("`typ`"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn skip_docs_discards_doc_fields_while_keeping_validation_errors() {
+        let valid = "a:\n  type: string\n  description: text\n  example: [1, {k: v, b: true, f: 1.5, n: null}]\nb:\n  description:\n  example:\n";
+        let outer = SkipDocs::start();
+        let inner = SkipDocs::start();
+        let rules = parse("docs.schema.yml", valid).expect("loads");
+        assert_eq!(rules["a"].kind, Some(Kind::String));
+        assert!(rules["a"].description.is_none());
+        assert!(rules["a"].example.is_none());
+        assert!(rules["b"].description.is_none());
+        assert!(rules["b"].example.is_none());
+        // Non-LIFO drop keeps skipping active until every guard drops.
+        drop(outer);
+        assert_eq!(SKIP_DOCS.get(), 1);
+        drop(inner);
+        assert_eq!(SKIP_DOCS.get(), 0);
+    }
+
+    #[test]
+    fn skip_docs_matches_every_example_error_and_restores_state() {
+        let cases = [
+            "a:\n  description: [x]\n",
+            "a:\n  example: .inf\n",
+            "a:\n  example: {1: x, 0x1: y}\n",
+            "a:\n  example: {[k]: 1}\n",
+            "a:\n  example: {~: 1}\n",
+        ];
+        for bad in cases {
+            let full_err = error(bad);
+            let skipped_err = {
+                let _guard = SkipDocs::start();
+                error(bad)
+            };
+            assert_eq!(SKIP_DOCS.get(), 0);
+            assert_eq!(skipped_err, full_err, "{bad}");
+        }
+    }
+
+    #[test]
+    fn compiled_cache_is_reentrant_across_loads() {
+        let outer = Compiled::start();
+        let inner = Compiled::start();
+        parse("one.schema.yml", "a:\n  pattern: '^#[0-9a-f]{3}$'\n").expect("loads");
+        assert!(COMPILED.with_borrow(|c| c.as_ref().is_some_and(|m| m.len() == 1)));
+        drop(outer);
+        parse("two.schema.yml", "b:\n  pattern: '^#[0-9a-f]{6}$'\n").expect("loads");
+        assert!(COMPILED.with_borrow(|c| c.as_ref().is_some_and(|m| m.len() == 2)));
+        drop(inner);
+        assert!(COMPILED.with_borrow(Option::is_none));
     }
 }

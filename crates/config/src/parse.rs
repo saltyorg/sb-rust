@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::rc::Rc;
 
 use saphyr::{MarkedYamlOwned, YamlDataOwned, YamlLoader};
 use saphyr_parser::{Event, Marker, Parser, ScanError, Span, SpannedEventReceiver};
@@ -70,15 +71,33 @@ pub fn prepare(file: &str, text: &str) -> Result<Prepared, Vec<Issue>> {
 ///
 /// The issues above, sorted by position.
 pub fn load(file: &str, prepared: &Prepared) -> Result<MarkedYamlOwned, Vec<Issue>> {
+    load_observing(file, prepared, |_| {})
+}
+
+/// [`load`], also letting `observe` see each raw saphyr-parser event of
+/// the first document (before libyaml scalar re-interpretation) in the
+/// same pass: avoids a second full YAML parse when a caller also inspects
+/// raw events (for example role metadata rejecting anchors, aliases and
+/// tags).
+///
+/// # Errors
+///
+/// As [`load`].
+pub(crate) fn load_observing(
+    file: &str,
+    prepared: &Prepared,
+    observe: impl FnMut(&Event<'_>),
+) -> Result<MarkedYamlOwned, Vec<Issue>> {
     let mut loader = loader();
-    // One parser pass for both (two cost validate-config 7% more,
-    // performance round 5). Each event of the first document (the
-    // pre-pass has refused a second) goes to the duplicate-key check as
-    // saphyr-parser gives it, then to the loader with its scalar as
-    // libyaml reads it and its span moved back into the file as written.
-    // The loader's tree is dropped when a key repeats.
+    // One parser pass for all three (separate passes cost validate-config
+    // 7% more, performance round 5). Each event of the first document (the
+    // pre-pass has refused a second) goes to `observe` and the
+    // duplicate-key check as saphyr-parser gives it, then to the loader
+    // with its scalar as libyaml reads it and its span moved back into the
+    // file as written. The loader's tree is dropped when a key repeats.
     let mut both = Both {
         keys: Keys::new(file),
+        observe,
         original: Original {
             prepared,
             loader: &mut loader,
@@ -284,14 +303,16 @@ fn kind_name(data: &YamlDataOwned<MarkedYamlOwned>) -> Option<&'static str> {
 /// libyaml reads it and its span in the file as written (saphyr's
 /// `YamlLoader` implements `SpannedEventReceiver`:
 /// <https://docs.rs/saphyr-parser/0.3.3/saphyr_parser/trait.SpannedEventReceiver.html>).
-struct Both<'a, 'input> {
+struct Both<'a, 'input, F> {
     keys: Keys<'a>,
+    observe: F,
     original: Original<'a, 'input>,
 }
 
-impl<'input> SpannedEventReceiver<'input> for Both<'_, 'input> {
+impl<'input, F: FnMut(&Event<'_>)> SpannedEventReceiver<'input> for Both<'_, 'input, F> {
     fn on_event(&mut self, event: Event<'input>, span: Span) {
         let prepared = self.original.prepared;
+        (self.observe)(&event);
         self.keys.event(prepared, &event, &span);
         self.original.on_event(prepared.libyaml(event, &span), span);
     }
@@ -336,12 +357,29 @@ struct Frame {
     kind: FrameKind,
 }
 
+/// A mapping key's label for child path segments and duplicate-key issues:
+/// shares one `Rc<str>` with [`KeyId::Text`] for scalar keys, and allocates
+/// nothing for collection or alias keys.
+enum Label {
+    Owned(Rc<str>),
+    Static(&'static str),
+}
+
+impl Label {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Owned(text) => text,
+            Self::Static(text) => text,
+        }
+    }
+}
+
 enum FrameKind {
     Mapping {
         /// Each key seen, with where it first was.
         seen: HashMap<KeyId, (usize, usize)>,
         /// The key whose value comes next; `None` when a key comes next.
-        key: Option<String>,
+        key: Option<Label>,
     },
     Sequence {
         index: usize,
@@ -353,7 +391,7 @@ enum FrameKind {
 /// kind alone (their text is empty).
 #[derive(PartialEq, Eq, Hash)]
 enum KeyId {
-    Text(String),
+    Text(Rc<str>),
     /// saphyr-parser's anchor id; yaml.v3 compares the anchor's name, which
     /// differs only for two `*x` keys after `&x` is defined twice.
     Alias(usize),
@@ -369,7 +407,7 @@ fn child_segment(frames: &[Frame]) -> String {
     let top = frames.len() == 1;
     match frames.last().map(|frame| &frame.kind) {
         None => String::new(),
-        Some(FrameKind::Mapping { key: Some(key), .. }) => key_segment(top, key),
+        Some(FrameKind::Mapping { key: Some(key), .. }) => key_segment(top, key.as_str()),
         Some(FrameKind::Mapping { key: None, .. }) => key_segment(top, "<key>"),
         Some(FrameKind::Sequence { index }) => format!("[{index}]"),
     }
@@ -412,7 +450,6 @@ impl<'a> Keys<'a> {
     }
 
     fn event(&mut self, prepared: &Prepared, event: &Event<'_>, span: &Span) {
-        let here = position(prepared, &span.start);
         match event {
             Event::MappingStart(..) | Event::SequenceStart(..) => {
                 let kind = if matches!(event, Event::MappingStart(..)) {
@@ -425,91 +462,92 @@ impl<'a> Keys<'a> {
                 };
                 self.frames.push(Frame {
                     segment: child_segment(&self.frames),
-                    start: here,
+                    start: position(prepared, &span.start),
                     kind,
                 });
             }
             Event::MappingEnd | Event::SequenceEnd => {
-                if let Some(frame) = self.frames.pop() {
+                if let Some(frame) = self.frames.pop()
+                    && !self.end_non_key()
+                {
                     let id = match frame.kind {
                         FrameKind::Mapping { .. } => KeyId::Mapping,
                         FrameKind::Sequence { .. } => KeyId::Sequence,
                     };
-                    let node = Node {
-                        id,
-                        label: "<key>".to_string(),
-                        here: frame.start,
-                    };
-                    ended(&mut self.issues, self.file, &mut self.frames, node);
+                    self.record_key(id, Label::Static("<key>"), frame.start);
                 }
             }
             Event::Scalar(value, ..) => {
-                let node = Node {
-                    id: KeyId::Text(value.to_string()),
-                    label: value.to_string(),
-                    here,
-                };
-                ended(&mut self.issues, self.file, &mut self.frames, node);
+                if !self.end_non_key() {
+                    let text: Rc<str> = Rc::from(value.as_ref());
+                    let here = position(prepared, &span.start);
+                    self.record_key(KeyId::Text(Rc::clone(&text)), Label::Owned(text), here);
+                }
             }
-            Event::Alias(anchor) => {
-                let node = Node {
-                    id: KeyId::Alias(*anchor),
-                    label: "<alias>".to_string(),
-                    here,
-                };
-                ended(&mut self.issues, self.file, &mut self.frames, node);
+            Event::Alias(anchor) if !self.end_non_key() => {
+                let here = position(prepared, &span.start);
+                self.record_key(KeyId::Alias(*anchor), Label::Static("<alias>"), here);
             }
             _ => {}
         }
     }
-}
 
-/// A node that has ended: its key identity, its label in a path and where
-/// it started.
-struct Node {
-    id: KeyId,
-    label: String,
-    here: (usize, usize),
-}
-
-/// A node has ended in the innermost collection: a key is noted and
-/// compared (a repeat is an issue), a value moves its mapping back to
-/// expecting a key or its sequence to the next index.
-fn ended(issues: &mut Vec<Issue>, file: &str, frames: &mut [Frame], node: Node) {
-    let Some((frame, outer)) = frames.split_last_mut() else {
-        return;
-    };
-    match &mut frame.kind {
-        FrameKind::Mapping {
-            key: next @ Some(_),
-            ..
-        } => *next = None,
-        FrameKind::Mapping { seen, key: next } => {
-            // The first position only: listing every earlier one made
-            // the report of a key repeated N times grow as N² (config
-            // spec, "Duplicate keys").
-            match seen.entry(node.id) {
-                Entry::Occupied(first) => {
-                    let (line, column) = *first.get();
-                    let mut path: String = outer.iter().map(|f| f.segment.as_str()).collect();
-                    path.push_str(&frame.segment);
-                    path.push_str(&key_segment(outer.is_empty(), &node.label));
-                    issues.push(Issue {
-                        file: file.to_string(),
-                        line: node.here.0,
-                        column: node.here.1,
-                        path,
-                        message: format!("duplicate key (also at line {line}, column {column})"),
-                        kind: Kind::DuplicateKey,
-                    });
-                }
-                Entry::Vacant(slot) => {
-                    slot.insert(node.here);
-                }
+    /// Finishes a node that isn't a mapping key (the document root, a
+    /// mapping's value, or a sequence item) without allocating key storage;
+    /// returns `false` when the innermost frame expects a mapping key.
+    fn end_non_key(&mut self) -> bool {
+        let Some(frame) = self.frames.last_mut() else {
+            return true;
+        };
+        match &mut frame.kind {
+            FrameKind::Mapping {
+                key: next @ Some(_),
+                ..
+            } => {
+                *next = None;
+                true
             }
-            *next = Some(node.label);
+            FrameKind::Sequence { index } => {
+                *index += 1;
+                true
+            }
+            FrameKind::Mapping { key: None, .. } => false,
         }
-        FrameKind::Sequence { index } => *index += 1,
+    }
+
+    /// Records a mapping key in the innermost frame (caller checked it
+    /// expects a key via [`Self::end_non_key`]) and pushes a duplicate-key
+    /// issue when `id` was already seen in that mapping.
+    fn record_key(&mut self, id: KeyId, label: Label, here: (usize, usize)) {
+        let Some((frame, outer)) = self.frames.split_last_mut() else {
+            return;
+        };
+        let FrameKind::Mapping { seen, key: next } = &mut frame.kind else {
+            return;
+        };
+        // The first position only: listing every earlier one made the
+        // report of a key repeated N times grow as N² (config spec,
+        // "Duplicate keys").
+        match seen.entry(id) {
+            Entry::Occupied(first) => {
+                let (line, column) = *first.get();
+                let mut path: String = outer.iter().map(|f| f.segment.as_str()).collect();
+                path.push_str(&frame.segment);
+                path.push_str(&key_segment(outer.is_empty(), label.as_str()));
+                self.issues.push(Issue {
+                    file: self.file.to_string(),
+                    line: here.0,
+                    column: here.1,
+                    path,
+                    message: format!("duplicate key (also at line {line}, column {column})"),
+                    kind: Kind::DuplicateKey,
+                });
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(here);
+            }
+        }
+        *next = Some(label);
     }
 }
 
@@ -1092,5 +1130,26 @@ mod tests {
         ] {
             parse("test.yml", text).unwrap_or_else(|issues| panic!("{text}: {issues:?}"));
         }
+    }
+
+    #[test]
+    fn load_observing_sees_raw_events_in_same_pass() {
+        let prepared = prepare("test.yml", "a: &x 1\nb: *x\n").expect("prepared");
+        let mut saw_anchor = false;
+        let mut saw_alias = false;
+        let tree = load_observing("test.yml", &prepared, |event| match event {
+            Event::Scalar(_, _, 1.., _) => saw_anchor = true,
+            Event::Alias(_) => saw_alias = true,
+            _ => {}
+        })
+        .expect("loads");
+        assert!(saw_anchor && saw_alias);
+        assert_eq!(keys(&tree), ["a", "b"]);
+        // An alias used as a mapping value finishes that entry rather than
+        // becoming a key, so a duplicate key after it is still caught.
+        assert_eq!(
+            issues("a: &x 1\nb: *x\nc: 2\nc: 3\n"),
+            ["test.yml:4:1: c: duplicate key (also at line 3, column 1)"]
+        );
     }
 }
