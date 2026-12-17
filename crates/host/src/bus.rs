@@ -30,7 +30,19 @@ impl Bus {
     }
 
     /// A connection to it, `Hello` answered (zbus's `Builder::build`).
-    pub(crate) async fn connect(&self) -> Result<zbus::Connection, String> {
+    // Boxed (`FutureExt::boxed`,
+    // <https://docs.rs/futures-util/0.3.34/futures_util/future/trait.FutureExt.html#method.boxed>)
+    // and not inlined so `sb-host` alone compiles `zbus::connection::Builder::build_`,
+    // avoiding duplicate copies in `sb`, `sb-tui` and `sb-motd` (ADR-026).
+    #[inline(never)]
+    pub(crate) fn connect(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<zbus::Connection, String>> {
+        use futures_util::FutureExt as _;
+        self.connect_inner().boxed()
+    }
+
+    async fn connect_inner(&self) -> Result<zbus::Connection, String> {
         let builder = match &self.address {
             None => zbus::connection::Builder::system(),
             Some(address) => zbus::connection::Builder::address(address.as_str()),

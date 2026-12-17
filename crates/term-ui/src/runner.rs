@@ -1092,41 +1092,54 @@ fn conclude<T>(
     result: anyhow::Result<T>,
     stopped_by: Option<&CancellationToken>,
 ) -> Result<T, Exit> {
-    let (status, outcome, failure) = match result {
-        Ok(value) => (Status::Done, Ok(value), None),
-        Err(err) => {
-            let sibling_failed = stopped_by.is_some_and(CancellationToken::is_cancelled);
-            let (status, outcome) = ending(&context.shutdown, &err, sibling_failed);
-            // The error is logged with every ending (the spec's endings
-            // table); only a failure shows it (a sensitive part withheld,
-            // decision 8).
-            let chain = shown_chain(err.as_ref());
-            // A failed child (exec's `Failed`) anywhere in the chain gives
-            // the times column its reason and adds its last lines.
-            let child = err.chain().find_map(|e| e.downcast_ref::<ChildFailure>());
-            let screen = if status == Status::Failed {
-                let codes = lock(&context.shared).sink.codes;
-                failure_lines(
-                    &chain,
-                    child.map_or_default(ChildFailure::last_lines),
-                    codes,
-                )
-            } else {
-                Vec::new()
-            };
-            let failure = Failure {
-                screen,
-                record: chain.join(": "),
-                // Cleaned as every drawn line is (it is public text).
-                reason: child
-                    .filter(|_| status == Status::Failed)
-                    .map(|child| one_line(child.reason())),
-            };
-            (status, outcome, Some(failure))
+    match result {
+        Ok(value) => {
+            guard.close(Status::Done, None);
+            Ok(value)
         }
+        Err(err) => Err(conclude_err(context, guard, &err, stopped_by)),
+    }
+}
+
+/// Non-generic error path of [`conclude`]: kept out of line so every
+/// `step.step`/`runner.step`/`group.spawn` return type shares one copy
+/// of the failure formatting and logging code (ADR-026).
+#[inline(never)]
+fn conclude_err(
+    context: &Context,
+    mut guard: Ending,
+    err: &anyhow::Error,
+    stopped_by: Option<&CancellationToken>,
+) -> Exit {
+    let sibling_failed = stopped_by.is_some_and(CancellationToken::is_cancelled);
+    let (status, exit) = ending(&context.shutdown, err, sibling_failed);
+    // The error is logged with every ending (the spec's endings
+    // table); only a failure shows it (a sensitive part withheld,
+    // decision 8).
+    let chain = shown_chain(err.as_ref());
+    // A failed child (exec's `Failed`) anywhere in the chain gives
+    // the times column its reason and adds its last lines.
+    let child = err.chain().find_map(|e| e.downcast_ref::<ChildFailure>());
+    let screen = if status == Status::Failed {
+        let codes = lock(&context.shared).sink.codes;
+        failure_lines(
+            &chain,
+            child.map_or_default(ChildFailure::last_lines),
+            codes,
+        )
+    } else {
+        Vec::new()
     };
-    guard.close(status, failure);
-    outcome
+    let failure = Failure {
+        screen,
+        record: chain.join(": "),
+        // Cleaned as every drawn line is (it is public text).
+        reason: child
+            .filter(|_| status == Status::Failed)
+            .map(|child| one_line(child.reason())),
+    };
+    guard.close(status, Some(failure));
+    exit
 }
 
 /// Run a step under `parent` to its end (a top-level step, or a sub-step
@@ -1290,19 +1303,15 @@ impl Drop for Ending {
 /// failing sibling, a quiet exit passed up, or failed. A signal and the
 /// command's own request both cancel every step's token, so the shutdown
 /// alone says which it was; a sibling's failure cancels only its group's.
-fn ending<T>(
-    shutdown: &Shutdown,
-    err: &anyhow::Error,
-    sibling_failed: bool,
-) -> (Status, Result<T, Exit>) {
+fn ending(shutdown: &Shutdown, err: &anyhow::Error, sibling_failed: bool) -> (Status, Exit) {
     if shutdown.interrupted() {
-        (Status::Interrupted, Err(Exit(1)))
+        (Status::Interrupted, Exit(1))
     } else if shutdown.requested().is_some() || sibling_failed {
-        (Status::Stopped, Err(Exit(1)))
+        (Status::Stopped, Exit(1))
     } else if let Some(code) = quiet_exit(err.as_ref()) {
-        (Status::SubStepFailed, Err(Exit(code)))
+        (Status::SubStepFailed, Exit(code))
     } else {
-        (Status::Failed, Err(Exit(1)))
+        (Status::Failed, Exit(1))
     }
 }
 
