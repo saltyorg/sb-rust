@@ -25,6 +25,7 @@
 //! decision 15).
 
 use std::io::Write;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use console_static_text::{ConsoleSize, ConsoleStaticText};
@@ -142,6 +143,14 @@ fn ansi(command: &impl crossterm::Command) -> String {
     text
 }
 
+/// Cached DEC 2026 synchronized-update start sequence (crossterm's
+/// <https://docs.rs/crossterm/0.29.0/crossterm/terminal/struct.BeginSynchronizedUpdate.html>).
+static BEGIN_SYNC: LazyLock<String> = LazyLock::new(|| ansi(&BeginSynchronizedUpdate));
+
+/// Cached DEC 2026 synchronized-update end sequence (crossterm's
+/// <https://docs.rs/crossterm/0.29.0/crossterm/terminal/struct.EndSynchronizedUpdate.html>).
+static END_SYNC: LazyLock<String> = LazyLock::new(|| ansi(&EndSynchronizedUpdate));
+
 impl BlockArea {
     /// `block` drawn on stderr (or its test screen), colour as `colour`
     /// says, the interruption read from `shutdown`.
@@ -245,8 +254,8 @@ impl BlockArea {
     /// panic, the update is still ended.
     pub(crate) fn suspend<R>(&mut self, f: impl FnOnce() -> R) -> R {
         let size = self.size();
-        let mut text = ansi(&BeginSynchronizedUpdate);
-        text.push_str(&self.text.render_clear_with_size(size).unwrap_or_default());
+        let clear = self.text.render_clear_with_size(size).unwrap_or_default();
+        let text = [BEGIN_SYNC.as_str(), &clear].concat();
         self.write(&text);
         let result = {
             let _end = EndOnPanic(&self.sink);
@@ -255,7 +264,7 @@ impl BlockArea {
         // What `f` wrote reaches the terminal before the block again.
         let _ = std::io::stdout().flush();
         let mut text = self.frame(size).unwrap_or_default();
-        text.push_str(&ansi(&EndSynchronizedUpdate));
+        text.push_str(&END_SYNC);
         self.write(&text);
         result
     }
@@ -326,7 +335,7 @@ struct EndOnPanic<'a>(&'a Sink);
 impl Drop for EndOnPanic<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.0.write(&ansi(&EndSynchronizedUpdate));
+            self.0.write(&END_SYNC);
         }
     }
 }
@@ -335,11 +344,7 @@ impl Drop for EndOnPanic<'_> {
 /// 2026 shows it whole (crossterm's commands,
 /// <https://docs.rs/crossterm/0.29.0/crossterm/terminal/struct.BeginSynchronizedUpdate.html>).
 fn synchronized(frame: &str) -> String {
-    format!(
-        "{}{frame}{}",
-        ansi(&BeginSynchronizedUpdate),
-        ansi(&EndSynchronizedUpdate)
-    )
+    [BEGIN_SYNC.as_str(), frame, END_SYNC.as_str()].concat()
 }
 
 /// A test screen for a live block (term-ui's `testing` feature): vt100,

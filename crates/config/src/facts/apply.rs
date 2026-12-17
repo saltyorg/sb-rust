@@ -300,7 +300,7 @@ impl Session {
         if data.len() > MAX_FILE_BYTES {
             return Err(SaveError::TooBig);
         }
-        let new_role = Document::parse(&data)?.role(role);
+        let new_role = Document::parse_role(&data, role)?;
         Ok(Plan::Write(data, new_role))
     }
 

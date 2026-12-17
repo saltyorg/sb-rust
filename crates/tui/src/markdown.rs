@@ -153,7 +153,13 @@ fn render<'a, S: StyleSheet>(message: &'a str, options: &Options<S>) -> Text<'a>
 /// at its tabs and each piece sanitized (`DisplayText` keeps no final
 /// newline, so lines are split here too, as it splits them); a tab that
 /// reaches a rendered span is a control character [`safe`] handles.
-fn sanitized(message: &str) -> String {
+fn sanitized(message: &str) -> Cow<'_, str> {
+    if message
+        .bytes()
+        .all(|b| b == b'\n' || b == b'\t' || (0x20..0x7f).contains(&b))
+    {
+        return Cow::Borrowed(message);
+    }
     let mut clean = String::with_capacity(message.len());
     for (index, line) in message.split('\n').enumerate() {
         if index > 0 {
@@ -166,7 +172,7 @@ fn sanitized(message: &str) -> String {
             clean.push_str(DisplayText::from_bytes(piece.as_bytes(), false).as_str());
         }
     }
-    clean
+    Cow::Owned(clean)
 }
 
 /// What an announcement's Markdown can't show as its author meant
@@ -340,10 +346,11 @@ pub(crate) fn one_line(text: &str) -> String {
 /// when it holds no control character (the common case), else through
 /// [`one_line`].
 fn safe(content: &str) -> Cow<'_, str> {
-    if content.chars().any(char::is_control) {
-        Cow::Owned(one_line(content))
-    } else {
+    if content.bytes().all(|b| (0x20..0x7f).contains(&b)) || !content.chars().any(char::is_control)
+    {
         Cow::Borrowed(content)
+    } else {
+        Cow::Owned(one_line(content))
     }
 }
 
@@ -367,13 +374,14 @@ fn write_styled(out: &mut impl Write, text: &Text<'_>, profile: Profile) -> io::
         for span in &line.spans {
             let style = text.style.patch(line.style).patch(span.style);
             let style = stream::ansi(style_in(style, profile));
-            write!(
-                out,
-                "{}{}{}",
-                style.render(),
-                safe(&span.content),
-                style.render_reset()
-            )?;
+            let text = safe(&span.content);
+            // Skip fmt machinery for unstyled spans
+            // (<https://docs.rs/anstyle/1.0.15/anstyle/struct.Style.html#method.is_plain>).
+            if style.is_plain() {
+                out.write_all(text.as_bytes())?;
+            } else {
+                write!(out, "{}{}{}", style.render(), text, style.render_reset())?;
+            }
         }
         out.write_all(b"\n")?;
     }
@@ -816,5 +824,21 @@ mod tests {
         };
         assert_eq!(shown.chars().count(), 41, "{shown}");
         assert!(shown.ends_with('…'), "{shown}");
+    }
+
+    #[test]
+    fn sanitized_borrows_clean_ascii_and_cleans_controls() {
+        assert!(matches!(
+            sanitized("plain\n\tindented\n"),
+            Cow::Borrowed("plain\n\tindented\n")
+        ));
+        assert_eq!(
+            sanitized("a\x1b[31mred\x1b[0m\n\tb\x7fc\r\nd").as_ref(),
+            "ared\n\tbc\nd"
+        );
+        assert_eq!(sanitized("café ✓\n").as_ref(), "café ✓\n");
+        assert!(matches!(safe("plain text"), Cow::Borrowed("plain text")));
+        assert!(matches!(safe("café ✓"), Cow::Borrowed("café ✓")));
+        assert_eq!(safe("a\tb").as_ref(), "a       b");
     }
 }

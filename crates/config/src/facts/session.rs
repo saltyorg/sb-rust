@@ -498,7 +498,7 @@ pub(super) fn read_role(dir: &OwnedFd, role: &str) -> Result<RoleState, FileErro
     }
     let id = Id::from(&stat);
     same_file(dir, &name, id)?;
-    let role = Document::parse(&data)?.role(role);
+    let role = Document::parse_role(&data, role)?;
     Ok(RoleState {
         data,
         id,

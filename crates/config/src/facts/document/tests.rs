@@ -1152,3 +1152,28 @@ fn saltboxs_reader_reads_generated_and_edited_documents_as_we_do() {
         assert_eq!(python, Some(ours(text)), "{text:?}");
     }
 }
+
+#[test]
+fn parse_role_matches_document_role_and_errors() {
+    let sample = "[DEFAULT]\nignored = 1\n[zeta]\nb = 2\na = 1\n\tmore\n[alpha]\nk = v\n";
+    let expected = Document::parse(sample.as_bytes()).unwrap().role("app");
+    assert_eq!(
+        Document::parse_role(sample.as_bytes(), "app").unwrap(),
+        expected
+    );
+    assert_eq!(
+        Document::parse_role(b"[dup]\n[dup]\n", "app").unwrap_err(),
+        DocumentError::DuplicateInstance("dup".to_owned())
+    );
+    assert_eq!(
+        Document::parse_role(b"[a]\nk = 1\nk = 2\n", "app").unwrap_err(),
+        DocumentError::DuplicateKey {
+            instance: "a".to_owned(),
+            key: "k".to_owned(),
+        }
+    );
+    assert_eq!(
+        Document::parse_role(b"bad\rline", "app").unwrap_err(),
+        DocumentError::LoneCarriageReturn(1)
+    );
+}

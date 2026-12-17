@@ -223,6 +223,109 @@ fn strip(text: &str) -> &str {
     text.trim_matches(is_space)
 }
 
+/// Checks UTF-8, rejects NUL and lone CR, and returns the decoded source.
+fn validate_text(data: &[u8]) -> Result<&str, DocumentError> {
+    let text = std::str::from_utf8(data)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+        .ok_or(DocumentError::NotText)?;
+    if let Some(at) = text
+        .match_indices('\r')
+        .find(|(at, _)| !text[at + 1..].starts_with('\n'))
+    {
+        let line = text[..at.0].matches('\n').count() + 1;
+        return Err(DocumentError::LoneCarriageReturn(line));
+    }
+    Ok(text)
+}
+
+/// Source lines split after each `\n`, matching Go's `strings.SplitAfter`
+/// (an empty text or one ending in `\n` yields a trailing empty slice).
+fn raw_lines(text: &str) -> impl Iterator<Item = &str> {
+    let trailing = text.is_empty() || text.ends_with('\n');
+    text.split_inclusive('\n').chain(trailing.then_some(""))
+}
+
+/// Parses sections and their entries directly from borrowed lines without
+/// allocating owned line copies or duplicate-check `String`s.
+fn parse_sections<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Vec<Section>, DocumentError> {
+    let mut sections = Vec::new();
+    let mut current = Section::new(DEFAULT.to_owned(), 0);
+    let mut seen: HashSet<&'a str> = HashSet::new();
+    let mut keys: HashSet<&'a str> = HashSet::new();
+    // Whether the current section's last key can take a continuation.
+    let mut continuing = false;
+    let mut line_count = 0;
+    for (i, line) in lines.enumerate() {
+        line_count = i + 1;
+        let raw = without_newline(line);
+        let trimmed = strip(raw);
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continuing = false;
+            continue;
+        }
+        let indent = raw.chars().take_while(|&c| is_space(c)).count();
+        // Before the `;` comments: Python reads `\t; x` after a value as
+        // more of the value (its only comment prefix is `#`).
+        if let Some(previous) = current
+            .keys
+            .last_mut()
+            .filter(|previous| continuing && indent > previous.indent)
+        {
+            previous.value.push('\n');
+            previous.value.push_str(trimmed);
+            previous.end = i + 1;
+            continue;
+        }
+        continuing = false;
+        if trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            let name = section_name(trimmed, i + 1)?;
+            if !seen.insert(name) {
+                return Err(DocumentError::DuplicateInstance(name.to_owned()));
+            }
+            keys.clear();
+            current.end = i;
+            if name == DEFAULT && sections.is_empty() && current.keys.is_empty() {
+                // The first header names the implicit section.
+                current.start = i;
+            } else {
+                let next = Section::new(name.to_owned(), i);
+                sections.push(std::mem::replace(&mut current, next));
+            }
+            continue;
+        }
+        // The first `=` of the line is the first of its trimmed text.
+        let (key, value) = raw
+            .split_once('=')
+            .ok_or(DocumentError::InvalidFact(i + 1))?;
+        let key = strip(key);
+        if key.is_empty() || key.chars().any(char::is_control) {
+            return Err(DocumentError::InvalidFact(i + 1));
+        }
+        if !keys.insert(key) {
+            return Err(DocumentError::DuplicateKey {
+                instance: current.name.clone(),
+                key: key.to_owned(),
+            });
+        }
+        current.keys.push(Entry {
+            name: key.to_owned(),
+            value: strip(value).to_owned(),
+            start: i,
+            end: i + 1,
+            indent,
+            prefix: raw.len() - value.trim_start_matches(is_space).len(),
+        });
+        continuing = true;
+    }
+    current.end = line_count;
+    sections.push(current);
+    Ok(sections)
+}
+
 impl Document {
     /// Parses a fact file.
     ///
@@ -232,98 +335,49 @@ impl Document {
     /// malformed or duplicate section, a line that is no key, and a
     /// duplicate key, each with its line or name as sb-go words it.
     pub fn parse(data: &[u8]) -> Result<Self, DocumentError> {
-        let text = std::str::from_utf8(data)
-            .ok()
-            .filter(|text| !text.contains('\0'))
-            .ok_or(DocumentError::NotText)?;
-        if let Some(at) = text
-            .match_indices('\r')
-            .find(|(at, _)| !text[at + 1..].starts_with('\n'))
-        {
-            let line = text[..at.0].matches('\n').count() + 1;
-            return Err(DocumentError::LoneCarriageReturn(line));
-        }
-        let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
-        if text.is_empty() || text.ends_with('\n') {
-            lines.push(String::new());
-        }
+        let text = validate_text(data)?;
+        let sections = parse_sections(raw_lines(text))?;
+        let lines: Vec<String> = raw_lines(text).map(str::to_owned).collect();
         let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-        let mut sections = Vec::new();
-        let mut current = Section::new(DEFAULT.to_owned(), 0);
-        let mut seen = HashSet::new();
-        let mut keys = HashSet::new();
-        // Whether the current section's last key can take a continuation.
-        let mut continuing = false;
-        for (i, line) in lines.iter().enumerate() {
-            let raw = without_newline(line);
-            let trimmed = strip(raw);
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continuing = false;
-                continue;
-            }
-            let indent = raw.chars().take_while(|&c| is_space(c)).count();
-            // Before the `;` comments: Python reads `\t; x` after a value as
-            // more of the value (its only comment prefix is `#`).
-            if let Some(previous) = current
-                .keys
-                .last_mut()
-                .filter(|previous| continuing && indent > previous.indent)
-            {
-                previous.value.push('\n');
-                previous.value.push_str(trimmed);
-                previous.end = i + 1;
-                continue;
-            }
-            continuing = false;
-            if trimmed.starts_with(';') {
-                continue;
-            }
-            if trimmed.starts_with('[') {
-                let name = section_name(trimmed, i + 1)?;
-                if !seen.insert(name.to_owned()) {
-                    return Err(DocumentError::DuplicateInstance(name.to_owned()));
-                }
-                keys.clear();
-                current.end = i;
-                if name == DEFAULT && sections.is_empty() && current.keys.is_empty() {
-                    // The first header names the implicit section.
-                    current.start = i;
-                } else {
-                    let next = Section::new(name.to_owned(), i);
-                    sections.push(std::mem::replace(&mut current, next));
-                }
-                continue;
-            }
-            // The first `=` of the line is the first of its trimmed text.
-            let (key, value) = raw
-                .split_once('=')
-                .ok_or(DocumentError::InvalidFact(i + 1))?;
-            let key = strip(key);
-            if key.is_empty() || key.chars().any(char::is_control) {
-                return Err(DocumentError::InvalidFact(i + 1));
-            }
-            if !keys.insert(key.to_owned()) {
-                return Err(DocumentError::DuplicateKey {
-                    instance: current.name.clone(),
-                    key: key.to_owned(),
-                });
-            }
-            current.keys.push(Entry {
-                name: key.to_owned(),
-                value: strip(value).to_owned(),
-                start: i,
-                end: i + 1,
-                indent,
-                prefix: raw.len() - value.trim_start_matches(is_space).len(),
-            });
-            continuing = true;
-        }
-        current.end = lines.len();
-        sections.push(current);
         Ok(Self {
             lines,
             sections,
             newline,
+        })
+    }
+
+    /// Parses a fact file directly into its [`Role`] view without keeping the
+    /// raw source lines needed for editing.
+    ///
+    /// # Errors
+    ///
+    /// The same [`DocumentError`] conditions as [`Self::parse`].
+    pub fn parse_role(data: &[u8], name: &str) -> Result<Role, DocumentError> {
+        let text = validate_text(data)?;
+        let sections = parse_sections(raw_lines(text))?;
+        let mut instances: Vec<Instance> = sections
+            .into_iter()
+            .filter(|section| section.name != DEFAULT)
+            .map(|section| {
+                let mut facts: Vec<Fact> = section
+                    .keys
+                    .into_iter()
+                    .map(|key| Fact {
+                        key: key.name,
+                        value: key.value,
+                    })
+                    .collect();
+                facts.sort_by(|a, b| a.key.cmp(&b.key));
+                Instance {
+                    name: section.name,
+                    facts,
+                }
+            })
+            .collect();
+        instances.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Role {
+            name: name.to_owned(),
+            instances,
         })
     }
 
@@ -390,7 +444,7 @@ impl Document {
         // Stable, by start then end: an insertion at a section's end comes
         // before the deletion of the section that starts there.
         changes.sort_by_key(|change| (change.start, change.end));
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.lines.iter().map(String::len).sum());
         let mut cursor = 0;
         for change in changes {
             out.extend(self.lines[cursor..change.start].iter().map(String::as_str));

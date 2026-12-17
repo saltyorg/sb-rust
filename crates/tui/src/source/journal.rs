@@ -889,13 +889,11 @@ fn origin(record: &Record) -> Vec<u8> {
         };
         slot.get_or_insert(value);
     }
-    let mut origin = ident.or(comm).unwrap_or_default().to_vec();
-    if let Some(pid) = syslog_pid.or(pid) {
-        origin.push(b'[');
-        origin.extend_from_slice(pid);
-        origin.push(b']');
+    let base = ident.or(comm).unwrap_or_default();
+    match syslog_pid.or(pid) {
+        Some(pid) => [base, b"[", pid, b"]"].concat(),
+        None => base.to_vec(),
     }
-    origin
 }
 
 #[cfg(test)]

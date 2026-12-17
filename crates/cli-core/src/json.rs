@@ -13,7 +13,7 @@ pub fn line<T: Serialize + ?Sized>(value: &T) -> String {
     // Serialising into a `Vec` can't fail for sb's types (strings,
     // numbers, booleans, options and sequences of them), and the
     // formatter writes only valid UTF-8.
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(128);
     let _ = value.serialize(&mut serde_json::Serializer::with_formatter(
         &mut out,
         EscapeControls,
@@ -36,6 +36,9 @@ impl serde_json::ser::Formatter for EscapeControls {
     where
         W: ?Sized + std::io::Write,
     {
+        if fragment.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+            return writer.write_all(fragment.as_bytes());
+        }
         let mut rest = 0;
         for (at, c) in fragment.char_indices().filter(|(_, c)| c.is_control()) {
             writer.write_all(&fragment.as_bytes()[rest..at])?;
@@ -69,6 +72,15 @@ mod tests {
         assert_eq!(
             line(&shape),
             "{\"schema\":1,\"name\":\"a\\u001b[31m\\nb\\u007fc\\u009bd é ✓\",\"count\":null}\n"
+        );
+        let plain = Shape {
+            schema: 2,
+            name: "plain-ascii 123",
+            count: Some(7),
+        };
+        assert_eq!(
+            line(&plain),
+            "{\"schema\":2,\"name\":\"plain-ascii 123\",\"count\":7}\n"
         );
         assert_eq!(line(&[1, 2]), "[1,2]\n");
     }

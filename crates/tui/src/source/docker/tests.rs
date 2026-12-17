@@ -705,13 +705,18 @@ async fn a_failed_read_is_a_notice_and_paging_ends() {
     }));
     for (request, kind) in [
         (Request::Older(at.clone()), PageKind::Older),
-        (Request::Newer(at), PageKind::Newer),
+        (Request::Newer(at.clone()), PageKind::Newer),
     ] {
         let page = v.page(request).await;
         assert_eq!(page.kind, kind);
         assert!(page.messages.is_empty() && !page.more_older && !page.more_newer);
         assert!(matches!(v.notice().await, Notice::ReadFailed(_)));
     }
+    // Around fails with a notice only (the buffer stays as it was).
+    assert!(matches!(
+        v.ask(Request::Around(at)).await,
+        Event::Notice(Notice::ReadFailed(_))
+    ));
 }
 
 /// Another kind of source's position names none of this log's lines.

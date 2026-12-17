@@ -23,6 +23,8 @@
 //!   (and `tzdb-zoneinfo` for a named `TZ`), off workspace-wide; the spec
 //!   names `/etc/localtime`, so `TZ` isn't read (journalctl's is).
 
+use std::fmt::Write as _;
+
 use ansi_to_tui::IntoText as _;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -366,18 +368,32 @@ fn plain(display: &DisplayText) -> Text<'static> {
     )
 }
 
+/// Initial buffer capacity for [`meta`]: fits a `short-iso` timestamp
+/// (`YYYY-MM-DDTHH:MM:SS+HHMM `, 25 bytes) plus a typical origin and `": "`
+/// in one allocation.
+const META_CAPACITY: usize = 64;
+
 /// `time origin: `, the parts that are known.
 pub(crate) fn meta(line: &Line, format: &Format) -> String {
-    let mut prefix = String::new();
+    let mut prefix = String::with_capacity(META_CAPACITY);
     if let Some(time) = line.time {
-        prefix.push_str(&local(time, &format.zone));
-        prefix.push(' ');
+        // Writing to a String cannot fail.
+        let _ = write!(
+            prefix,
+            "{} ",
+            time.to_zoned_datetime(format.zone.clone())
+                .strftime("%Y-%m-%dT%H:%M:%S%z")
+        );
     }
     if !line.origin.is_empty() {
         let cut = &line.origin[..line.origin.len().min(ORIGIN_CAP)];
-        let origin = DisplayText::from_bytes(cut, false);
         // One line: an origin with a newline shows its first.
-        prefix.push_str(origin.lines().next().unwrap_or_default());
+        if let Some(plain) = DisplayText::plain_slice(cut) {
+            prefix.push_str(plain.split('\n').next().unwrap_or_default());
+        } else {
+            let origin = DisplayText::from_bytes(cut, false);
+            prefix.push_str(origin.lines().next().unwrap_or_default());
+        }
         prefix.push_str(": ");
     }
     prefix
@@ -393,6 +409,9 @@ pub(crate) fn local(time: Timestamp, zone: &TimeZone) -> String {
 /// `text`'s colours in `profile`: RGB and 256 colours brought down by
 /// anstyle-lossy, as the palette is.
 fn lossy(mut text: Text<'static>, profile: Profile) -> Text<'static> {
+    if matches!(profile, Profile::TrueColor | Profile::Ascii) {
+        return text;
+    }
     for line in &mut text.lines {
         lossy_line(line, profile);
     }
@@ -401,6 +420,9 @@ fn lossy(mut text: Text<'static>, profile: Profile) -> Text<'static> {
 
 /// [`lossy`] for one line.
 pub(crate) fn lossy_line(line: &mut TextLine<'_>, profile: Profile) {
+    if matches!(profile, Profile::TrueColor | Profile::Ascii) {
+        return;
+    }
     for span in &mut line.spans {
         span.style = style_in(span.style, profile);
     }
@@ -587,6 +609,20 @@ mod tests {
             strings(&text(&line, &format(Profile::TrueColor))),
             ["2026-11-13T09:04:05+0000 evil: m"]
         );
+        // Plain-ASCII origins with newlines take the `plain_slice` fast path
+        // and still show only the first line.
+        for (origin, shown) in [
+            (b"first\nsecond".as_slice(), "first"),
+            (b"first\n".as_slice(), "first"),
+            (b"\nsecond".as_slice(), ""),
+        ] {
+            line.origin = origin.to_vec();
+            assert_eq!(
+                strings(&text(&line, &format(Profile::TrueColor))),
+                [format!("2026-11-13T09:04:05+0000 {shown}: m")],
+                "{origin:?}"
+            );
+        }
         line.origin = vec![b'o'; 1000];
         let shown = strings(&text(&line, &format(Profile::Ascii)));
         assert_eq!(shown[0].matches('o').count(), 256);

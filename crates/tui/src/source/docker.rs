@@ -424,13 +424,16 @@ impl Adapter {
         let started = Instant::now();
         let id = &self.container.id;
         let before_n = self.settings.page / 2;
-        let before =
-            logs::older(&self.daemon, id, at, before_n, self.container.created, None).await;
         let previous = just_before(at);
-        let after = logs::newer(&self.daemon, id, previous, self.settings.page - before_n).await;
-        let (before, after) = match (before, after) {
-            (Ok(before), Ok(after)) => (before, after),
-            (Err(err), _) | (_, Err(err)) => {
+        // Both halves are independent reads against the same daemon; fetch them
+        // concurrently and drop the sibling stream immediately if either fails
+        // (<https://docs.rs/tokio/1.54.2/tokio/macro.try_join.html>).
+        let (before, after) = match tokio::try_join!(
+            logs::older(&self.daemon, id, at, before_n, self.container.created, None),
+            logs::newer(&self.daemon, id, previous, self.settings.page - before_n),
+        ) {
+            Ok((before, after)) => (before, after),
+            Err(err) => {
                 let cause = format!("{err:#}");
                 tracing::warn!(direction = ?PageKind::Around, error = %cause, "container log page failed");
                 return self.outbox.send(Event::Notice(Notice::ReadFailed(cause)));

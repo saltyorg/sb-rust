@@ -52,13 +52,19 @@ pub(crate) fn write_line(
         text.clear();
         for span in screen_line.spans {
             let style = ansi(span.style);
-            write!(
-                text,
-                "{}{}{}",
-                style.render(),
-                span.content,
-                style.render_reset()
-            )?;
+            // Skip fmt machinery for unstyled spans
+            // (<https://docs.rs/anstyle/1.0.15/anstyle/struct.Style.html#method.is_plain>).
+            if style.is_plain() {
+                text.extend_from_slice(span.content.as_bytes());
+            } else {
+                write!(
+                    text,
+                    "{}{}{}",
+                    style.render(),
+                    span.content,
+                    style.render_reset()
+                )?;
+            }
         }
         text.push(b'\n');
         out.write_all(text)?;

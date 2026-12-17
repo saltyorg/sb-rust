@@ -475,6 +475,9 @@ struct Escaping<W>(W);
 
 impl<W: std::fmt::Write> std::fmt::Write for Escaping<W> {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        if text.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+            return self.0.write_str(text);
+        }
         let mut rest = 0;
         let ends_a_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
         for (at, c) in text.char_indices().filter(|&(_, c)| ends_a_line(c)) {
