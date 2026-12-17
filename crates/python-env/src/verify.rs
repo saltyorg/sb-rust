@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use base64::Engine as _;
 use rustix::fs::{Mode, OFlags, ResolveFlags};
 use serde::{Deserialize, Serialize};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use tokio_util::sync::CancellationToken;
 
 use crate::Layout;
@@ -522,11 +522,34 @@ pub fn write_release_manifest(
             held.st_uid
         ))));
     }
+    write_held(&root, release, manifest)
+}
+
+/// [`write_release_manifest`] for the release `root` holds, `release`
+/// its path for messages.
+fn write_held(root: &OwnedFd, release: &Path, manifest: &Path) -> Result<usize, WriteError> {
     let mut to_hash: Vec<(PathBuf, PathBuf, String)> = Vec::new();
     let mut links = BTreeMap::new();
-    let walk = walkdir::WalkDir::new(release)
+    // Listed through `root`'s `/proc/self/fd` link, so the walk starts in
+    // the directory `root` holds whatever `release` names now
+    // (`proc_pid_fd(5)`,
+    // <https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html>; as
+    // `activate`'s removals and sb-host's apt sources do). The root is
+    // that link, so it is followed (walkdir's `follow_root_links`,
+    // <https://docs.rs/walkdir/3.1.1/walkdir/struct.WalkDir.html#method.follow_root_links>)
+    // and left out of the listing (`min_depth(1)`: the root entry still
+    // reports itself as the link); nothing below it is followed. Why not
+    // walkdir's `CursorBuilder::build_at`, which starts from a held
+    // directory: its root must be a single name inside that directory
+    // (`Cursor::next_root`), looked up again by name, so it can't start
+    // at the held directory itself. Below the root everything is sb's (uv's
+    // install, as root), so only the release itself can be swapped. A
+    // missing `/proc` fails the walk rather than listing nothing.
+    let through = PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
+    let walk = walkdir::WalkDir::new(&through)
         .follow_links(false)
-        .follow_root_links(false)
+        .follow_root_links(true)
+        .min_depth(1)
         .into_iter()
         .filter_entry(|entry| entry.file_name() != "__pycache__");
     for entry in walk {
@@ -534,25 +557,22 @@ pub fn write_release_manifest(
             release: release.to_path_buf(),
             cause: err.into(),
         })?;
-        let path = entry.path();
-        let Ok(relative) = path.strip_prefix(release) else {
+        let Ok(relative) = entry.path().strip_prefix(&through) else {
             continue;
         };
+        let path = release.join(relative);
         let name = relative.to_string_lossy().into_owned();
         let kind = entry.file_type();
         if kind.is_symlink() {
-            let target = link_beneath(&root, relative)
+            let target = link_beneath(root, relative)
                 .and_then(|found| found.ok_or_else(|| io::ErrorKind::NotFound.into()))
-                .map_err(|cause| WriteError::Hash {
-                    path: path.to_path_buf(),
-                    cause,
-                })?;
+                .map_err(|cause| WriteError::Hash { path, cause })?;
             links.insert(name, target.to_string_lossy().into_owned());
-        } else if kind.is_file() && path.extension().is_none_or(|ext| ext != "pyc") {
-            to_hash.push((path.to_path_buf(), relative.to_path_buf(), name));
+        } else if kind.is_file() && relative.extension().is_none_or(|ext| ext != "pyc") {
+            to_hash.push((path, relative.to_path_buf(), name));
         }
     }
-    let files = hash_release_files(&root, &to_hash)?;
+    let files = hash_release_files(root, &to_hash)?;
     let count = files.len();
     let text = serde_json::to_vec(&ReleaseManifest {
         schema: SCHEMA,
@@ -1190,6 +1210,31 @@ mod tests {
                 checked: 3,
                 ..Findings::default()
             })
+        );
+    }
+
+    /// The release swapped for an empty tree once it is held: the
+    /// manifest still lists the held release's files, not the swapped-in
+    /// tree's (none).
+    #[test]
+    fn a_release_swapped_after_it_is_held_is_listed_from_the_held_one() {
+        let (dir, release, manifest) = release();
+        let root = open_root(&release).expect("held");
+        std::fs::rename(&release, dir.path().join("moved")).expect("move");
+        std::fs::create_dir(&release).expect("empty release");
+        assert_eq!(write_held(&root, &release, &manifest).expect("written"), 2);
+        let text = std::fs::read_to_string(&manifest).expect("manifest");
+        let written: ReleaseManifest = serde_json::from_str(&text).expect("json");
+        assert_eq!(
+            written.files.keys().collect::<Vec<_>>(),
+            [
+                "cpython/bin/python3.12",
+                "cpython/lib/python3.12/smtplib.py"
+            ]
+        );
+        assert_eq!(
+            written.links,
+            BTreeMap::from([("cpython/bin/python3".to_owned(), "python3.12".to_owned())])
         );
     }
 

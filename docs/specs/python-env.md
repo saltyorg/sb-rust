@@ -278,7 +278,8 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
    "links":{...}}`) through `tempfile`, synced, mode 0644, its directory
    0755. The release is held open (`O_NOFOLLOW`) and must be sb's euid's
    (the directory sb just made; `releases/` is the Saltbox user's, who
-   could swap it), and each file is read beneath it. A failure to write
+   could swap it); it is listed through the held descriptor (its
+   `/proc/self/fd` link) and each file is read beneath it. A failure to write
    it goes to the run log only.
 8. **Step "Creating Ansible virtual environment":** `uv venv --python <py>
    --no-project --no-python-downloads <gen>/venv`. The generation's
