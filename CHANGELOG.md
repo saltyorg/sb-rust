@@ -112,6 +112,10 @@ are tagged `X.Y.Z-rc.N`.
   line past 2,000 characters by the text it shows, then colour its
   counts: the cut could fall inside a colour code, which broke the line
   or carried its colour into the lines after it.
+- **`sb logs` follows a container with a TTY** through a line that
+  never ends, such as a `\r` progress bar: it shows the line 16 KiB at a
+  time, as Docker stores it, where it showed nothing until a newline
+  came and kept the whole line in memory meanwhile.
 
 ## [1.0.0] - 2026-12-15
 

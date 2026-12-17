@@ -828,12 +828,13 @@ no real systemctl.
   same one-sidedness (research, section 2).
 - **Lines Docker splits at 16 KiB** show as separate rows, each with its
   own timestamp, unless the probe shows they can be joined reliably.
-- **A TTY container's line has no length bound in bollard's decoder**
-  before sb's cap; the daemon is root's own socket and the log is bounded
-  by Saltbox's 30 MiB, so it is a note, not a threat. The decoder also
-  looks for the newline from its buffer's start at each chunk, so a long
-  line without one (a `\r`-only progress bar) costs time quadratic in its
-  length, and the screen waits while it is read (M73's security pass).
+- **A TTY container's line without a newline** (a `\r`-only progress bar)
+  shows in 16 KiB rows, each once Docker has stored the next part.
+  *Amended 2026-12-17:* bollard's decoder no longer cuts or buffers the
+  lines (0.22.0), and sb-docker holds at most one part of such a line
+  (docker spec, `logs.rs`), so what is held is bounded and the time to read
+  a line grows with its length, not its square (M73's security pass had
+  noted both).
 - **An older Docker page holds its whole time window** before it is cut
   to 500 lines (sb-docker's `logs::older`): bounded by what the
   container logged in the window, at most Saltbox's 30 MiB of rotated

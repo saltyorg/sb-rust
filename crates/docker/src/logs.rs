@@ -68,6 +68,11 @@ pub struct Page {
 /// copier buffer; the platform note).
 const PART: usize = 16 * 1024;
 
+/// The most a TTY log's unfinished line is held for its next part's
+/// time: one part, its time and the start of the next time fit well
+/// within it.
+const HELD_MAX: usize = 2 * PART;
+
 /// The entries [`tail`] reads before the page, to tell whether its first
 /// one starts a line no entry cut off shares a time with.
 const TAIL_EXTRA: usize = 4;
@@ -114,8 +119,9 @@ struct Lines {
     /// Cached UTC whole-second prefix (`YYYY-MM-DDTHH:MM:SS`) and its epoch
     /// nanoseconds so bursts within one second parse only fractional digits.
     cached_sec: Option<([u8; 19], i128)>,
-    /// A TTY log's bytes after the last newline it has given, kept for
-    /// the next piece ([`Lines::push_each`]).
+    /// A TTY log's bytes after the last newline or part it has given,
+    /// kept for the next piece ([`Lines::push_each`]): at most one part
+    /// and two times, or [`HELD_MAX`] ([`Lines::give_held_parts`]).
     tty: Vec<u8>,
 }
 
@@ -141,31 +147,58 @@ impl Lines {
             // `=0.22.0`). So the lines are cut here, at each newline, and
             // the bytes after the last are kept for the next piece, or
             // for [`Lines::finish`] at the log's end, as bollard 0.21.1's
-            // decoder cut them. Why not tokio-util's `LinesCodec` or
-            // `AnyDelimiterCodec`: both drop the newline, which an entry
-            // keeps, and `LinesCodec` wants UTF-8. Why not tokio's
-            // `StreamReader` with `read_until`: it needs tokio's
+            // decoder cut them; their complete 16 KiB parts are given at
+            // once ([`Lines::give_held_parts`]). Why not tokio-util's
+            // `LinesCodec` or `AnyDelimiterCodec`: both drop the newline,
+            // which an entry keeps, and `LinesCodec` wants UTF-8. Why not
+            // tokio's `StreamReader` with `read_until`: it needs tokio's
             // `io-util` and tokio-util's `io` features, and a read path
-            // for TTY logs apart from `Lines::push_each`. Only the new piece
-            // is searched for its last newline: the held bytes have none.
+            // for TTY logs apart from `Lines::push_each`. Only the new
+            // piece is searched for its last newline: the held bytes have
+            // none.
             LogOutput::Console { message } => {
                 let held = self.tty.len();
                 self.tty.extend_from_slice(&message);
-                let Some(last) = message.iter().rposition(|&b| b == b'\n') else {
-                    return ControlFlow::Continue(());
-                };
-                let rest = self.tty.split_off(held + last + 1);
-                let whole = std::mem::replace(&mut self.tty, rest);
-                for line in whole.split_inclusive(|&b| b == b'\n') {
-                    for part in tty_parts(line) {
-                        if emit(self.entry(LogStream::Tty, part)).is_break() {
-                            return ControlFlow::Break(());
+                if let Some(last) = message.iter().rposition(|&b| b == b'\n') {
+                    let rest = self.tty.split_off(held + last + 1);
+                    let whole = std::mem::replace(&mut self.tty, rest);
+                    for line in whole.split_inclusive(|&b| b == b'\n') {
+                        for part in tty_parts(line) {
+                            if emit(self.entry(LogStream::Tty, part)).is_break() {
+                                return ControlFlow::Break(());
+                            }
                         }
                     }
                 }
-                ControlFlow::Continue(())
+                self.give_held_parts(emit)
             }
         }
+    }
+
+    /// Give the complete parts of the line still held: a part ends where
+    /// the next part's time follows its 16 KiB, so a line that gets no
+    /// newline (`\r` progress on a TTY) is shown part by part as the
+    /// daemon stores it, and only the last, unfinished part stays held.
+    /// Bytes past [`HELD_MAX`] without that framing go out as they are.
+    fn give_held_parts(
+        &mut self,
+        mut emit: impl FnMut(LogLine) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let mut held = std::mem::take(&mut self.tty);
+        let mut parts = tty_parts(&held);
+        let unfinished = parts.pop().unwrap_or_default();
+        for part in parts {
+            if emit(self.entry(LogStream::Tty, part)).is_break() {
+                return ControlFlow::Break(());
+            }
+        }
+        if unfinished.len() > HELD_MAX {
+            return emit(self.entry(LogStream::Tty, unfinished));
+        }
+        let unfinished = unfinished.len();
+        held.drain(..held.len() - unfinished);
+        self.tty = held;
+        ControlFlow::Continue(())
     }
 
     /// Collect all lines from one piece of output (tests).
@@ -1034,6 +1067,57 @@ mod tests {
         let found = Lines::default().push(console(line.as_bytes()));
         assert_eq!(found.len(), 3);
         assert_eq!(found[2].bytes, b"end\r\n");
+    }
+
+    /// A TTY line with no newline yet (`\r` progress) is given part by
+    /// part as each part's end, the next part's time, arrives: the view
+    /// doesn't wait for a newline, and the held bytes stay under a part
+    /// and two times however long the line runs.
+    #[test]
+    fn a_tty_line_without_a_newline_is_given_part_by_part() {
+        let part = "p\r".repeat(PART / 2);
+        let stream = format!("{T1} {part}{T1} {part}{T1} {part}{T2} end\r\n");
+        let mut lines = Lines::default();
+        let mut found = Vec::new();
+        let mut held = 0;
+        // Small pieces, so some end inside a part's end and the next time.
+        for piece in stream.as_bytes().chunks(7) {
+            found.extend(lines.push(console(piece)));
+            held = held.max(lines.tty.len());
+        }
+        assert!(held <= PART + 2 * 40, "{held}");
+        assert_eq!(found.len(), 4);
+        assert_eq!(
+            summary(&found)
+                .into_iter()
+                .map(|(position, _, text)| (position, text))
+                .collect::<Vec<_>>(),
+            [
+                (at(T1, 0), part.clone()),
+                (at(T1, 1), part.clone()),
+                (at(T1, 2), part),
+                (at(T2, 0), "end\r\n".into()),
+            ]
+        );
+        assert_eq!(summary(&lines.finish()), []);
+    }
+
+    /// Bytes that never take the daemon's part framing (no time where a
+    /// part ends, no newline) go out as they are once past two parts,
+    /// rather than being held without bound.
+    #[test]
+    fn unframed_tty_bytes_are_not_held_without_bound() {
+        let mut lines = Lines::default();
+        let time = format!("{T1} ");
+        let body = 2 * PART - time.len();
+        assert_eq!(lines.push(console(time.as_bytes())), []);
+        // Two parts' worth is still held; a byte more isn't.
+        assert_eq!(lines.push(console(&vec![b'x'; body])), []);
+        let found = lines.push(console(b"x"));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].position, at(T1, 0));
+        assert_eq!(found[0].bytes, vec![b'x'; body + 1]);
+        assert_eq!(lines.finish(), []);
     }
 
     /// Text that only looks like a part boundary stays whole: a time must

@@ -339,7 +339,12 @@ logging levels end to end.
     the window itself too (moby's filter is one-sided), and counts
     ordinals among equal timestamps in the order the daemon sends them.
     A line without a parsable timestamp keeps the previous line's
-    position with the next ordinal. Errors carry the daemon's message.
+    position with the next ordinal. A TTY stream's line is given part
+    by part as each 16 KiB part's end (the next part's timestamp)
+    arrives, not held for its newline, so a line that never gets one
+    (`\r` progress) still shows and holds at most one part; bytes past
+    two parts without that framing go out as they are. Errors carry the
+    daemon's message.
   - **`events.rs`:** `container_events(daemon)`, bollard's `events` with
     `type=container`, yielding the action (`create`, `start`, `die`,
     `destroy`, `rename`, `health_status`, others passed through) and the
