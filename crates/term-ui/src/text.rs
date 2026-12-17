@@ -526,10 +526,11 @@ impl Perform for Sink<'_> {
 /// `ansi` feature a colour is closed at each piece's end and re-emitted at
 /// the next. A word wider than `width` breaks at any character. A piece
 /// holding only spaces is dropped (tabled leaves one where a line ended
-/// at the width). In word mode the spaces at each break are taken off:
-/// tabled carries the space it broke at to the start of the next piece,
-/// which also makes that piece break a column early. The first piece
-/// keeps the line's own indent.
+/// at the width); a blank line wider than `width` is one blank row. In
+/// word mode the spaces at each break are taken off: tabled carries the
+/// space it broke at to the start of the next piece, which also makes
+/// that piece break a column early. The first piece keeps the line's own
+/// indent.
 ///
 /// Why not textwrap's `Options::subsequent_indent`
 /// (<https://docs.rs/textwrap/0.16.2/textwrap/struct.Options.html#structfield.subsequent_indent>):
@@ -551,6 +552,10 @@ pub fn wrap_line(line: &str, width: usize, words: bool) -> Vec<String> {
         .split('\n')
         .filter(|piece| !console::strip_ansi_codes(piece).trim().is_empty())
         .collect();
+    // A blank line wider than the width is all spaces: one blank row.
+    if pieces.is_empty() {
+        return vec![String::new()];
+    }
     let last = pieces.len().saturating_sub(1);
     pieces
         .iter()
@@ -793,6 +798,9 @@ mod tests {
         assert_eq!(wrap_line("    ^ here", 40, true), ["    ^ here"]);
         assert_eq!(wrap_line("", 40, true), [""]);
         assert_eq!(wrap_line("   ", 40, true), ["   "]);
+        // A blank line wider than the width is still one blank row.
+        assert_eq!(wrap_line(&" ".repeat(100), 10, true), [""]);
+        assert_eq!(wrap_line(&" ".repeat(100), 10, false), [""]);
         assert_eq!(
             wrap_line("  key: one two three", 10, true),
             ["  key: one", "two three"]

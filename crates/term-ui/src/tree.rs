@@ -885,11 +885,10 @@ impl Tree {
                 } else {
                     (Role::Muted, format!("… {count} finished"))
                 };
-                out.push(format!(
-                    "{}{}",
-                    d.paint(Role::Faint, &lead),
-                    d.paint(role, &text)
-                ));
+                let row = format!("{}{}", d.paint(Role::Faint, &lead), d.paint(role, &text));
+                // Cut to the screen as a step's line is, so the live
+                // area never wraps (console keeps escape codes whole).
+                out.push(console::truncate_str(&row, d.width, "…").into_owned());
             }
         }
         out
@@ -2095,6 +2094,39 @@ mod tests {
             )),
             "{live:#?}"
         );
+    }
+
+    /// A screen narrower than the "… N finished, M failed" row cuts it,
+    /// as it cuts a step's line, so the live area never wraps.
+    #[test]
+    fn a_collapsed_row_is_cut_to_a_narrow_screen() {
+        let t0 = Instant::now();
+        let mut tree = Tree::default();
+        let all = tree.add(None, Labels::new("Validating", "validated"), t0);
+        for i in 0..3 {
+            let file = tree.add(
+                Some(all),
+                Labels::new(format!("File {i}"), format!("file {i}")),
+                t0,
+            );
+            tree.set_error(file, vec!["bad".into()]);
+            tree.finish(file, Status::Failed, t0);
+        }
+        tree.add(Some(all), Labels::new("File 3", "file 3"), t0);
+        let theme = Theme::resolve(&Palette::default(), Profile::TrueColor);
+        let mut d = draw(&theme, secs(t0, 1));
+        d.colour = true;
+        d.rows = 3;
+        d.width = 20;
+        let live = tree.live(&d);
+        assert!(
+            live.iter()
+                .any(|l| console::strip_ansi_codes(l).contains("… 3 fin")),
+            "{live:#?}"
+        );
+        for line in &live {
+            assert!(width(line) <= d.width, "{line:?}: {live:#?}");
+        }
     }
 
     /// Settled steps at two depths collapse to a line each, at their own
