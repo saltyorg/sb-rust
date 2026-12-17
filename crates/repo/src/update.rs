@@ -621,7 +621,8 @@ impl Repo {
 
     /// `branch` has an upstream that is still there, by git's documented
     /// tracking state: `git for-each-ref
-    /// --format=%(upstream:short)%00%(upstream:track) refs/heads/<branch>`
+    /// --format=%(refname)%00%(upstream:short)%00%(upstream:track)
+    /// refs/heads/<branch>`, its line matched by the whole ref name,
     /// prints the upstream's name (empty when none is configured, or no
     /// such local branch) and `[gone]` when its remote-tracking branch no
     /// longer exists, pruned since the remote deleted the branch
@@ -643,14 +644,22 @@ impl Repo {
         let cmd = self
             .git()
             .arg("for-each-ref")
-            .arg("--format=%(upstream:short)%00%(upstream:track)")
+            .arg("--format=%(refname)%00%(upstream:short)%00%(upstream:track)")
             .shown_value(format!("refs/heads/{branch}"));
         let ran = self.read(cmd, token).await?;
         let ran = ran
             .check()
             .map_err(|failed| RepoError::Git(failure(&failed)))?;
-        let line = ran.stdout.lines().next().unwrap_or_default();
-        let (upstream, track) = line.split_once('\0').unwrap_or((line, ""));
+        // Matched by the whole ref name, as `fetch_remotes` does: the
+        // pattern also matches below a slash (`dev/feature` for `dev`).
+        let (upstream, track) = ran
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .find(|(refname, _)| refname.strip_prefix("refs/heads/") == Some(branch))
+            .map_or(("", ""), |(_, rest)| {
+                rest.split_once('\0').unwrap_or((rest, ""))
+            });
         if upstream.is_empty() {
             Err(RepoError::NoUpstream {
                 repo: self.name.clone(),

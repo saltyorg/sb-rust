@@ -149,7 +149,11 @@ not a directory` (cmd/update.go:391-400).
      --quiet <branch>@{u}`): an empty name is that refusal, and a track
      of `[gone]` (configured, its remote-tracking branch pruned) is
      `<Repo>: branch '<b>' tracks <upstream>, which is no longer on the
-     remote`. A branch only on the remote
+     remote`. *Amended 2026-12-17:* the format leads with `%(refname)`
+     and only the line whose ref is `refs/heads/<b>` itself counts, as
+     the fetch's remotes are read: the pattern also matches below a
+     slash, so an unborn `dev` mustn't take `dev/feature`'s upstream.
+     A branch only on the remote
      needs no check: the reset's `checkout <branch> --` creates it
      tracking `origin/<branch>` (git's checkout guess; Known limits for
      what can defeat it).

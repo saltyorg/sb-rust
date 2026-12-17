@@ -547,6 +547,38 @@ async fn a_branch_without_an_upstream_is_refused() {
     );
 }
 
+/// The upstream check reads the branch's own ref, not one below it: on an
+/// unborn `dev`, a `dev/feature` with an upstream doesn't count (git's
+/// for-each-ref pattern also matches below a slash). `discards` is given
+/// the current branch, so it reaches the check on an unborn one.
+#[tokio::test]
+async fn a_branch_below_the_name_lends_it_no_upstream() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.checkout,
+        &[
+            "branch",
+            "--quiet",
+            "--track",
+            "dev/feature",
+            "origin/master",
+        ],
+    );
+    git(
+        &fixture.checkout,
+        &["checkout", "--quiet", "--orphan", "dev"],
+    );
+    let error = fixture
+        .repo()
+        .discards("dev", "dev", &token())
+        .await
+        .expect_err("no upstream");
+    assert!(
+        matches!(&error, RepoError::NoUpstream { branch, .. } if branch == "dev"),
+        "{error:?}"
+    );
+}
+
 /// The worktree as it stands: every entry outside `.git` (walkdir,
 /// directories too, so an empty one counts) with each file's bytes, the
 /// index's and the worktree's state (`git status`), HEAD and the local
