@@ -967,6 +967,23 @@ par_stop() {
   par_pid=()
 }
 
+# par_record PID STATUS: par_wait_all's lane PID ended with STATUS (it reads
+# and sets par_wait_all's locals mode, pid_to_name, statuses and
+# fail_status); under --fail-fast a first failure is the result and the other
+# lanes get TERM.
+par_record() {
+  local name=${pid_to_name[$1]} other
+  unset 'pid_to_name[$1]'
+  unset 'par_pid[$name]'
+  statuses[$name]=$2
+  if [[ $mode == --fail-fast ]] && (($2 != 0 && fail_status == 0)); then
+    fail_status=$2
+    for other in "${!pid_to_name[@]}"; do
+      if kill -TERM "$other" 2>/dev/null; then :; fi
+    done
+  fi
+}
+
 # par_wait_all (--fail-fast|--all) NAME...: waits for the named parallel lanes,
 # prints their logs in NAME order, and returns the failing exit code (first to
 # fail under --fail-fast, first in NAME order under --all).
@@ -981,23 +998,35 @@ par_wait_all() {
     pid_to_name[$pid]=$name
   done
   while ((${#pid_to_name[@]} > 0)); do
+    # bash drops a lane that ended outside `wait -n` from its job table, and
+    # `wait -n` then never names it (with every lane gone it says "no such
+    # job" and unsets done_pid). kill -0 fails once bash has reaped a lane,
+    # and a plain wait returns that lane's saved status at once.
     done_pid=
-    st=0
-    wait -n -p done_pid "${!pid_to_name[@]}" || st=$?
-    if [[ -n $done_pid && -n ${pid_to_name[$done_pid]+x} ]]; then
-      name=${pid_to_name[$done_pid]}
-      unset 'pid_to_name[$done_pid]'
-      unset 'par_pid[$name]'
-      statuses[$name]=$st
-      if [[ $mode == --fail-fast ]] && ((st != 0 && fail_status == 0)); then
-        fail_status=$st
-        for pid in "${!pid_to_name[@]}"; do
-          if kill -TERM "$pid" 2>/dev/null; then :; fi
-        done
+    for pid in "${!pid_to_name[@]}"; do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        done_pid=$pid
+        break
       fi
+    done
+    st=0
+    if [[ -n $done_pid ]]; then
+      wait "$done_pid" || st=$?
     else
-      break
+      wait -n -p done_pid "${!pid_to_name[@]}" 2>/dev/null || st=$?
     fi
+    if [[ -z ${done_pid-} || -z ${pid_to_name[$done_pid]+x} ]]; then
+      # No lane named (one ended between the kill -0 check and `wait -n`):
+      # each one left gets a plain wait; a pid that isn't a lane any more
+      # gives 127, a failure.
+      for pid in "${!pid_to_name[@]}"; do
+        st=0
+        wait "$pid" || st=$?
+        par_record "$pid" "$st"
+      done
+      continue
+    fi
+    par_record "$done_pid" "$st"
   done
   for name in "${names[@]}"; do
     if [[ -s ${par_log[$name]} ]]; then
