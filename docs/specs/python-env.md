@@ -350,7 +350,11 @@ build it on a temporary root (sb-go's `releaseLayout` injection).
     replaced link or file is as it was.
 14. **Stale wrappers:** a wrapper the previous manifest listed and the new
     one doesn't is removed, only when its first two lines are exactly the
-    marker header (wrappers.go:225-249).
+    marker header (wrappers.go:225-249). It is opened never through a
+    link and without blocking: a link there isn't sb's wrapper and stays
+    (sb-go followed it, and removed the link when its target carried the
+    header); a FIFO or anything else that isn't a regular file is the
+    wrapper's read error, as sb-go's read of a directory was, and stays.
 15. **Generation cleanup** (activation.go:98-126): an obsolete
     `/srv/ansible/previous` symlink goes; only the active generation and
     its Python release are kept; a path that isn't a direct child of

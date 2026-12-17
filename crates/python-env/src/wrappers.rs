@@ -313,17 +313,31 @@ impl Published {
 
 /// Whether the file at `path` starts with the exact two-line header
 /// (sb-go's `isManagedWrapper`): a missing or shorter file isn't one.
+/// Opened as [`publish_with`]'s check opens a wrapper (cli-core's
+/// `file_matches_nofollow`): never through a link at `path`
+/// (`O_NOFOLLOW`), without blocking on a FIFO (`O_NONBLOCK`) or taking a
+/// terminal (`O_NOCTTY`), and only a regular file, checked on the handle
+/// (rustix's `open`, <https://docs.rs/rustix/1.1.6/rustix/fs/fn.open.html>).
+/// A link isn't one (`ELOOP`): sb writes its wrappers as regular files,
+/// so the link stays, as a user's own script does (sb-go followed it and
+/// removed the link when its target carried the header). Anything else
+/// that isn't a regular file (a directory, a FIFO) is the read error, as
+/// sb-go's read of a directory was.
 fn managed(path: &Path) -> Result<bool, WrapperError> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(cause) => {
-            return Err(WrapperError::Inspect {
-                path: path.to_path_buf(),
-                cause,
-            });
-        }
+    use rustix::fs::{Mode, OFlags};
+    let inspect = |cause| WrapperError::Inspect {
+        path: path.to_path_buf(),
+        cause,
     };
+    let flags = crate::verify::READ.union(OFlags::NOFOLLOW);
+    let file = match rustix::fs::open(path, flags, Mode::empty()) {
+        Ok(fd) => std::fs::File::from(fd),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(false),
+        Err(errno) => return Err(inspect(errno.into())),
+    };
+    if !file.metadata().map_err(inspect)?.is_file() {
+        return Err(inspect(io::Error::other("not a regular file")));
+    }
     let mut head = Vec::with_capacity(HEADER.len());
     file.take(HEADER.len() as u64)
         .read_to_end(&mut head)
@@ -784,24 +798,58 @@ mod tests {
         drop(dir);
     }
 
-    /// A stale wrapper that can't be opened (a link to itself) is its read
-    /// error, naming it, and stays.
+    /// A stale name that is a link (here to itself) isn't sb's wrapper:
+    /// it is never opened through, and stays.
     #[test]
-    fn a_stale_wrapper_that_cant_be_opened_is_its_error() {
+    fn a_stale_link_to_itself_stays() {
         let (_dir, layout) = tree();
         let path = layout.wrappers.join("ansible");
         std::os::unix::fs::symlink(&path, &path).expect("a loop");
-        let err = remove_stale(&layout, &names(&["ansible"]), &[]).expect_err("a loop");
+        remove_stale(&layout, &names(&["ansible"]), &[]).expect("left alone");
+        assert!(path.symlink_metadata().is_ok(), "it stays");
+    }
+
+    /// A stale name that is a link to a managed wrapper isn't sb's
+    /// wrapper and stays, as does the wrapper it names; a FIFO is the
+    /// wrapper's read error at once, never waited on, and stays.
+    #[test]
+    fn a_stale_link_stays_and_a_fifo_is_its_error_without_blocking() {
+        let (_dir, layout) = tree();
+        write_all(&layout, &names(&["ansible-real"])).expect("written");
+        let real = layout.wrappers.join("ansible-real");
+        let link = layout.wrappers.join("ansible-link");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let fifo = layout.wrappers.join("ansible-fifo");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .expect("mkfifo");
+        remove_stale(&layout, &names(&["ansible-link"]), &[]).expect("left alone");
+        assert!(link.symlink_metadata().is_ok(), "the link stays");
+        assert!(real.exists(), "the linked wrapper stays");
+        let stale_layout = layout.clone();
+        let (sent, received) = std::sync::mpsc::channel();
+        let _remover = std::thread::spawn(move || {
+            let _ = sent.send(remove_stale(&stale_layout, &names(&["ansible-fifo"]), &[]));
+        });
+        let removed = received
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the check ended without blocking");
+        let err = removed.expect_err("refused");
         assert!(
-            matches!(&err, WrapperError::Inspect { path: named, .. } if *named == path),
+            matches!(&err, WrapperError::Inspect { path: named, .. } if *named == fifo),
             "{err:?}"
         );
         assert!(
             err.to_string()
-                .starts_with(&format!("read wrapper {}: ", path.display())),
+                .starts_with(&format!("read wrapper {}: ", fifo.display())),
             "{err}"
         );
-        assert!(path.symlink_metadata().is_ok(), "it stays");
+        assert!(fifo.symlink_metadata().is_ok(), "the FIFO stays");
     }
 
     /// A directory where a wrapper goes is never replaced, and isn't read
