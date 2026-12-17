@@ -743,7 +743,9 @@ in either answer are never printed or logged.
 
 **Exit:** 0 when every section ran, even with failed rows; 1 only when
 sb itself fails (the runtime, the terminal); an interrupt dies of its
-signal, the disk test's file and the temporary directory removed.
+signal, the disk test's file and the temporary directory removed, by
+a forced exit's hooks too (a second signal), which first kill a
+Speedtest still running.
 
 ### `update`, `branch`, `branch-sandbox` and `announcements`: commands and help
 

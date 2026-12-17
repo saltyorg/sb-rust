@@ -19,6 +19,10 @@ use sb_cli_core::log::RunLog;
 pub fn bench(shutdown: &Shutdown, log: Option<&RunLog>) -> anyhow::Result<()> {
     let build = BuildInfo::current(env!("CARGO_PKG_VERSION"));
     let user_agent = format!("sb/{}", build.version);
+    // Before the speed test's directory has its own hook: hooks run in
+    // order, so a Speedtest still running after a Ctrl-C is killed before
+    // its `HOME` goes, rather than make it again.
+    let _children = sb_exec::on_forced_exit(shutdown);
     super::block_on(sb_ops::bench::bench(
         Path::new("."),
         &user_agent,

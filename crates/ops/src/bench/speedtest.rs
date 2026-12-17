@@ -12,7 +12,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sb_cli_core::cancel::CancellationToken;
+use sb_cli_core::cancel::{CancellationToken, RestoreHook, Shutdown};
 use sb_cli_core::fork_lock::CopyError;
 use sb_cli_core::theme::Role;
 use sb_exec::{Cmd, Ending};
@@ -532,11 +532,14 @@ pub fn live_table(done: &[Measured], testing: Cell) -> Table {
 const LATENCY: usize = 11;
 
 /// A prepared Speedtest: the private directory holding the program (and
-/// the CLI's `HOME`), removed when dropped.
+/// the CLI's `HOME`), removed when dropped, or by a forced exit's hook
+/// (a second signal skips the drop) while it lives.
 #[derive(Debug)]
 pub struct Prepared {
     dir: tempfile::TempDir,
     program: PathBuf,
+    /// Dropped after `dir`: the hook stays until the directory is gone.
+    _removed: Option<RestoreHook>,
 }
 
 impl Prepared {
@@ -544,7 +547,11 @@ impl Prepared {
     /// isn't an ELF).
     #[cfg(test)]
     pub(crate) fn of(dir: tempfile::TempDir, program: PathBuf) -> Self {
-        Self { dir, program }
+        Self {
+            dir,
+            program,
+            _removed: None,
+        }
     }
 
     /// The program's path.
@@ -577,6 +584,7 @@ pub async fn prepare(
     pin: &Pin,
     arch: Arch,
     parent: &Path,
+    shutdown: &Shutdown,
     step: &mut sb_term_ui::Step,
 ) -> anyhow::Result<Prepared> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -585,6 +593,7 @@ pub async fn prepare(
         .prefix("sb-bench-")
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
+    let removed = shutdown.on_forced_exit(remove_on_forced_exit(dir.path().to_path_buf()));
     let staged = releases
         .download(
             &asset,
@@ -605,7 +614,24 @@ pub async fn prepare(
     })
     .await??;
     drop(staged);
-    Ok(Prepared { dir, program })
+    Ok(Prepared {
+        dir,
+        program,
+        _removed: Some(removed),
+    })
+}
+
+/// The forced-exit hook for the private directory `dir`: a second signal
+/// ends sb without `TempDir`'s drop, which would leave the program and
+/// its `HOME` in `/tmp`. Small, as cli-core asks of a hook: the directory
+/// holds the program, the CLI's few files and, while it downloads, the
+/// archive. std's `remove_dir_all` doesn't follow symbolic links
+/// (<https://doc.rust-lang.org/std/fs/fn.remove_dir_all.html>), and the
+/// directory is sb's own (0700).
+pub(crate) fn remove_on_forced_exit(dir: PathBuf) -> impl Fn() + Send + 'static {
+    move || {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

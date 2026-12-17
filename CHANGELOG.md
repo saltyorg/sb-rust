@@ -119,6 +119,9 @@ are tagged `X.Y.Z-rc.N`.
 - **A log search that stops at 10,000 matches** still shows the notice
   for entries it couldn't read on the way, as a search that reaches the
   log's end does.
+- **A second Ctrl-C during `sb bench`'s speed test** ends the Speedtest
+  program and removes its temporary `/tmp/sb-bench-*` directory; both
+  were left behind.
 
 ## [1.0.0] - 2026-12-15
 

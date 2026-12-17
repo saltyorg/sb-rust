@@ -658,7 +658,7 @@ pub async fn run<W: Write>(
         Ok(st) => {
             show(&live, Live::Preparing);
             let mut runner = start(&live);
-            let outcome = speedtest_section(&mut runner, st, &live).await?;
+            let outcome = speedtest_section(&mut runner, st, shutdown, &live).await?;
             print_section(&mut runner, &live, || {
                 out.section(
                     &speedtest::heading(&outcome),
@@ -690,13 +690,21 @@ pub async fn run<W: Write>(
 async fn speedtest_section(
     runner: &mut Runner,
     st: &Speedtest,
+    shutdown: &Shutdown,
     live: &Mutex<LiveState>,
 ) -> Result<speedtest::Outcome, sb_cli_core::exit::Exit> {
     let prepared = runner
         .step(
             Labels::new("Preparing Speedtest", "Prepared Speedtest").transient(),
-            async |step| match speedtest::prepare(&st.releases, &st.pin, st.arch, &st.parent, step)
-                .await
+            async |step| match speedtest::prepare(
+                &st.releases,
+                &st.pin,
+                st.arch,
+                &st.parent,
+                shutdown,
+                step,
+            )
+            .await
             {
                 Ok(prepared) => Ok(Ok(prepared)),
                 Err(err) if step.token().is_cancelled() => Err(err),
@@ -1224,7 +1232,7 @@ mod tests {
         let mut runner = Runner::start("sb test", &shutdown, None, Options::default());
         let prepared = runner
             .step(Labels::new("Preparing", "Prepared"), async |step| {
-                speedtest::prepare(&releases, &pin, Arch::current()?, &tmp, step).await
+                speedtest::prepare(&releases, &pin, Arch::current()?, &tmp, &shutdown, step).await
             })
             .await
             .expect("prepared");
@@ -1242,6 +1250,23 @@ mod tests {
         );
         drop(prepared);
         assert_eq!(entries(&tmp), Vec::<PathBuf>::new());
+    }
+
+    /// A forced exit (a second signal) skips the private directory's
+    /// drop: its hook removes the directory and what the CLI put in it.
+    #[test]
+    fn the_forced_exit_hook_removes_the_speedtest_s_directory() {
+        let parent = tempfile::tempdir().expect("dir");
+        let dir = tempfile::tempdir_in(parent.path()).expect("private");
+        std::fs::write(dir.path().join("speedtest"), b"program").expect("program");
+        let config = dir.path().join(".config/ookla");
+        std::fs::create_dir_all(&config).expect("home");
+        std::fs::write(config.join("speedtest-cli.json"), b"{}").expect("config");
+        let hook = speedtest::remove_on_forced_exit(dir.path().to_path_buf());
+        hook();
+        assert_eq!(entries(parent.path()), Vec::<PathBuf>::new());
+        // Run again, the directory already gone: nothing to do.
+        hook();
     }
 
     #[tokio::test]

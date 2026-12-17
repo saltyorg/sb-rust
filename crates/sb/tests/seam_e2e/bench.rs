@@ -12,7 +12,10 @@ use crate::root_gate;
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Output, Stdio};
+use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process};
 
 /// `sb bench` with a 16 MiB tmpfs as its working directory, in a mount
 /// namespace of its own, with `envs` set.
@@ -291,6 +294,105 @@ fn without_ca_certificates_bench_says_so() {
         assert!(!stdout.contains(never), "{never}\n{stdout}");
     }
     assert!(network.seen().is_empty(), "{:?}", network.seen());
+}
+
+/// Ctrl-\\ (SIGQUIT, the forced exit's hooks and then the end by it, as a
+/// second Ctrl-C) while the Speedtest archive downloads: sb's private
+/// directory goes from `/tmp`.
+#[test]
+fn a_forced_exit_removes_the_speedtest_s_directory() {
+    use std::os::unix::process::ExitStatusExt as _;
+    if !root_gate::requested() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("dir");
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).expect("work");
+    let network = sb_ops::testing::NetworkFake::start("ADDRESS\n", r#"{"org":"AS1 Example"}"#)
+        .expect("network fake");
+    let whole = sb_release::testing::Fake::start().expect("release fake");
+    let mut pin = serve_speedtest(&whole, dir.path(), &sb_release::testing::stand_in("1.0.0"));
+    // The same archive a few bytes a second, so the signal lands while it
+    // downloads.
+    let slow = sb_release::testing::Fake::start().expect("release fake");
+    let bytes = std::fs::read(dir.path().join("speedtest.tgz")).expect("archive");
+    slow.script(
+        "/app/speedtest.tgz",
+        sb_release::testing::Answer::new(200, bytes).trickled(16, Duration::from_secs(1)),
+    );
+    pin.url = format!("{}/app/speedtest.tgz", slow.url());
+    let network_file = dir.path().join("network.json");
+    network
+        .write_network(pin, &network_file)
+        .expect("network file");
+    let bases = dir.path().join("bases.json");
+    slow.write_bases(&bases).expect("bases");
+    let output_path = dir.path().join("output");
+    let output = std::fs::File::create(&output_path).expect("output");
+    // No core file from the SIGQUIT; `exec`, so the child is sb itself.
+    let script = r#"ulimit -c 0 && mount -t tmpfs -o size=16m sb-bench "$1" &&
+        cd "$1" && shift && exec "$@""#;
+    let mut cmd = std::process::Command::new("unshare");
+    common::apply_sb_env(&mut cmd);
+    let mut sb = cmd
+        .env_remove("SSL_CERT_DIR")
+        .env("SB_BENCH_TEST_NETWORK", &network_file)
+        .env("SB_RELEASE_TEST_BASES", &bases)
+        .env("SB_LOG_DIR", dir.path().join("logs"))
+        .args(["--mount", "--propagation", "private"])
+        .args(["sh", "-c", script, "sh"])
+        .arg(&work)
+        .arg(common::sb().get_program())
+        .arg("bench")
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().expect("output"))
+        .stderr(output)
+        .spawn()
+        .expect("run unshare");
+    let shown = || std::fs::read_to_string(&output_path).expect("sb's output");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let private = loop {
+        if let Some(private) = download_directory(sb.id()) {
+            break private;
+        }
+        let ended = sb.try_wait().expect("check sb");
+        if ended.is_some() || Instant::now() >= deadline {
+            let _ = sb.kill();
+            let _ = sb.wait();
+            panic!("the download never started: {ended:?}\n{}", shown());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let pid = i32::try_from(sb.id()).ok().and_then(Pid::from_raw);
+    kill_process(pid.expect("pid"), Signal::QUIT).expect("SIGQUIT");
+    let status = sb.wait().expect("sb's end");
+    let left = private.exists();
+    if left {
+        std::fs::remove_dir_all(&private).expect("remove what sb left");
+    }
+    assert_eq!(
+        status.signal(),
+        Some(Signal::QUIT.as_raw()),
+        "{status:?}\n{}",
+        shown()
+    );
+    assert!(!left, "{} stayed\n{}", private.display(), shown());
+}
+
+/// The `/tmp/sb-bench-*` directory process `pid` is downloading the Speedtest
+/// archive into, from the archive's file it holds open: `None` until the
+/// answer has started, by when the directory's hook is registered.
+fn download_directory(pid: u32) -> Option<std::path::PathBuf> {
+    // Files close while this reads; one that is gone isn't the archive.
+    let open = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    open.flatten()
+        .filter_map(|file| std::fs::read_link(file.path()).ok())
+        .find_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            let private = path.parent()?;
+            let made_by_bench = private.file_name()?.to_str()?.starts_with("sb-bench-");
+            (name.starts_with("speedtest-") && made_by_bench).then(|| private.to_path_buf())
+        })
 }
 
 /// Every file under `dir`.
