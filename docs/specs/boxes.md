@@ -248,6 +248,7 @@ Ubuntu's largest is 82 KB.
 | the text | 1 MiB (motd gives toilet's output, itself capped at 1 MiB) | `box too large` |
 | the box drawn | 1 MiB, as sb-exec kept boxes' stdout | `box too large` |
 | the box before it is built | 16 Mi cells | `box too large` |
+| a line of the box before it is written | 1 Mi characters when a shape's or the text's part is added, escape sequences included (they take no columns, so the cells don't bound them) | `box too large` |
 | a replace rule | regex's compiled size limit (10 MiB), fancy-regex's backtrack limit (1,000,000 steps) and program size (100,000) | the rule's error |
 | a replace rule's pattern | 4,096 characters | `boxes: <file>: line <n>: pattern longer than 4096 characters` |
 | a rule's result for one line | 1 MiB | `boxes: box too large` |

@@ -277,6 +277,18 @@ pub(crate) fn draw(
     output(d, input, &[top, right, bot, left], pad, colour)
 }
 
+/// A part of a row added to it, unless the row would pass the output's
+/// limit: an escape sequence adds no columns, so the columns counted
+/// before don't bound a row's characters (boxes spec, success criterion
+/// 4: nothing is built past the limits).
+fn extend(obuf: &mut Vec<char>, part: &[char]) -> Result<(), TooLarge> {
+    if obuf.len() + part.len() > MAX_OUTPUT {
+        return Err(TooLarge);
+    }
+    obuf.extend_from_slice(part);
+    Ok(())
+}
+
 /// generate.c: `output_box`.
 fn output(
     d: &Design,
@@ -317,15 +329,14 @@ fn output(
     let mut out = String::new();
     for j in skip_start..nol - skip_end {
         let mut obuf: Vec<char> = vec![' '; indent];
+        let parts = |obuf: &mut Vec<char>, line: &[&BxStr]| {
+            line.iter().try_for_each(|l| extend(obuf, &l.mem))
+        };
         if !skip_left {
-            left.lines[j]
-                .iter()
-                .for_each(|l| obuf.extend_from_slice(&l.mem));
+            parts(&mut obuf, &left.lines[j])?;
         }
         if j < top.height {
-            top.lines[j]
-                .iter()
-                .for_each(|l| obuf.extend_from_slice(&l.mem));
+            parts(&mut obuf, &top.lines[j])?;
         } else if vfill1 > 0 {
             obuf.extend(std::iter::repeat_n(' ', top.width));
             vfill1 -= 1;
@@ -333,7 +344,7 @@ fn output(
             let ti = j - top.height - (vfill - vfill2);
             if let Some(text) = input.lines.get(ti) {
                 obuf.extend(std::iter::repeat_n(' ', hpl));
-                obuf.extend_from_slice(&text.mem);
+                extend(&mut obuf, &text.mem)?;
                 obuf.extend(std::iter::repeat_n(
                     ' ',
                     hpr + input.maxline.saturating_sub(text.num_columns),
@@ -342,13 +353,9 @@ fn output(
                 obuf.extend(std::iter::repeat_n(' ', top.width));
             }
         } else {
-            bot.lines[j - (nol - bot.height)]
-                .iter()
-                .for_each(|l| obuf.extend_from_slice(&l.mem));
+            parts(&mut obuf, &bot.lines[j - (nol - bot.height)])?;
         }
-        right.lines[j]
-            .iter()
-            .for_each(|l| obuf.extend_from_slice(&l.mem));
+        parts(&mut obuf, &right.lines[j])?;
         // Every part was a string boxes accepted, so none is refused.
         BxStr::output_trimmed(obuf, colour, &mut out);
         if input.final_newline || j + 1 < nol - skip_end {

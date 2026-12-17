@@ -349,6 +349,50 @@ fn sides_that_agree_only_past_the_limit() {
 }
 
 #[test]
+fn escape_sequences_in_shapes_count_against_the_box() {
+    // An escape sequence adds no columns, so a shape of one column can
+    // hold 64 KiB of characters: the top side repeats it across the box,
+    // a row of millions of characters that would be built before the
+    // output's limit was checked (boxes spec, success criterion 4). With
+    // colour off the row is shown as its few visible characters, so only
+    // the row's own size stops it.
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("escape.cfg");
+    let n = format!("x\x1b[{}m", "0".repeat(64 * 1024));
+    let shapes = format!(
+        "shapes {{ nw (\"+\") n (\"{n}\") ne (\"+\") e (\"|\") se (\"+\") s (\"-\") sw (\"+\") w (\"|\") }}\nelastic (n, e, s, w)"
+    );
+    std::fs::write(&config, design("escape", "", &shapes)).unwrap();
+    let started = Instant::now();
+    let (code, stderr) = failure(draw(
+        "escape",
+        "x".repeat(32).as_bytes(),
+        PLAIN,
+        &only(&config),
+    ));
+    eprintln!("a row of 48 shapes of 64 KiB each: {:?}", started.elapsed());
+    assert_eq!((code, stderr.as_str()), (1, "boxes: box too large\n"));
+    // One copy between the corners: a line of exactly a mebi characters
+    // is drawn, one more is too large.
+    let one_copy = |len: usize| {
+        let n = format!("x\x1b[{}m", "0".repeat(len - 4));
+        let shapes = format!(
+            "shapes {{ nw (\"+\") n (\"{n}\") ne (\"+\") e (\"|\") se (\"+\") s (\"-\") sw (\"+\") w (\"|\") }}\nelastic (n, e, s, w)"
+        );
+        std::fs::write(&config, design("escape", "", &shapes)).unwrap();
+        let narrow = Draw {
+            padding: 0,
+            colour: false,
+        };
+        draw("escape", b"x\n", narrow, &only(&config))
+    };
+    let drawn = one_copy(1024 * 1024 - 2).unwrap();
+    assert!(drawn.text.starts_with("+x+\n"), "{}", drawn.text);
+    let (code, stderr) = failure(one_copy(1024 * 1024 - 1));
+    assert_eq!((code, stderr.as_str()), (1, "boxes: box too large\n"));
+}
+
+#[test]
 fn rules_stop_at_the_work_budget() {
     // After each empty match PCRE2 tries a non-empty one at the same
     // place, anchored there; and each search counts what's left of its
