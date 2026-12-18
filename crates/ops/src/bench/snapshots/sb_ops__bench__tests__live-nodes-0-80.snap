@@ -1,5 +1,5 @@
 ---
-source: crates/ops/src/bench/mod.rs
+source: crates/ops/src/bench/tests.rs
 expression: "live.text(&frame(width, *interrupted), &Theme::plain(), example_layout(width))"
 ---
 

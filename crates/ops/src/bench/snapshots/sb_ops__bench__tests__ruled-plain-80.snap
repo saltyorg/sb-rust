@@ -1,5 +1,5 @@
 ---
-source: crates/ops/src/bench/mod.rs
+source: crates/ops/src/bench/tests.rs
 expression: "example(true, Theme::plain(), false, width)"
 ---
 System

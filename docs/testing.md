@@ -44,11 +44,13 @@ and every `cargo-mutants` pass.
 
 ## 3. Honest coverage & mutation scoping
 
-- **Separate `tests.rs` files:** prefer `#[cfg(test)] mod tests;` in a sibling
-  `tests.rs` (or `mod/tests.rs`) over inline `#[cfg(test)] mod tests { ... }`
-  blocks in new and refactored files. `cargo-llvm-cov` automatically excludes
-  `tests.rs` files from `lcov.info`; inline test blocks inflate both
-  `diff-cover` and project line coverage with test lines.
+- **Separate `tests.rs` files:** use `#[cfg(test)] mod tests;` with a sibling
+  `tests.rs` (or `mod/tests.rs`), never an inline
+  `#[cfg(test)] mod tests { ... }` block. `cargo-llvm-cov` automatically
+  excludes `tests.rs` files from `lcov.info`; inline test blocks inflate both
+  `diff-cover` and project line coverage with test lines. Every module
+  outside the `testing` files below follows this since ADR-044, whose
+  coverage floors leave the tests out.
 - **Excluded from coverage:** `scripts/check.sh` excludes `src/testing*` and
   test/demo helper binaries (`src/bin/(exec-demo|demo|pty_child)\.rs`) from
   `lcov.info` via `--ignore-filename-regex`. Do not write unit tests solely to

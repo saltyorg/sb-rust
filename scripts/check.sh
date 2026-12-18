@@ -182,10 +182,10 @@ COVERAGE_MIN=90       # % of changed lines covered
 MUTATION_MIN=80       # % of viable mutants in changed code caught
 STARTUP_MAX_MS=10     # median ms for `sb --help` and `sb version`
 SIZE_MAX_BYTES=45711520 # production glibc binary, at most sb-go's size
-# The ratchet (ADR-025), at full: the finished tree's figures, each failing
-# only past its tolerance.
-PROJECT_LINES_MIN=98.40     # % of the lines under crates/ covered
-PROJECT_FUNCTIONS_MIN=97.66 # % of the functions under crates/ covered
+# The ratchet (ADR-025; the coverage floors ADR-044), at full: the finished
+# tree's figures, each failing only past its tolerance.
+PROJECT_LINES_MIN=97.18     # % of the lines under crates/ covered
+PROJECT_FUNCTIONS_MIN=97.18 # % of the functions under crates/ covered
 PROJECT_COVERAGE_TOLERANCE_MAX=0.5 # percentage points below a coverage floor
 SIZE_RATCHET_MAX_BYTES=23815168 # production glibc binary
 SIZE_TOLERANCE_MAX_PCT=5    # % above the size ratchet

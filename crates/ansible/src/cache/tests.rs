@@ -1,0 +1,462 @@
+use std::os::unix::fs::MetadataExt as _;
+
+use super::*;
+
+const LISTING: &str = include_str!("../../tests/fixtures/list-tags.txt");
+const COLOUR: &str = include_str!("../../tests/fixtures/list-tags-colour.txt");
+const REAL: &str = include_str!("../../tests/fixtures/list-tags-real.txt");
+const SB_GO: &str = include_str!("../../tests/fixtures/cache-sb-go.json");
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(ToString::to_string).collect()
+}
+
+/// A Saltbox root holding `text` as its cache file (none for `None`).
+fn root_with(text: Option<&str>) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    if let Some(text) = text {
+        std::fs::write(dir.path().join(FILE), text).expect("cache");
+    }
+    dir
+}
+
+/// The first `TASK TAGS:` line, in Ansible's order; with colour codes
+/// dropped first (defensive, see `parse_list_tags`); `[]` is none; no line is
+/// an error naming the playbook (sb-go's text).
+#[test]
+fn list_tags_output_parses_as_sb_go_parses_it() {
+    assert_eq!(
+        parse_list_tags(LISTING, "saltbox.yml").expect("tags"),
+        strings(&[
+            "always",
+            "authelia",
+            "docker",
+            "plex",
+            "sanity-check",
+            "sonarr",
+            "traefik"
+        ])
+    );
+    assert_eq!(
+        parse_list_tags(COLOUR, "sandbox.yml").expect("tags"),
+        strings(&["always", "autobrr", "bazarr", "overseerr", "tautulli"])
+    );
+    assert_eq!(
+        parse_list_tags("      TASK TAGS: []\n", "x.yml").expect("tags"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        parse_list_tags("TASK TAGS:[ a ,b,  c ]", "x.yml").expect("tags"),
+        strings(&["a", "b", "c"])
+    );
+    let missing = parse_list_tags("playbook: saltbox.yml\n", "saltbox.yml").expect_err("none");
+    assert_eq!(
+        missing.to_string(),
+        "error: 'TASK TAGS:' not found in the ansible-playbook output. Please make sure 'saltbox.yml' is formatted correctly"
+    );
+}
+
+/// The listing of a real ansible-core (container.sh, M35; ansible
+/// spec, "Verification notes"): ansible-core 2.21.3's, plain, with
+/// its blank first line and the play line's tab.
+#[test]
+fn a_real_ansible_listing_parses() {
+    assert_eq!(
+        parse_list_tags(REAL, "saltbox.yml").expect("tags"),
+        strings(&[
+            "baseline",
+            "check",
+            "plex",
+            "slow",
+            "sonarr",
+            "sonarr-config"
+        ])
+    );
+}
+
+/// `forget` drops one repository's entry and writes the file, so a
+/// later load has no entry for it; the other entries are kept, and
+/// with no entry nothing is written.
+#[test]
+fn forget_drops_one_entry_and_writes_the_file() {
+    let dir = root_with(Some(SB_GO));
+    let mut cache = TagCache::load(dir.path());
+    let saltbox = Repo::saltbox(Path::new("/srv/git/saltbox"));
+    let sandbox = Repo::sandbox(Path::new("/opt/sandbox"));
+    cache.forget(&saltbox).expect("written");
+    assert_eq!(cache.entry(&saltbox), None);
+    let loaded = TagCache::load(dir.path());
+    assert_eq!(loaded.entry(&saltbox), None);
+    assert_eq!(loaded.entry(&sandbox), cache.entry(&sandbox));
+    assert!(loaded.entry(&sandbox).is_some());
+    // Nothing to drop: the file isn't written (here it couldn't be).
+    let gone = tempfile::tempdir().expect("temp dir");
+    let mut empty = TagCache::load(&gone.path().join("missing"));
+    empty.forget(&saltbox).expect("nothing to write");
+    assert!(!gone.path().join("missing").exists());
+}
+
+/// sb-go's file loads unchanged: each repository's entry by its path.
+#[test]
+fn an_sb_go_cache_loads_unchanged() {
+    let dir = root_with(Some(SB_GO));
+    let cache = TagCache::load(dir.path());
+    assert_eq!(cache.path(), dir.path().join(FILE));
+    let saltbox = cache
+        .entry(&Repo::saltbox(Path::new("/srv/git/saltbox")))
+        .expect("Saltbox's entry");
+    assert_eq!(saltbox.commit, "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432");
+    assert_eq!(saltbox.tags.len(), 7);
+    let sandbox = Repo::sandbox(Path::new("/opt/sandbox"));
+    assert_eq!(
+        cache.fresh(&sandbox, "5d3c1f0e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d"),
+        Some(strings(&[
+            "always",
+            "autobrr",
+            "bazarr",
+            "overseerr",
+            "tautulli"
+        ]))
+    );
+}
+
+/// Valid only for the same commit and with tags: another commit, an
+/// empty list, a missing entry or one of another shape is stale.
+#[test]
+fn an_entry_is_fresh_only_for_its_commit_with_tags() {
+    let text = r#"{"/s":{"commit":"c1","tags":["a"]},"/e":{"commit":"c1","tags":[]},"/x":{"commit":"c1"}}"#;
+    let dir = root_with(Some(text));
+    let cache = TagCache::load(dir.path());
+    let repo = |path: &str| Repo::saltbox(Path::new(path));
+    assert_eq!(cache.fresh(&repo("/s"), "c1"), Some(strings(&["a"])));
+    assert_eq!(cache.fresh(&repo("/s"), "c2"), None);
+    assert_eq!(cache.fresh(&repo("/e"), "c1"), None);
+    assert_eq!(cache.fresh(&repo("/x"), "c1"), None);
+    assert_eq!(cache.entry(&repo("/x")), None);
+    assert_eq!(cache.fresh(&repo("/none"), "c1"), None);
+}
+
+/// A missing, corrupt or unreadable file is empty (and the last two are
+/// written over at the next rebuild).
+#[test]
+fn a_missing_or_corrupt_file_is_empty() {
+    let repo = Repo::saltbox(Path::new("/srv/git/saltbox"));
+    for text in [None, Some("{not json"), Some("[1, 2]"), Some("\u{0}")] {
+        let dir = root_with(text);
+        assert_eq!(TagCache::load(dir.path()).entry(&repo), None, "{text:?}");
+    }
+    let dir = root_with(None);
+    std::fs::create_dir(dir.path().join(FILE)).expect("a directory in its place");
+    assert_eq!(TagCache::load(dir.path()).entry(&repo), None);
+    let dir = root_with(Some("{broken"));
+    let mut cache = TagCache::load(dir.path());
+    let entry = RepoTags {
+        commit: "c".into(),
+        tags: strings(&["a"]),
+    };
+    cache.record(&repo, &entry).expect("written over");
+    assert_eq!(TagCache::load(dir.path()).entry(&repo), Some(entry));
+}
+
+/// A write keeps every other entry as it was read (an old appdata
+/// root's, with a field sb doesn't know), in sb-go's shape: one JSON
+/// object keyed by path, each `{"commit", "tags"}`.
+#[test]
+fn a_write_keeps_the_other_entries_in_sb_gos_shape() {
+    let dir = root_with(Some(SB_GO));
+    let mut cache = TagCache::load(dir.path());
+    let saltbox = Repo::saltbox(Path::new("/srv/git/saltbox"));
+    cache
+        .record(
+            &saltbox,
+            &RepoTags {
+                commit: "new".into(),
+                tags: strings(&["plex"]),
+            },
+        )
+        .expect("write");
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join(FILE)).expect("read"))
+            .expect("JSON");
+    let before: serde_json::Value = serde_json::from_str(SB_GO).expect("JSON");
+    assert_eq!(written["/opt/sandbox"], before["/opt/sandbox"]);
+    assert_eq!(
+        written["/old/appdata/sandbox"],
+        before["/old/appdata/sandbox"]
+    );
+    assert_eq!(
+        written["/srv/git/saltbox"],
+        serde_json::json!({"commit": "new", "tags": ["plex"]})
+    );
+    assert_eq!(written.as_object().map(serde_json::Map::len), Some(3));
+}
+
+/// An entry already there as it is isn't written: the file and its
+/// mtime are kept. `saltbox_mod` is never stored.
+#[test]
+fn nothing_is_written_when_nothing_changed() {
+    let dir = root_with(Some(SB_GO));
+    let path = dir.path().join(FILE);
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(old))
+        .expect("an old mtime");
+    let mut cache = TagCache::load(dir.path());
+    let saltbox = Repo::saltbox(Path::new("/srv/git/saltbox"));
+    let same = cache.entry(&saltbox).expect("entry");
+    cache.record(&saltbox, &same).expect("no write");
+    cache
+        .record(
+            &Repo::saltbox_mod(Path::new("/opt")),
+            &RepoTags {
+                commit: "m".into(),
+                tags: strings(&["x"]),
+            },
+        )
+        .expect("not stored");
+    let meta = std::fs::metadata(&path).expect("meta");
+    assert_eq!(meta.modified().expect("mtime"), old);
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), SB_GO);
+    assert_eq!(cache.entry(&Repo::saltbox_mod(Path::new("/opt"))), None);
+}
+
+/// The test's child: a write under the umask its parent set.
+const UMASK_CHILD: &str = "SB_ANSIBLE_TEST_UMASK_CHILD";
+
+/// The file is 0644 after a write under a `0077` umask, the old file
+/// replaced whole. The umask is set in a child (this test, run again
+/// by itself under `sh -c 'umask 077; exec ...'`): a umask is the
+/// process's, and the other tests' threads share it.
+#[test]
+fn the_file_is_0644_under_any_umask() {
+    if let Some(root) = std::env::var_os(UMASK_CHILD) {
+        let root = PathBuf::from(root);
+        let mut cache = TagCache::load(&root);
+        cache
+            .record(
+                &Repo::saltbox(Path::new("/srv/git/saltbox")),
+                &RepoTags {
+                    commit: "c".into(),
+                    tags: strings(&["a"]),
+                },
+            )
+            .expect("write");
+        return;
+    }
+    let dir = root_with(Some(&"x".repeat(100_000)));
+    std::fs::set_permissions(
+        dir.path().join(FILE),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .expect("chmod");
+    // Run to its end: std's output() reads both streams, so the
+    // child's failure shows in the message.
+    let child = std::process::Command::new("sh")
+        .args(["-c", r#"umask 077; exec "$0" "$@""#])
+        .arg(std::env::current_exe().expect("this test"))
+        .args([
+            "--exact",
+            "cache::tests::the_file_is_0644_under_any_umask",
+            "--quiet",
+        ])
+        .env(UMASK_CHILD, dir.path())
+        .output()
+        .expect("the child");
+    assert!(child.status.success(), "{child:?}");
+    let meta = std::fs::metadata(dir.path().join(FILE)).expect("meta");
+    assert_eq!(meta.mode() & 0o777, 0o644);
+    let text = std::fs::read_to_string(dir.path().join(FILE)).expect("read");
+    assert_eq!(text, r#"{"/srv/git/saltbox":{"commit":"c","tags":["a"]}}"#);
+    // Only the file: no temporary file left beside it.
+    assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 1);
+}
+
+/// The file goes into the directory the handle holds, whatever its
+/// path names by the time of the write: a root swapped for another
+/// directory after it was opened gets nothing, and no temporary file
+/// is left in either.
+#[test]
+fn the_file_is_written_beneath_the_held_root() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path().join("saltbox");
+    std::fs::create_dir(&root).expect("root");
+    let held = rustix::fs::open(
+        &root,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
+        rustix::fs::Mode::empty(),
+    )
+    .expect("held");
+    let moved = dir.path().join("moved");
+    std::fs::rename(&root, &moved).expect("move");
+    std::fs::create_dir(&root).expect("swapped in");
+    write_beneath(&held, b"{}").expect("written");
+    assert_eq!(
+        std::fs::read_to_string(moved.join(FILE)).expect("in the held root"),
+        "{}"
+    );
+    let mode = std::fs::metadata(moved.join(FILE)).expect("meta").mode();
+    assert_eq!(mode & 0o777, 0o644);
+    assert_eq!(std::fs::read_dir(&root).expect("swapped").count(), 0);
+    assert_eq!(std::fs::read_dir(&moved).expect("held").count(), 1);
+}
+
+/// A rename that fails (a directory where the file goes) is the
+/// write's error, and the temporary file goes with it.
+#[test]
+fn a_failed_rename_leaves_no_temporary_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir(dir.path().join(FILE)).expect("a directory in its place");
+    std::fs::write(dir.path().join(FILE).join("inside"), "x").expect("inside");
+    let held = rustix::fs::open(
+        dir.path(),
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
+        rustix::fs::Mode::empty(),
+    )
+    .expect("held");
+    write_beneath(&held, b"{}").expect_err("a directory can't be replaced");
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("dir")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, [FILE]);
+}
+
+/// A write that can't happen names the file.
+#[test]
+fn a_failed_write_names_the_file() {
+    let dir = root_with(None);
+    let gone = dir.path().join("no-such-root");
+    let mut cache = TagCache::load(&gone);
+    let err = cache
+        .record(
+            &Repo::saltbox(Path::new("/srv/git/saltbox")),
+            &RepoTags {
+                commit: "c".into(),
+                tags: strings(&["a"]),
+            },
+        )
+        .expect_err("no directory");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "could not write the tags cache {}",
+            gone.join(FILE).display()
+        )
+    );
+}
+
+std::thread_local! {
+    /// This thread's captured log text while [`capture`] runs, else
+    /// `None`.
+    static CAPTURE: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The global subscriber's writer: appends to the calling thread's
+/// [`CAPTURE`] buffer when one is on, and drops the text otherwise.
+/// The fmt layer writes on the thread that emits the event.
+struct ThreadCapture;
+
+impl std::io::Write for ThreadCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        CAPTURE.with_borrow_mut(|buffer| {
+            if let Some(buffer) = buffer {
+                buffer.extend_from_slice(bytes);
+            }
+        });
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Runs `body` with this thread's log records captured, and returns
+/// its result with their text (sb-host's `capture`, M10's fix).
+///
+/// One global subscriber for the whole test binary, installed once
+/// (<https://docs.rs/tracing/0.1.44/tracing/subscriber/fn.set_global_default.html>).
+/// A scoped one (`with_default`) is not enough: callsite interest is
+/// process-wide, and while the scoped one is the only dispatcher, a
+/// callsite first hit on a thread without a subscriber (another test
+/// loading a corrupt file) is cached as "never" for as long as it
+/// lives (<https://docs.rs/tracing-core/0.1.36/tracing_core/callsite/index.html>;
+/// tracing-core 0.1.36's `Rebuilder::JustOne` in src/callsite.rs), so
+/// a record went missing under load. With a global dispatcher always
+/// present, no callsite is cached as "never". No other test in this
+/// binary installs a subscriber.
+fn capture<T>(body: impl FnOnce() -> T) -> (T, String) {
+    static GLOBAL: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    GLOBAL.get_or_init(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(|| ThreadCapture)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber");
+    });
+    CAPTURE.set(Some(Vec::new()));
+    let result = body();
+    let bytes = CAPTURE.take().unwrap_or_default();
+    (result, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// A corrupt or unreadable file is logged as such (the spec's notice:
+/// treated as empty, rebuilt and written over), naming the file;
+/// captured through [`capture`].
+#[test]
+fn a_corrupt_or_unreadable_file_is_logged() {
+    let logged = |dir: &Path| capture(|| TagCache::load(dir)).1;
+    let corrupt = root_with(Some("{not json"));
+    let text = logged(corrupt.path());
+    assert!(
+        text.contains("tags cache is corrupt; treated as empty, rebuilt and written over"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&corrupt.path().join(FILE).display().to_string()),
+        "{text}"
+    );
+    let unreadable = root_with(None);
+    std::fs::create_dir(unreadable.path().join(FILE)).expect("a directory in its place");
+    let text = logged(unreadable.path());
+    assert!(text.contains("tags cache is unreadable"), "{text}");
+    assert_eq!(logged(root_with(None).path()), "");
+}
+
+/// Completion's read (sb-go `cmd/tag_completion.go`, `cachedTagStrings`):
+/// the strings in an entry's `tags`, whatever its commit, others
+/// skipped; nothing for a missing entry, or one whose `tags` isn't a
+/// list.
+#[test]
+fn cached_tags_are_an_entrys_strings_whatever_its_commit() {
+    let dir = root_with(Some(
+        r#"{"/srv/git/saltbox": {"tags": ["plex", 42, "sonarr", null]},
+                "/opt/sandbox": {"commit": "abc", "tags": "plex"},
+                "/opt/saltbox_mod": {"commit": "abc", "tags": ["custom"]}}"#,
+    ));
+    let cache = TagCache::load(dir.path());
+    assert_eq!(
+        cache.cached_tags(&Repo::saltbox(Path::new("/srv/git/saltbox"))),
+        strings(&["plex", "sonarr"])
+    );
+    assert_eq!(
+        cache.cached_tags(&Repo::sandbox(Path::new("/opt/sandbox"))),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        cache.cached_tags(&Repo::saltbox_mod(Path::new("/opt"))),
+        strings(&["custom"])
+    );
+    assert_eq!(
+        cache.cached_tags(&Repo::sandbox(Path::new("/x/sandbox"))),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn each_repo_has_sb_gos_label() {
+    assert_eq!(label(Kind::Saltbox), "Updating Saltbox tags cache");
+    assert_eq!(label(Kind::Sandbox), "Updating Sandbox tags cache");
+    assert_eq!(label(Kind::Mod), "Updating Saltbox_mod tags cache");
+}

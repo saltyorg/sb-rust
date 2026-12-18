@@ -5,6 +5,8 @@
 Accepted (maintainer, 2026-11-18, at the module build's Checkpoint Z).
 Supersedes [ADR-014](ADR-014-journal-ratchet-update.md)'s values and
 its table's "not yet enforced" status.
+*Amended 2026-12-18:* the coverage floors' values are
+[ADR-044](ADR-044-unit-tests-in-their-own-files.md)'s.
 
 ## Date
 
