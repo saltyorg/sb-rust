@@ -430,42 +430,60 @@ fn a_search_inside_a_grapheme_builds_from_the_start() {
 /// A parse whose end splits a character keeps no place at it: the
 /// character may join the one before it (a keycap's marks after a digit,
 /// a skin tone), so the windows built from every place kept draw right.
+/// One test for each repeated text: together they check over 11,000
+/// windows, which in one test can near nextest's 60 s end on a loaded
+/// host.
 #[test]
-fn a_parse_end_inside_a_character_keeps_no_place_there() {
+fn a_parse_end_inside_a_keycap_keeps_no_place_there() {
+    windows_from_every_place_draw_right("ab1\u{fe0f}\u{20e3}");
+}
+
+#[test]
+fn a_parse_end_inside_a_keycap_before_a_space_keeps_no_place_there() {
+    windows_from_every_place_draw_right("k1\u{fe0f}\u{20e3} ");
+}
+
+#[test]
+fn a_parse_end_inside_a_skin_tone_keeps_no_place_there() {
+    windows_from_every_place_draw_right("x\u{1f3fd}");
+}
+
+/// Windows over a line of `filler` repeated, two widths at many columns
+/// leftwards and then rightwards: each draws as the whole line does, and
+/// every place kept starts a character.
+fn windows_from_every_place_draw_right(filler: &str) {
     let mut f = format(Profile::Ascii);
     f.meta = false;
-    for filler in ["ab1\u{fe0f}\u{20e3}", "k1\u{fe0f}\u{20e3} ", "x\u{1f3fd}"] {
-        let message = filler.repeat(2000);
-        let line = service_line(message.as_bytes());
-        let whole = line::searched(&line, &f, "", hit());
-        let starts: Vec<usize> = Span::raw(message.as_str())
-            .styled_graphemes(Style::new())
-            .map(|g| offset(&message, g.symbol))
-            .collect();
-        for width in [240_u16, 61] {
-            let mut resumes = Resumes::new(&line, &f);
-            for column in (40..4000_usize)
-                .rev()
-                .step_by(3)
-                .chain((40..4000).step_by(7))
-            {
-                let reach = column + usize::from(width) * 5 / 4;
-                let left = column.saturating_sub(usize::from(width) / 8);
-                let far = far(&line, &f, "", hit(), &mut resumes, (left, reach), width)
-                    .expect("resumable");
-                assert_eq!(
-                    drawn(far.text.clone(), column - far.from, width),
-                    drawn(whole.clone(), column, width),
-                    "{filler:?} {width} wide at {column}"
-                );
-                assert!(
-                    resumes
-                        .points
-                        .iter()
-                        .all(|p| starts.binary_search(&p.byte).is_ok()),
-                    "{filler:?} {width} wide at {column}: {resumes:?}"
-                );
-            }
+    let message = filler.repeat(2000);
+    let line = service_line(message.as_bytes());
+    let whole = line::searched(&line, &f, "", hit());
+    let starts: Vec<usize> = Span::raw(message.as_str())
+        .styled_graphemes(Style::new())
+        .map(|g| offset(&message, g.symbol))
+        .collect();
+    for width in [240_u16, 61] {
+        let mut resumes = Resumes::new(&line, &f);
+        for column in (40..4000_usize)
+            .rev()
+            .step_by(3)
+            .chain((40..4000).step_by(7))
+        {
+            let reach = column + usize::from(width) * 5 / 4;
+            let left = column.saturating_sub(usize::from(width) / 8);
+            let far =
+                far(&line, &f, "", hit(), &mut resumes, (left, reach), width).expect("resumable");
+            assert_eq!(
+                drawn(far.text.clone(), column - far.from, width),
+                drawn(whole.clone(), column, width),
+                "{filler:?} {width} wide at {column}"
+            );
+            assert!(
+                resumes
+                    .points
+                    .iter()
+                    .all(|p| starts.binary_search(&p.byte).is_ok()),
+                "{filler:?} {width} wide at {column}: {resumes:?}"
+            );
         }
     }
 }
