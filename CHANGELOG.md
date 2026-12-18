@@ -119,9 +119,12 @@ are tagged `X.Y.Z-rc.N`.
 - **A log search that stops at 10,000 matches** still shows the notice
   for entries it couldn't read on the way, as a search that reaches the
   log's end does.
-- **A second Ctrl-C during `sb bench`'s speed test** ends the Speedtest
-  program and removes its temporary `/tmp/sb-bench-*` directory; both
-  were left behind.
+- **A second Ctrl-C** ends the programs sb started, in every command
+  (Ansible and an editor still take Ctrl-C themselves). `sb setup`,
+  `sb branch`, `sb motd`, `sb bench` and the Ansible environment's
+  commands could leave one that ignored the first Ctrl-C running (git,
+  apt, uv). In `sb bench` it also removes the speed test's temporary
+  `/tmp/sb-bench-*` directory, which was left behind.
 - **The install script names why it couldn't get the latest release:**
   curl's or wget's error for the proxy and for GitHub,
   where it only said both failed. With `-v` it also shows the proxy's

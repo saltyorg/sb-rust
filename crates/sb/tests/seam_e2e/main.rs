@@ -10,6 +10,8 @@ mod common;
 mod conditions;
 #[path = "../nobody/mod.rs"]
 mod nobody;
+#[path = "../processes/mod.rs"]
+mod processes;
 #[path = "../raw_pty/mod.rs"]
 mod raw_pty;
 #[path = "../root_gate/mod.rs"]

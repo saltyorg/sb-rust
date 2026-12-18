@@ -7,15 +7,19 @@
 //! checkout.
 
 use crate::common;
+use crate::processes::{KillOnDrop, StandIn, gone, wait_for};
 use crate::raw_pty;
 use crate::root_gate;
 
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use assert_cmd::prelude::*;
 use predicates::prelude::*;
+use rustix::process::{Pid, Signal, kill_process};
+use sb_cli_core::testing::ChildOutput;
 use sb_python_env::testing::{ROOT_VAR, Tree};
 use sb_release::testing::BASES_VARIABLE;
 
@@ -404,6 +408,75 @@ fn a_switch_that_discards_drops_the_tags_cache_entry_first() {
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
     assert!(!root.join("notes.txt").exists());
     assert_eq!(sb_ansible::TagCache::load(&root).entry(&saltbox), None);
+}
+
+/// A second signal while git ignores the first one's SIGTERM: sb ends at
+/// once, and exec's forced-exit hook SIGKILLs git's group rather than
+/// leave it running (exec spec, "sb's forced exit"). The hook is `main`'s,
+/// for every command; `branch` stands for those that don't name it.
+#[test]
+fn a_second_signal_kills_a_stuck_git() {
+    if !root_gate::requested() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tools = Tools::new(dir.path());
+    let (root, _) = saltbox(dir.path(), "nobody");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin");
+    let pid_file = dir.path().join("git.pid");
+    sb_cli_core::testing::write_program(
+        &bin.join("git"),
+        format!(
+            "#!/bin/sh\ntrap '' TERM INT\necho $$ > '{}'\nexec sleep 30\n",
+            pid_file.display()
+        ),
+    );
+    // Prepends the test's stand-in directory ahead of the inherited PATH.
+    let own = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&own)))
+        .expect("a PATH");
+    let logs = dir.path().join("logs");
+    let output = ChildOutput::new(dir.path(), "sb");
+    let mut cmd = tools.sb();
+    cmd.args(["branch", "develop", "--color=never"])
+        .env("SB_SALTBOX_DIR", &root)
+        .env("SB_LOG_DIR", &logs)
+        .env("PATH", path)
+        .stdin(Stdio::null());
+    output.attach(&mut cmd);
+    let log = || std::fs::read_to_string(logs.join("sb.log")).unwrap_or_default();
+    let mut sb = KillOnDrop(cmd.spawn().expect("start sb"), None);
+    let pid = i32::try_from(sb.0.id()).ok().and_then(Pid::from_raw);
+    let pid = pid.expect("sb's pid");
+    let stuck = StandIn(
+        wait_for(|| std::fs::read_to_string(&pid_file).ok()?.trim().parse().ok())
+            .unwrap_or_else(|| panic!("git never ran\n{}{output}", log())),
+    );
+    kill_process(pid, Signal::INT).expect("first signal");
+    // The second only once sb has acted on the first, so the two can't be
+    // read as one: exec's SIGTERM to git's group is in the run log.
+    wait_for(|| log().contains("SIGTERM to the child's group").then_some(()))
+        .unwrap_or_else(|| panic!("no SIGTERM to git\n{}{output}", log()));
+    assert!(!gone(stuck.0), "git ignores SIGTERM");
+    kill_process(pid, Signal::INT).expect("second signal");
+    let status = sb.0.wait().expect("sb's end");
+    assert_eq!(
+        status.signal(),
+        Some(Signal::INT.as_raw()),
+        "{status:?}\n{output}"
+    );
+    assert!(
+        wait_for(|| gone(stuck.0).then_some(())).is_some(),
+        "git was left running\n{}{output}",
+        log()
+    );
+    // By the hook, not by exec's own end of the grace.
+    assert!(
+        log().contains("forced exit: SIGKILL to the child's group"),
+        "{}{output}",
+        log()
+    );
 }
 
 /// On a terminal the question on the alternate screen; `n` switches

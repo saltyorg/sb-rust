@@ -363,6 +363,8 @@ fn a_forced_exit_removes_the_speedtest_s_directory() {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    // There now, so its absence later is the hook's doing.
+    let there = private.is_dir();
     let pid = i32::try_from(sb.id()).ok().and_then(Pid::from_raw);
     kill_process(pid.expect("pid"), Signal::QUIT).expect("SIGQUIT");
     let status = sb.wait().expect("sb's end");
@@ -376,6 +378,7 @@ fn a_forced_exit_removes_the_speedtest_s_directory() {
         "{status:?}\n{}",
         shown()
     );
+    assert!(there, "{} isn't there\n{}", private.display(), shown());
     assert!(!left, "{} stayed\n{}", private.display(), shown());
 }
 

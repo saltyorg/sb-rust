@@ -37,9 +37,7 @@ pub(crate) fn ansible() -> Ansible {
 /// `sb diag`: `ansible-playbook saltbox.yml --become --tags=diag`, attached,
 /// in the Saltbox repository (`SB_SALTBOX_DIR`'s root), its lines on
 /// stdout, its failure passed on with Ansible's own code (sb-go
-/// cmd/diag.go; spec, `sb diag`). No LXC or disk check, no cache. exec's
-/// forced-exit hook is registered for the run: a second SIGTERM SIGKILLs
-/// a playbook still running.
+/// cmd/diag.go; spec, `sb diag`). No LXC or disk check, no cache.
 ///
 /// # Errors
 ///
@@ -49,7 +47,6 @@ pub fn diag(shutdown: &Shutdown) -> anyhow::Result<()> {
     let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
     let repo = Repo::saltbox(&root);
     let ansible = ansible();
-    let _children = sb_exec::on_forced_exit(shutdown);
     let ran = super::block_on(ansible.run(
         &repo,
         Tags::Literal("diag"),
@@ -65,8 +62,7 @@ pub fn diag(shutdown: &Shutdown) -> anyhow::Result<()> {
 /// M33): the LXC check, the tags, the disk check (or `--force-disk-full`'s
 /// failure), the tags validated against the cache unless `--no-cache`,
 /// then each repository's run in sb-go's order, the first that fails
-/// passed on and the rest not run. exec's forced-exit hook is registered
-/// for the runs, as for `diag`.
+/// passed on and the rest not run.
 ///
 /// # Errors
 ///
@@ -89,7 +85,6 @@ pub fn install(
         sandbox: checkouts.path(Checkout::Sandbox),
     });
     let ansible = ansible();
-    let _children = sb_exec::on_forced_exit(shutdown);
     super::block_on(async {
         // sb-go checks LXC before it reads the tags (cmd/install.go:64).
         sb_host::setup::Setup::new()
@@ -199,7 +194,6 @@ pub fn list(args: &ListArgs, shutdown: &Shutdown, log: Option<&RunLog>) -> anyho
         sandbox: checkouts.path(Checkout::Sandbox),
     });
     let ansible = ansible();
-    let _children = sb_exec::on_forced_exit(shutdown);
     super::block_on(async {
         let mut cache = TagCache::load(&root);
         let mut runner = LazyRunner::new(shutdown.token(), || {

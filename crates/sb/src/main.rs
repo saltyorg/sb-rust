@@ -1078,6 +1078,12 @@ fn start() -> RunEnd {
         notice(verbose::notice(pointer.as_deref()));
     }
     let shutdown = Shutdown::new();
+    // A second signal SIGKILLs the children any command still has running
+    // (exec spec, "sb's forced exit"; decision 12). Registered here, once
+    // and before any command's own hook: hooks run in order, so a child is
+    // gone before its files are removed (`bench`'s Speedtest would make its
+    // `HOME` again).
+    let _children = sb_exec::on_forced_exit(&shutdown);
     let result = shutdown
         .listen_for_signals()
         .map_err(anyhow::Error::from)
@@ -1720,12 +1726,10 @@ fn set_override(value: Option<std::ffi::OsString>) -> Option<std::ffi::OsString>
 /// URL that doesn't parse, or isn't UTF-8, is sb-go's error before the
 /// runner starts: falling back to the real controller would start or stop
 /// the host's containers. Why not clap's `env`: it needs a flag sb-go
-/// doesn't have, and passes an empty value on. exec's forced-exit hook is
-/// registered here, the first command that runs children: a second signal
-/// SIGKILLs a `systemctl` still running. The runtime is built here, after
-/// parsing, as for the other commands. With `json`, the jobs' document
-/// goes to stdout after the steps, when a job was asked for and the run
-/// wasn't stopped (docker spec, `--json`).
+/// doesn't have, and passes an empty value on. The runtime is built
+/// here, after parsing, as for the other commands. With `json`, the jobs'
+/// document goes to stdout after the steps, when a job was asked for and
+/// the run wasn't stopped (docker spec, `--json`).
 fn docker_control(
     title: &str,
     command: &Control<'_>,
@@ -1756,7 +1760,6 @@ fn docker_control(
         controller = controller.with_unit_file(unit);
     }
     let title = format!("sb {title}");
-    let _children = control::on_forced_exit(shutdown);
     // The runtime's error first (`?`), then the run's, as the result.
     block_on(async {
         let mut runner =

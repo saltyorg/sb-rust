@@ -227,6 +227,10 @@ even if the child then exits 0 within the grace period.
   hook sends SIGKILL to every group exec created that still has members,
   and to a running attached child (decision 12), through a pidfd opened
   at its spawn, so a reaped child's pid, if reused, is never reached.
+  *Amended 2026-12-18:* the binary registers the hook once, before any
+  command runs and before any command's own hook, so every command has
+  it. Commands registered it one by one before, and `setup`, `branch`,
+  `motd`, `gha`, `edit` and the Ansible environment's had none.
 - **Dropped futures:** dropping a running piped child sends SIGKILL
   to its group at once (tokio's `kill_on_drop` reaches only the pid, so
   exec keeps its own guard) and leaves the reaping to tokio's orphan

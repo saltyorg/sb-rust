@@ -51,9 +51,6 @@ pub fn preview(
         // feature).
         state: &state,
     };
-    // A second signal SIGKILLs a migration's playbook still running, as
-    // `sb update` registers it (exec decision 12).
-    let _children = sb_exec::on_forced_exit(shutdown);
     let confirm =
         |question: &str| sb_term_ui::confirm(question, None, "--run-migrations", shutdown);
     let runner = || {

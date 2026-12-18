@@ -1,5 +1,6 @@
 //! Processes a signal test starts and waits on (`hangup.rs`,
-//! `docker_control_signals.rs`): cleaned up when a test fails part-way.
+//! `docker_control_signals.rs`, `branch.rs`): cleaned up when a test fails
+//! part-way.
 //! A module of its own, not `common`: every sb test binary includes
 //! `common`, and these would be unused (dead code) in the others.
 
@@ -23,7 +24,7 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// A stand-in `systemctl` (a `sleep` once it execs), killed (SIGKILL) when
+/// A stand-in program (a `sleep` once it execs), killed (SIGKILL) when
 /// the test ends if it is still there and still a `sleep`.
 pub struct StandIn(pub i32);
 

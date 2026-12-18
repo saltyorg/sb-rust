@@ -48,7 +48,6 @@ fn install(
     let executable = std::env::current_exe()
         .map_err(|err| anyhow::anyhow!("get completion executable: {err}"))?;
     let names = install::names(&paths, invoked, &executable).map_err(anyhow::Error::msg)?;
-    let _children = sb_exec::on_forced_exit(shutdown);
     let token = shutdown.token();
     // sb-go's `os.Executable` directory: where a live executable of a
     // retired name is looked for besides the bin directories.
