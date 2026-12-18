@@ -136,7 +136,7 @@ jobs:
       # `fallback: none` everywhere: a tool install-action has no
       # checksummed release for fails, never reaching cargo-binstall
       # unchecked (ci.yml; https://github.com/taiki-e/install-action/blob/v2.91.1/README.md, "Inputs").
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152,cargo-deny@0.22.3,cross@0.2.5,hyperfine@2.0.0,zizmor@1.33.1,uv@0.13.15
           fallback: none
@@ -177,7 +177,7 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: rustup toolchain install && rustup show active-toolchain
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152,hyperfine@2.0.0,zizmor@1.33.1,uv@0.13.15
           fallback: none
@@ -221,7 +221,7 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: rustup toolchain install && rustup show active-toolchain
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cross@0.2.5
           fallback: none
@@ -287,7 +287,7 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: rustup toolchain install && rustup show active-toolchain
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cross@0.2.5
           fallback: none
