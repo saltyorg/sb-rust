@@ -26,8 +26,12 @@ async fn a_read_keeps_only_what_fits_under_the_limit() {
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .expect("timeout");
-        let mut request = [0_u8; 1024];
-        let _ = stream.read(&mut request).expect("request");
+        // `read_exact` and `read_to_end`, not `read`: they go on after an
+        // interrupted read, which a timeout allows even without a signal
+        // handler (signal(7), "Interruption of system calls and library
+        // functions by stop signals",
+        // <https://man7.org/linux/man-pages/man7/signal.7.html>).
+        stream.read_exact(&mut [0_u8; 1]).expect("request");
         // Promised 64 KiB, sent 8 KiB, then nothing until the client
         // closes the connection.
         let body = "x".repeat(8 << 10);
@@ -35,7 +39,7 @@ async fn a_read_keeps_only_what_fits_under_the_limit() {
         stream
             .write_all(format!("{head}{body}").as_bytes())
             .expect("answer");
-        let _ = stream.read(&mut request);
+        let _ = stream.read_to_end(&mut Vec::new());
     });
     let client = reqwest::Client::builder()
         .no_proxy()

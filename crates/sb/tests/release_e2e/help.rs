@@ -348,6 +348,7 @@ fn the_flag_list_has_no_blank_line() {
 /// here, which keeps each write a message of its own.
 #[test]
 fn help_is_written_in_one_write() {
+    use std::io::ErrorKind;
     use std::os::unix::net::UnixDatagram;
     use std::time::Duration;
 
@@ -372,7 +373,15 @@ fn help_is_written_in_one_write() {
         let status = loop {
             match ours.recv(&mut buf) {
                 Ok(len) => writes.push(buf[..len].to_vec()),
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                // The timeout, or an interrupted read, which a timeout
+                // allows even without a signal handler, as after a stop
+                // and resume (signal(7), "Interruption of system calls and
+                // library functions by stop signals",
+                // <https://man7.org/linux/man-pages/man7/signal.7.html>);
+                // std's `recv` doesn't retry it.
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                {
                     if let Some(status) = child.try_wait().expect("sb's status") {
                         break status;
                     }
