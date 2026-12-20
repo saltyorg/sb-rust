@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use saphyr::{MarkedYamlOwned, ScalarStyle, YamlDataOwned};
-use sb_config::parse::parse;
+use sb_config::parse::{load, parse, prepare};
 use sb_config::scalar::Value;
 use sb_config::tree::{self, Data, Node};
 use serde_json::Value as Json;
@@ -288,6 +288,21 @@ fn the_corpus_differs_from_libyaml_exactly_as_listed() {
         "the mismatches changed.\nNew: {added:#?}\nGone: {removed:#?}\nThe list is now:\n{}",
         found.join("\n")
     );
+}
+
+/// [`parse`], which loads a text during the pre-pass where it can, gives
+/// every case the tree or the issues the pre-pass and then the loader
+/// give, positions included.
+#[test]
+fn one_parse_reads_every_case_as_two_do() {
+    for (name, text) in cases() {
+        let two = prepare(&name, &text).and_then(|prepared| load(&name, &prepared));
+        assert_eq!(
+            format!("{:?}", parse(&name, &text)),
+            format!("{two:?}"),
+            "{name}"
+        );
+    }
 }
 
 /// cli-core's inventory read accepts exactly the cases validate-config's

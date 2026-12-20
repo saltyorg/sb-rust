@@ -44,10 +44,11 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 use sb_cli_core::config::{MAX_FILE_BYTES, yaml};
 
-use crate::issue::escape_controls;
-use crate::run::{self, FILES, File, Parse, Parsed, Settings};
+use crate::issue::{Issue, escape_controls};
+use crate::parse::{self, Parse};
+use crate::run::{self, FILES, File, Parsed, Settings};
+use crate::schema;
 use crate::tree::{self, Data, Node};
-use crate::{parse, schema};
 
 /// Where the original is copied before the rewrite, unless the caller
 /// names another folder (sb's `SB_BACKUPS_DIR`, the tests').
@@ -113,7 +114,7 @@ pub(crate) enum Plan {
 /// change (they only redact an issue's text). For a current file, the
 /// parse the decision made comes too, for the file's check.
 #[must_use]
-pub(crate) fn plan(settings: &Settings, text: &str) -> (Plan, Option<Parse>) {
+pub(crate) fn plan(settings: &Settings, text: &str) -> (Plan, Option<Result<Parse, Vec<Issue>>>) {
     let (lists, parse) = lists_apps(text);
     if !lists {
         return (Plan::Current, Some(parse));
@@ -125,29 +126,30 @@ pub(crate) fn plan(settings: &Settings, text: &str) -> (Plan, Option<Parse>) {
 /// non-empty list, the old format's mark: [`run::parse_and_check`]'s
 /// steps without a schema, on the YAML reader's stack (`yaml::with_stack`),
 /// where the tree is dropped too. A file that doesn't parse, or whose
-/// reader can't start, has none, as `plan_checked` reads it. Its pre-pass
-/// and load come back for the check, the load only where the caller's
-/// stack holds its tree.
-fn lists_apps(text: &str) -> (bool, Parse) {
-    let prepared = parse::prepare(MOTD.path, text);
+/// reader can't start, has none, as `plan_checked` reads it. Its parse
+/// comes back for the check, loaded where the caller's stack holds its
+/// tree.
+fn lists_apps(text: &str) -> (bool, Result<Parse, Vec<Issue>>) {
     let lists = |root: &saphyr::MarkedYamlOwned| {
         tree::build(MOTD.path, root, &|_| false).is_ok_and(|tree| !old_sections(&tree).is_empty())
     };
-    let (lists, loaded) = match &prepared {
-        Err(_) => (false, None),
-        Ok(prepared) if prepared.depth() <= yaml::SHALLOW => {
-            let loaded = parse::load(MOTD.path, prepared);
-            (loaded.as_ref().is_ok_and(lists), Some(loaded))
-        }
-        Ok(prepared) => {
-            let lists = yaml::with_stack(prepared.depth(), || {
-                parse::load(MOTD.path, prepared).is_ok_and(|root| lists(&root))
-            })
-            .unwrap_or(false);
-            (lists, None)
-        }
+    let mut parse = match parse::read(MOTD.path, text) {
+        Ok(parse) => parse,
+        Err(issues) => return (false, Err(issues)),
     };
-    (lists, Parse { prepared, loaded })
+    let Parse { prepared, loaded } = &mut parse;
+    let lists = if prepared.depth() <= yaml::SHALLOW {
+        loaded
+            .get_or_insert_with(|| parse::load(MOTD.path, prepared))
+            .as_ref()
+            .is_ok_and(lists)
+    } else {
+        yaml::with_stack(prepared.depth(), || {
+            parse::load(MOTD.path, prepared).is_ok_and(|root| lists(&root))
+        })
+        .unwrap_or(false)
+    };
+    (lists, Ok(parse))
 }
 
 /// The plan for `text` with every check: the older schema's, and the

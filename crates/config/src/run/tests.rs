@@ -2,6 +2,7 @@ use super::*;
 use crate::http::Proxy;
 use crate::testing::{Answer, Fake, saltbox_root};
 use sb_cli_core::cancel::Shutdown;
+use sb_cli_core::config::yaml;
 use sb_term_ui::{Options, Target};
 
 const ZONES: &str = r#"{"success":true,"result":[{"id":"z1","name":"example.com"}]}"#;
@@ -1252,16 +1253,9 @@ fn check_file_uses_a_parse_of_the_same_text_only() {
     let fake = Fake::start().expect("fake");
     let settings = settings_on(root.path(), &fake);
     let motd = file("motd.yml");
-    let parsed_of = |text: &str| {
-        let prepared = parse::prepare(motd.path, text);
-        let loaded = prepared
-            .as_ref()
-            .ok()
-            .map(|prepared| parse::load(motd.path, prepared));
-        Parsed {
-            text: text.to_string(),
-            parse: Parse { prepared, loaded },
-        }
+    let parsed_of = |text: &str| Parsed {
+        text: text.to_string(),
+        parse: parse::read(motd.path, text),
     };
     let issues = |checked: &Checked| format!("{:?}", checked.report.issues);
     write(
@@ -1282,7 +1276,7 @@ fn check_file_uses_a_parse_of_the_same_text_only() {
     assert_eq!(issues(&other), issues(&own));
     // A parse without its load (a deep tree's) is loaded here.
     let mut unloaded = parsed_of(&text);
-    unloaded.parse.loaded = None;
+    unloaded.parse.as_mut().expect("read").loaded = None;
     let unloaded = check_file_parsed(&settings, motd, Some(unloaded)).expect("checked");
     assert_eq!(issues(&unloaded), issues(&own));
 }

@@ -501,11 +501,188 @@ fn check_gives_loads_verdict() {
         let prepared =
             prepare("test.yml", text).unwrap_or_else(|issues| panic!("{text:?}: {issues:?}"));
         assert_eq!(
-            check("test.yml", &prepared),
+            checked(text).map(|_| ()),
             load("test.yml", &prepared).map(|_| ()),
             "{text:?}"
         );
     }
+}
+
+/// [`check`]'s top-level keys, or its issues.
+fn checked(text: &str) -> Result<Vec<TopKey>, Vec<Issue>> {
+    check("test.yml", text)
+        .expect("thread")
+        .map(|keyed| keyed.keys)
+}
+
+/// Every way a text is read: whole in the pre-pass's parse, or in a parse
+/// of its own where that one can't be the document's.
+#[test]
+fn one_parse_reads_as_two_do() {
+    let deep = format!("a:\n {}x\n", "- ".repeat(yaml::SHALLOW));
+    let texts = [
+        // (text, whether the pre-pass's parse loads it)
+        ("a: 1\nb: [x, {c: 'd'}]\n", true),
+        ("# a comment\n\n\"a b\": &x 1\nc: *x\n", true),
+        ("a: 1\nb: 2\na: 3\n", true),
+        ("- a\n", true),
+        ("", true),
+        // Rewritten: a padded line.
+        ("a: [1,\n2]\nb: c\n", false),
+        ("b: 1\na: 'x\ny'\nb: 2\n", false),
+        // A block scalar with no line break at its end.
+        ("a: 1\nb: |\n  text", false),
+        // Deeper than `yaml::SHALLOW`.
+        (deep.as_str(), false),
+    ];
+    for (text, whole) in texts {
+        let parse = read("test.yml", text).unwrap_or_else(|issues| panic!("{text:?}: {issues:?}"));
+        assert_eq!(parse.loaded.is_some(), whole, "{text:?}");
+        assert_one_parse_reads_as_two(text);
+    }
+}
+
+/// [`read`] gives `text` the tree or issues [`prepare`] then [`load`] give
+/// it, and [`check`] the same issues.
+fn assert_one_parse_reads_as_two(text: &str) {
+    let one = read("test.yml", text).and_then(|parse| {
+        parse
+            .with_root("test.yml", |root| root.map(|root| format!("{root:?}")))
+            .expect("thread")
+    });
+    let two = prepare("test.yml", text).and_then(|prepared| {
+        yaml::with_stack(prepared.depth(), || {
+            load("test.yml", &prepared).map(|root| format!("{root:?}"))
+        })
+        .expect("thread")
+    });
+    assert_eq!(one, two, "{text:?}");
+    assert_eq!(checked(text).err(), two.err(), "{text:?}");
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// The same on texts of whole lines, which reach every fallback but
+    /// the nesting's, some with a piece of YAML put in anywhere.
+    #[test]
+    fn one_parse_reads_any_text_as_two_do(
+        lines in proptest::collection::vec(
+            proptest::sample::select(vec![
+                "a: 1\n", "b: 'x'\n", "c:\n  d: 1\n  e: [x, {f: g}]\n", "h: &n [x]\n", "i: *n\n",
+                "j: !unsafe x\n", "k: |\n  t\n", "l:\n- m\n- n: 1\n", "# c\n", "\n",
+                // Padded, so rewritten.
+                "o: [1,\n2]\n", "p: 'x\ny'\n",
+            ]),
+            0..6,
+        ),
+        // A block scalar with no line break at its end, or none.
+        end in proptest::sample::select(vec!["", "", "q: |\n  t", "a: >+\n  t"]),
+        piece in proptest::option::weighted(0.3, (
+            proptest::sample::select(vec![
+                "a: ", "- ", "x", "'", "\"", "[", "]", "{", "}", ", ", "&n ", "*n", "|\n", "# c",
+                "!!int ", "<<: ", "\t", "---\n", "...\n", "\n", "  ",
+            ]),
+            proptest::prelude::any::<proptest::sample::Index>(),
+        )),
+    ) {
+        let mut text = [&lines.concat(), end].concat();
+        if let Some((piece, at)) = piece {
+            // Every text above is ASCII.
+            text.insert_str(at.index(text.len() + 1), piece);
+        }
+        assert_one_parse_reads_as_two(&text);
+    }
+}
+
+/// The block scalar's value is libyaml's, with no line break, whichever
+/// reader reads it.
+#[test]
+fn a_trimmed_block_scalar_keeps_libyamls_value() {
+    let tree = root("a: |\n  text");
+    let YamlDataOwned::Mapping(map) = &tree.data else {
+        panic!("mapping");
+    };
+    let value = &map.values().next().expect("a").data;
+    assert!(
+        matches!(value, YamlDataOwned::Representation(text, ..) if text == "text"),
+        "{value:?}"
+    );
+}
+
+/// What the pre-pass refuses comes before the duplicate keys the same
+/// parse found.
+#[test]
+fn the_pre_passs_refusal_comes_before_duplicate_keys() {
+    for text in ["a: 1\na: 2\nb: !!int x\n", "a: 1\na: 2\n\tb: 3\n"] {
+        let refusal = prepare("test.yml", text).expect_err("refused");
+        assert_eq!(refusal.len(), 1);
+        assert_eq!(read("test.yml", text).err().as_ref(), Some(&refusal));
+        assert_eq!(checked(text), Err(refusal));
+    }
+}
+
+/// [`check`]'s keys are the root mapping's scalar keys, in order and at
+/// their own places, from the pre-pass's parse and from one of their own.
+#[test]
+fn check_gives_the_root_mappings_keys() {
+    let names = |text: &str| -> Vec<String> {
+        checked(text)
+            .unwrap_or_else(|issues| panic!("{text:?}: {issues:?}"))
+            .into_iter()
+            .map(|key| key.name)
+            .collect()
+    };
+    for (text, keys) in [
+        (
+            "a: &x 1\nb:\n  c: 2\n  d: [e, f]\ng: [h]\ni: *x\nk: *x\nl: 3\nm: [*x]\nn: 4\n",
+            &["a", "b", "g", "i", "k", "l", "m", "n"][..],
+        ),
+        ("{a: 1, 'b': 2}\n", &["a", "b"]),
+        ("&x a: 1\n*x : 2\nb: 3\n", &["a", "b"]),
+        ("? a\n: {b: 1}\n? 'c'\n", &["a", "c"]),
+        ("~\n", &[]),
+    ] {
+        assert_eq!(names(text), keys, "{text}");
+    }
+    let key = |name: &str, line, column| TopKey {
+        name: name.to_string(),
+        line,
+        column,
+    };
+    for end in ["", "z: |\n  no line break"] {
+        // As written, 1-based: behind a comment, quoted, after a nested
+        // mapping, on a line with more than one.
+        let text = format!("# one\na: 1 # two\n\n'b: c': {{d: 1}}\n\"e\":\n  f: 2\ng: 3\n{end}");
+        let mut want = vec![
+            key("a", 2, 1),
+            key("b: c", 4, 1),
+            key("e", 5, 1),
+            key("g", 7, 1),
+        ];
+        if !end.is_empty() {
+            want.push(key("z", 8, 1));
+        }
+        assert_eq!(checked(&text), Ok(want), "{text}");
+    }
+    // On a line the pre-pass padded.
+    assert_eq!(
+        checked("{a: 1,\n'b': 2}\n"),
+        Ok(vec![key("a", 1, 2), key("b", 2, 1)])
+    );
+}
+
+/// A deep file only the loader's tree can decide (an alias) is loaded
+/// where there is stack for it.
+#[test]
+fn check_loads_a_deep_tree_on_a_deep_stack() {
+    let text = format!("a: &a\n {}x\nb: *a\n", "- ".repeat(yaml::MAX_DEPTH - 2));
+    let keys = checked(&text).expect("read");
+    assert_eq!(keys.len(), 2);
 }
 
 /// Each issue's kind, in order.
@@ -526,21 +703,16 @@ fn each_issue_has_its_kind() {
     assert_eq!(kinds("- a\n"), [Kind::NotAMapping]);
     assert_eq!(kinds("a: !!int x\n"), [Kind::TagMismatch]);
     assert_eq!(
-        check(
-            "test.yml",
-            &prepare("test.yml", "b: 1\nb: 2\n").expect("prepares")
-        )
-        .expect_err("refused")
-        .iter()
-        .map(|issue| issue.kind)
-        .collect::<Vec<_>>(),
+        checked("b: 1\nb: 2\n")
+            .expect_err("refused")
+            .iter()
+            .map(|issue| issue.kind)
+            .collect::<Vec<_>>(),
         [Kind::DuplicateKey],
         "the inventory's check too"
     );
     assert_eq!(
-        check("test.yml", &prepare("test.yml", "[1]\n").expect("prepares")).expect_err("refused")
-            [0]
-        .kind,
+        checked("[1]\n").expect_err("refused")[0].kind,
         Kind::NotAMapping
     );
 }

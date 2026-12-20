@@ -29,15 +29,93 @@ fn position(prepared: &Prepared, marker: &Marker) -> (usize, usize) {
 /// error, a tab or `:` libyaml refuses, a second document, nesting past
 /// `yaml::MAX_DEPTH`), the duplicate keys, or a root that isn't a mapping.
 /// An empty file (or a null root) is an empty mapping. Positions, the
-/// returned nodes' included, are the file's. [`prepare`] then [`load`]: a
-/// tree deeper than `yaml::SHALLOW` levels is loaded, walked and dropped
-/// within `yaml::with_stack`, as validate-config does.
+/// returned nodes' included, are the file's. [`read`], loaded on the
+/// caller's stack: a tree deeper than `yaml::SHALLOW` levels is loaded,
+/// walked and dropped within `yaml::with_stack`, as validate-config does.
 ///
 /// # Errors
 ///
 /// The issues above, sorted by position.
 pub fn parse(file: &str, text: &str) -> Result<MarkedYamlOwned, Vec<Issue>> {
-    load(file, &prepare(file, text)?)
+    let Parse { prepared, loaded } = read(file, text)?;
+    loaded.unwrap_or_else(|| load(file, &prepared))
+}
+
+/// A text read: through cli-core's pre-pass and, where that pass's one
+/// parse could feed the loader, loaded.
+pub(crate) struct Parse {
+    pub(crate) prepared: Prepared,
+    /// [`load`]'s answer. None when the text needs a parse of its own for
+    /// it (`yaml::prepare_into`): it was rewritten, ends in a block scalar
+    /// libyaml reads shorter, or nests past `yaml::SHALLOW`.
+    pub(crate) loaded: Option<Result<MarkedYamlOwned, Vec<Issue>>>,
+}
+
+impl Parse {
+    /// `f` on [`load`]'s answer for the file shown as `file`, where its
+    /// tree can be loaded, walked and dropped (`yaml::with_stack`).
+    ///
+    /// # Errors
+    ///
+    /// A deep tree's thread couldn't be started.
+    pub(crate) fn with_root<T: Send>(
+        self,
+        file: &str,
+        f: impl FnOnce(Result<MarkedYamlOwned, Vec<Issue>>) -> T + Send,
+    ) -> std::io::Result<T> {
+        let Self { prepared, loaded } = self;
+        yaml::with_stack(prepared.depth(), || {
+            f(loaded.unwrap_or_else(|| load(file, &prepared)))
+        })
+    }
+}
+
+/// `text`, the config file shown as `file`, as [`prepare`] then [`load`]
+/// read it, in one parse where one is enough ([`Parse`]).
+///
+/// # Errors
+///
+/// As [`prepare`]: what the pre-pass refuses comes before the load's
+/// issues, which are in [`Parse::loaded`].
+pub(crate) fn read(file: &str, text: &str) -> Result<Parse, Vec<Issue>> {
+    read_observing(file, text, |_| {})
+}
+
+/// [`read`], also letting `observe` see each event, as [`load_observing`]
+/// does. When nothing was loaded, `observe` has seen an unfinished pass:
+/// the caller starts over with [`load_observing`].
+///
+/// # Errors
+///
+/// As [`read`].
+pub(crate) fn read_observing(
+    file: &str,
+    text: &str,
+    observe: impl FnMut(&Event<'_>),
+) -> Result<Parse, Vec<Issue>> {
+    let as_written = Prepared::identity();
+    let mut loader = loader();
+    let both = Both {
+        keys: Keys::new(file),
+        observe,
+        original: Original {
+            prepared: &as_written,
+            loader: &mut loader,
+        },
+    };
+    let (prepared, both) =
+        yaml::prepare_into(text, both).map_err(|refusal| refused(file, refusal))?;
+    let found = both.map(|both| both.keys.finish());
+    Ok(Parse {
+        prepared,
+        loaded: found.map(|found| {
+            if found.is_empty() {
+                loaded(file, loader)
+            } else {
+                Err(found)
+            }
+        }),
+    })
 }
 
 /// `text`, the config file shown as `file`, through cli-core's pre-pass:
@@ -47,20 +125,16 @@ pub fn parse(file: &str, text: &str) -> Result<MarkedYamlOwned, Vec<Issue>> {
 ///
 /// What Ansible's loader refuses, as the one issue.
 pub fn prepare(file: &str, text: &str) -> Result<Prepared, Vec<Issue>> {
-    yaml::prepare(text).map_err(|refusal| {
-        let (message, kind) = match refusal.kind {
-            yaml::Refused::Syntax => (format!("syntax error: {}", refusal.message), Kind::Syntax),
-            yaml::Refused::TagMismatch => (refusal.message, Kind::TagMismatch),
-        };
-        vec![Issue {
-            file: file.to_string(),
-            line: refusal.line,
-            column: refusal.column,
-            path: String::new(),
-            message,
-            kind,
-        }]
-    })
+    yaml::prepare(text).map_err(|refusal| refused(file, refusal))
+}
+
+/// What the pre-pass refuses in `file`, as its one issue.
+fn refused(file: &str, refusal: yaml::Refusal) -> Vec<Issue> {
+    let (message, kind) = match refusal.kind {
+        yaml::Refused::Syntax => (format!("syntax error: {}", refusal.message), Kind::Syntax),
+        yaml::Refused::TagMismatch => (refusal.message, Kind::TagMismatch),
+    };
+    vec![issue(file, (refusal.line, refusal.column), message, kind)]
 }
 
 /// The prepared file shown as `file` as its root mapping, or its issues:
@@ -76,9 +150,8 @@ pub fn load(file: &str, prepared: &Prepared) -> Result<MarkedYamlOwned, Vec<Issu
 
 /// [`load`], also letting `observe` see each raw saphyr-parser event of
 /// the first document (before libyaml scalar re-interpretation) in the
-/// same pass: avoids a second full YAML parse when a caller also inspects
-/// raw events (for example role metadata rejecting anchors, aliases and
-/// tags).
+/// same pass: avoids another full YAML parse when a caller also inspects
+/// raw events (role metadata, which refuses anchors, aliases and tags).
 ///
 /// # Errors
 ///
@@ -189,55 +262,54 @@ fn not_a_mapping(file: &str, at: (usize, usize), found: &str) -> Issue {
     )
 }
 
-/// [`load`]'s verdict without its tree, for a file whose tree nobody
-/// reads (one with no schema: the inventory). The duplicate keys and the
-/// root's kind come from one pass over the events. The loader's tree
-/// decides only two cases, so a text with either is loaded as before:
-/// an alias (the loader's expansion budget; duplicate keys are this
-/// check's) and a root collection with a tag outside YAML's core schema
-/// (`!unsafe`, `!vault`, `!`: the loader keeps the tag on it, and
-/// [`kind_name`] then calls it a scalar).
+/// A scalar key of a file's root mapping, and where it is (1-based, in
+/// the file as written).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TopKey {
+    pub(crate) name: String,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
+}
+
+/// A file [`check`] has no issue with: its pre-passed text, and its root
+/// mapping's scalar keys in order (a key that is an alias isn't one).
+pub(crate) struct Keyed {
+    pub(crate) prepared: Prepared,
+    pub(crate) keys: Vec<TopKey>,
+}
+
+/// `text`, the file shown as `file`, read for a file whose tree nobody
+/// reads (one with no schema: the inventory): [`read`]'s verdict without
+/// the tree. The duplicate keys, the root's kind and its keys come from
+/// the pre-pass's own parse, or from one more where that can't give them
+/// ([`Parse::loaded`]). The loader's tree decides only two cases, so a
+/// text with either is loaded too: an alias (the loader's expansion
+/// budget; duplicate keys are this check's) and a root collection with a
+/// tag outside YAML's core schema (`!unsafe`, `!vault`, `!`: the loader
+/// keeps the tag on it, and [`kind_name`] then calls it a scalar).
 ///
 /// # Errors
 ///
-/// As [`load`].
-pub fn check(file: &str, prepared: &Prepared) -> Result<(), Vec<Issue>> {
-    let mut only = KeysOnly {
-        prepared,
-        keys: Keys::new(file),
-        root: None,
-        needs_tree: false,
+/// The outer: a deep file's thread couldn't be started. The inner: as
+/// [`parse`].
+pub(crate) fn check(file: &str, text: &str) -> std::io::Result<Result<Keyed, Vec<Issue>>> {
+    let as_written = Prepared::identity();
+    let (prepared, only) = match yaml::prepare_into(text, KeysOnly::new(file, &as_written)) {
+        Ok(read) => read,
+        Err(refusal) => return Ok(Err(refused(file, refusal))),
     };
-    // saphyr-parser's events, the first document's, as the duplicate-key
-    // pass before the loader read them (the pre-pass has refused a
-    // second).
-    for event in Parser::new_from_str(prepared.text()) {
-        let (event, span) = event.map_err(|err| syntax(file, prepared, &err))?;
-        if event == Event::DocumentEnd {
-            break;
-        }
-        only.on_event(event, span);
-    }
-    let (needs_tree, root) = (only.needs_tree, only.root);
-    let found = only.keys.finish();
-    if !found.is_empty() {
-        return Err(found);
-    }
-    if needs_tree {
-        // The loader alone: the keys are checked already.
-        let mut loader = loader();
-        prepared
-            .load(&mut Original {
-                prepared,
-                loader: &mut loader,
-            })
-            .map_err(|err| syntax(file, prepared, &err))?;
-        return loaded(file, loader).map(|_| ());
-    }
-    match root {
-        Some((found, at)) => Err(vec![not_a_mapping(file, at, found)]),
-        None => Ok(()),
-    }
+    let keys = match only {
+        Some(only) => only.verdict(file, &prepared),
+        None => yaml::with_stack(prepared.depth(), || {
+            let mut only = KeysOnly::new(file, &prepared);
+            for event in Parser::new_from_str(prepared.text()) {
+                let (event, span) = event.map_err(|err| syntax(file, &prepared, &err))?;
+                only.on_event(event, span);
+            }
+            only.verdict(file, &prepared)
+        })?,
+    };
+    Ok(keys.map(|keys| Keyed { prepared, keys }))
 }
 
 /// [`check`]'s receiver: the duplicate-key check, whether the verdict
@@ -248,6 +320,48 @@ struct KeysOnly<'a> {
     keys: Keys<'a>,
     root: Option<(&'static str, (usize, usize))>,
     needs_tree: bool,
+}
+
+impl<'a> KeysOnly<'a> {
+    fn new(file: &'a str, prepared: &'a Prepared) -> Self {
+        Self {
+            prepared,
+            keys: Keys::new(file),
+            root: None,
+            needs_tree: false,
+        }
+    }
+
+    /// The whole document seen, `prepared` its text: the top-level keys,
+    /// or the issues, the duplicate keys first.
+    fn verdict(mut self, file: &str, prepared: &Prepared) -> Result<Vec<TopKey>, Vec<Issue>> {
+        let top = std::mem::take(&mut self.keys.top);
+        let found = self.keys.finish();
+        if !found.is_empty() {
+            return Err(found);
+        }
+        if self.needs_tree {
+            // The loader alone: the keys are checked already.
+            let mut loader = loader();
+            prepared
+                .load(&mut Original {
+                    prepared,
+                    loader: &mut loader,
+                })
+                .map_err(|err| syntax(file, prepared, &err))?;
+            loaded(file, loader)?;
+        } else if let Some((found, at)) = self.root {
+            return Err(vec![not_a_mapping(file, at, found)]);
+        }
+        Ok(top
+            .into_iter()
+            .map(|(name, (line, column))| TopKey {
+                name: name.to_string(),
+                line,
+                column,
+            })
+            .collect())
+    }
 }
 
 impl<'input> SpannedEventReceiver<'input> for KeysOnly<'_> {
@@ -432,6 +546,8 @@ struct Keys<'a> {
     file: &'a str,
     issues: Vec<Issue>,
     frames: Vec<Frame>,
+    /// The root mapping's scalar keys, each with its position.
+    top: Vec<(Rc<str>, (usize, usize))>,
 }
 
 impl<'a> Keys<'a> {
@@ -440,6 +556,7 @@ impl<'a> Keys<'a> {
             file,
             issues: Vec::new(),
             frames: Vec::new(),
+            top: Vec::new(),
         }
     }
 
@@ -546,6 +663,11 @@ impl<'a> Keys<'a> {
             Entry::Vacant(slot) => {
                 slot.insert(here);
             }
+        }
+        if outer.is_empty()
+            && let Label::Owned(text) = &label
+        {
+            self.top.push((Rc::clone(text), here));
         }
         *next = Some(label);
     }

@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use saphyr::{MarkedYamlOwned, ScalarStyle, YamlDataOwned};
-use sb_cli_core::config::yaml;
 
 use super::MAX_VALUE;
 use crate::scalar::is_yaml11_string;
@@ -139,12 +138,12 @@ impl Inventory {
             let first = issues.first().map_or_else(String::new, ToString::to_string);
             format!("isn't YAML Ansible accepts: {first}")
         };
-        let prepared = crate::parse::prepare(file, text).map_err(|issues| not_yaml(&issues))?;
-        yaml::with_stack(prepared.depth(), || {
-            let root = crate::parse::load(file, &prepared).map_err(|issues| not_yaml(&issues))?;
-            Self::flatten(&root)
-        })
-        .unwrap_or_else(|err| Err(format!("has a reader that couldn't start: {err}")))
+        let parse = crate::parse::read(file, text).map_err(|issues| not_yaml(&issues))?;
+        parse
+            .with_root(file, |root| {
+                Self::flatten(&root.map_err(|issues| not_yaml(&issues))?)
+            })
+            .unwrap_or_else(|err| Err(format!("has a reader that couldn't start: {err}")))
     }
 
     /// The view of the root mapping `root`. Why not saphyr's

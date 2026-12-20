@@ -9,7 +9,9 @@ fn decoded(role: &str, text: &str, retired: bool) -> Result<Metadata, String> {
     let root = crate::parse::parse("saltbox_role.yml", text)
         .map_err(|issues| issues.first().map_or_else(String::new, ToString::to_string))?;
     let place = if retired { Place::Retired } else { Place::Live };
-    decode(&root, role, place)
+    let fields = mapping(&root, "")?;
+    version(field(&fields, "schema"))?;
+    decode(&fields, role, place)
 }
 
 fn valid(role: &str, text: &str) -> Metadata {
@@ -427,6 +429,8 @@ fn a_tag_on_a_collection_is_refused() {
     for text in [
         "schema: 1\ninstances: !!map\n  single: \"xx\"\n",
         "schema: 1\ninstances:\n  multi: !!seq [\"xx\"]\n",
+        // A padded line, so the text is parsed again.
+        "schema: 1\ninstances:\n  multi: [!!str \"xx\",\n\"yy\"]\n",
     ] {
         std::fs::write(&path, text).expect("write");
         assert_eq!(
@@ -444,6 +448,8 @@ fn anchors_and_aliases_are_refused() {
     for text in [
         "schema: 1\ninstances: &i\n  single: \"xx\"\n",
         "schema: 1\ninstances:\n  single: &n \"xx\"\npaths:\n  folder: *n\n",
+        // A padded line, so the text is parsed again.
+        "schema: 1\ninstances:\n  multi: [&n \"xx\",\n\"yy\"]\n",
     ] {
         std::fs::write(&path, text).expect("write");
         assert_eq!(

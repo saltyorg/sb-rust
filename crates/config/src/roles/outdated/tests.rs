@@ -39,10 +39,17 @@ fn root(inventory: &str, roles: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
+/// The inventory's `text` as validate-config reads it.
+fn read(text: &str) -> Keyed {
+    crate::parse::check(FILE, text)
+        .expect("thread")
+        .expect("no issues")
+}
+
 fn found(dir: &tempfile::TempDir) -> Found {
     let text = std::fs::read_to_string(dir.path().join(FILE)).expect("inventory");
-    let prepared = crate::parse::prepare(FILE, &text).expect("prepared");
-    check(dir.path(), None, FILE, &prepared)
+    let keyed = read(&text);
+    check(dir.path(), None, FILE, &keyed)
 }
 
 fn issue(line: usize, path: &str, message: &str) -> Issue {
@@ -209,15 +216,15 @@ fn sandboxs_roles_are_read_where_the_value_passed_in_says() {
         ],
     );
     let text = std::fs::read_to_string(dir.path().join(FILE)).expect("inventory");
-    let prepared = crate::parse::prepare(FILE, &text).expect("prepared");
+    let keyed = read(&text);
     let elsewhere = dir.path().join("elsewhere/sandbox");
     assert_eq!(
-        check(dir.path(), Some(elsewhere.into()), FILE, &prepared).issues,
+        check(dir.path(), Some(elsewhere.into()), FILE, &keyed).issues,
         [issue(2, "moved_old", "renamed to moved_new (role moved)")]
     );
     // Empty is unset: the default place again.
     assert_eq!(
-        check(dir.path(), Some(OsString::new()), FILE, &prepared).issues,
+        check(dir.path(), Some(OsString::new()), FILE, &keyed).issues,
         [issue(3, "decoy_old", "renamed to decoy_new (role decoy)")]
     );
 }
@@ -261,36 +268,6 @@ fn old_names_then_ignored_folders() {
             "{FILE}:3:1: app_db_paths_folder: Ansible ignores this key; use \
              app_db_paths_location to move the instance 'app_db' (role app)"
         )]
-    );
-}
-
-#[test]
-fn only_the_root_mappings_keys_are_read() {
-    for (text, keys) in [
-        (
-            "a: &x 1\nb:\n  c: 2\n  d: [e, f]\ng: [h]\ni: *x\nk: *x\nl: 3\nm: [*x]\nn: 4\n",
-            &["a", "b", "g", "i", "k", "l", "m", "n"][..],
-        ),
-        ("- a\n- b\n", &[][..]),
-        ("{a: 1, 'b': 2}\n", &["a", "b"][..]),
-    ] {
-        let prepared = crate::parse::prepare(FILE, text).expect("prepared");
-        let found: Vec<String> = top_level_keys(&prepared)
-            .into_iter()
-            .map(|key| key.name)
-            .collect();
-        assert_eq!(found, keys, "{text}");
-    }
-    let prepared = crate::parse::prepare(FILE, "{a: 1,\n  'b': 2}\n").expect("prepared");
-    let key = |name: &str, line, column| Key {
-        name: name.to_string(),
-        line,
-        column,
-    };
-    assert_eq!(
-        top_level_keys(&prepared),
-        [key("a", 1, 2), key("b", 2, 3)],
-        "positions as written, 1-based"
     );
 }
 

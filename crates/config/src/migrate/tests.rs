@@ -68,7 +68,11 @@ fn a_current_files_parse_goes_to_its_check() {
     );
     let parsed = parsed.expect("handed on");
     assert_eq!(parsed.text, current);
-    assert!(matches!(parsed.parse.loaded, Some(Ok(_))));
+    assert!(
+        parsed
+            .parse
+            .is_ok_and(|parse| matches!(parse.loaded, Some(Ok(_))))
+    );
     // Block mappings: saphyr's flow level stops at 255.
     let mut deep = String::new();
     for level in 0..=yaml::SHALLOW {
@@ -82,7 +86,7 @@ fn a_current_files_parse_goes_to_its_check() {
         Ok(None)
     );
     let parsed = parsed.expect("handed on");
-    assert!(parsed.parse.prepared.is_ok() && parsed.parse.loaded.is_none());
+    assert!(parsed.parse.is_ok_and(|parse| parse.loaded.is_none()));
     for kept in [T1, "plex:\n  - name: Plex\n"] {
         let root = self::root(kept);
         let mut parsed = None;

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use sb_cli_core::config::{read_small, yaml};
+use sb_cli_core::config::read_small;
 
 use crate::parse;
 use crate::scalar::Value;
@@ -67,23 +67,22 @@ fn user_in(text: &str) -> Result<String, UserError> {
                 .join("; "),
         )
     };
-    let prepared = parse::prepare(ACCOUNTS, text).map_err(unmarshal)?;
-    // A deep file is loaded, walked and dropped on yaml's deep stack, as
-    // validate-config's are.
-    yaml::with_stack(prepared.depth(), || {
-        let root = parse::load(ACCOUNTS, &prepared).map_err(unmarshal)?;
-        // No issue shows a value: accounts.yml holds secrets.
-        let tree = Tree::new(tree::build(ACCOUNTS, &root, &|_| true).map_err(unmarshal)?);
-        let user = tree.get("user").ok_or(UserError::NoSection)?;
-        if !matches!(user.data, Data::Mapping(_)) {
-            return Err(UserError::NoSection);
-        }
-        match user.get("name").map(|name| &name.data) {
-            Some(Data::Scalar(Value::Str(name))) => Ok(name.clone()),
-            _ => Err(UserError::NoName),
-        }
-    })
-    .map_err(|err| UserError::Read(format!("can't start the YAML reader's thread: {err}")))?
+    let parse = parse::read(ACCOUNTS, text).map_err(unmarshal)?;
+    parse
+        .with_root(ACCOUNTS, |root| {
+            let root = root.map_err(unmarshal)?;
+            // No issue shows a value: accounts.yml holds secrets.
+            let tree = Tree::new(tree::build(ACCOUNTS, &root, &|_| true).map_err(unmarshal)?);
+            let user = tree.get("user").ok_or(UserError::NoSection)?;
+            if !matches!(user.data, Data::Mapping(_)) {
+                return Err(UserError::NoSection);
+            }
+            match user.get("name").map(|name| &name.data) {
+                Some(Data::Scalar(Value::Str(name))) => Ok(name.clone()),
+                _ => Err(UserError::NoName),
+            }
+        })
+        .map_err(|err| UserError::Read(format!("can't start the YAML reader's thread: {err}")))?
 }
 
 #[cfg(test)]

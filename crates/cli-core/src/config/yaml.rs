@@ -60,8 +60,10 @@
 //! its first character. The pass limits depth only,
 //! never length: the Saltbox inventory is as long as its owner makes it,
 //! and cli-core reads it whole (`read_inventory`, decision 41).
-//! Its events are loaded through [`Prepared::load`], which gives a block
-//! scalar at the end of a file without a final line break libyaml's value.
+//! Its events go to a reader during this parse of the text as written
+//! ([`prepare_into`]), or, where that parse can't be the document's,
+//! through [`Prepared::load`], which gives a block scalar at the end of a
+//! file without a final line break libyaml's value.
 //! A tree deeper than [`SHALLOW`] is loaded, walked and dropped on a
 //! thread with a stack for [`MAX_DEPTH`] ([`with_stack`]): saphyr-parser's
 //! `Parser::load`, the tree's clone (an alias) and drop, and sb's walks
@@ -283,11 +285,14 @@ fn constructed_text(full: &str) -> bool {
 }
 
 impl Prepared {
-    /// `text` as written: nothing padded or taken out, so every position
-    /// maps to itself.
-    fn as_written(text: String) -> Self {
+    /// The mapping of a text read as written: every position maps to
+    /// itself, and each scalar is as saphyr-parser gives it. It holds no
+    /// text. For a receiver of [`prepare_into`], which sees the events
+    /// before there is a prepared text.
+    #[must_use]
+    pub const fn identity() -> Self {
         Prepared {
-            text,
+            text: String::new(),
             pads: Vec::new(),
             before: Vec::new(),
             total: 0,
@@ -577,23 +582,10 @@ fn document_marker(line: &[char]) -> Option<char> {
     }
 }
 
-/// Outcome of [`prepare_into`]: either `receiver` already received the
-/// first document's exact events during `prepare`'s single parser pass
-/// (positions map to themselves), or the caller must load the returned
-/// [`Prepared`] through [`with_stack`] (rewritten text, EOF block-scalar
-/// trim, or nesting deeper than [`SHALLOW`]).
-pub(super) enum FirstPass<R> {
-    Loaded(R),
-    Reload(Prepared),
-}
-
-/// No-op event receiver used by [`prepare`] when no caller needs events
-/// from the first pass.
-struct NoopReceiver;
-
-impl<'input> SpannedEventReceiver<'input> for NoopReceiver {
-    fn on_event(&mut self, _event: Event<'input>, _span: Span) {}
-}
+/// A receiver the first parser pass feeds, until a collection nests past
+/// [`SHALLOW`]. Why `dyn`: the pass is about 170 instructions a byte and
+/// is compiled once this way, not once for each reader.
+type Feed<'r, 'input> = Option<&'r mut (dyn SpannedEventReceiver<'input> + 'r)>;
 
 /// `text` prepared for saphyr-parser, or the first thing Ansible's loader
 /// refuses in it: as it is when saphyr reads its first document already,
@@ -607,24 +599,40 @@ impl<'input> SpannedEventReceiver<'input> for NoopReceiver {
 /// deeper than [`MAX_DEPTH`], saphyr-parser's own syntax error, or a tag
 /// Ansible's loader has no constructor for.
 pub fn prepare(text: &str) -> Result<Prepared, Refusal> {
-    match prepare_into::<NoopReceiver>(text, None)? {
-        FirstPass::Reload(prepared) => Ok(prepared),
-        FirstPass::Loaded(_) => unreachable!("None receiver always returns Reload"),
-    }
+    first_pass(text, None).map(|(prepared, _)| prepared)
 }
 
-/// [`prepare`] that, when `text` parses as written without needing a
-/// rewrite, an EOF block-scalar trim, or a deep stack, feeds the first
-/// document's events directly into `receiver` during that single
-/// `saphyr-parser` pass (avoiding a second parse and copying `text`).
-pub(super) fn prepare_into<'input, R: SpannedEventReceiver<'input>>(
+/// [`prepare`] that also feeds `receiver` the events of the parser pass it
+/// makes over `text` as written, and hands it back when those are the
+/// document's events as [`Prepared::load_raw`] would give them, and the
+/// stream's end after them: one parse in place of two. Positions are the file's, and [`Prepared::identity`]
+/// maps them. No receiver comes back, and the caller loads the
+/// [`Prepared`] through [`with_stack`], for a text that was rewritten, one
+/// ending in a block scalar whose last line break goes
+/// ([`Prepared::libyaml`]), and one nested deeper than [`SHALLOW`], an
+/// alias's copy counted.
+///
+/// # Errors
+///
+/// As [`prepare`], whatever `receiver` has seen by then.
+pub fn prepare_into<'input, R: SpannedEventReceiver<'input>>(
     text: &'input str,
-    mut receiver: Option<R>,
-) -> Result<FirstPass<R>, Refusal> {
+    mut receiver: R,
+) -> Result<(Prepared, Option<R>), Refusal> {
+    let (prepared, whole) = first_pass(text, Some(&mut receiver))?;
+    Ok((prepared, whole.then_some(receiver)))
+}
+
+/// [`prepare_into`]'s pass, and whether `receiver` saw the document whole,
+/// as it is to be read.
+fn first_pass<'input>(
+    text: &'input str,
+    mut receiver: Feed<'_, 'input>,
+) -> Result<(Prepared, bool), Refusal> {
     characters(text)?;
     // Positions in the text as written, which map to themselves (only
     // the mapping is read, never its text).
-    let as_is = Prepared::as_written(String::new());
+    let as_is = Prepared::identity();
     // One parser pass over the text as written: whether its first
     // document reads, and its whole stream, used when that text is.
     let (parses, streamed) = read_as_written(text, &as_is, &mut receiver);
@@ -639,10 +647,8 @@ pub(super) fn prepare_into<'input, R: SpannedEventReceiver<'input>>(
     }
     let mut prepared = if parses && !blanked {
         let streamed = streamed.map_err(|stop| stop.refusal(&as_is))?;
-        if !rewritten.eof_break
-            && let Some(loaded) = receiver
-        {
-            return Ok(FirstPass::Loaded(loaded));
+        if rewritten.eof_break {
+            receiver = None;
         }
         Prepared {
             text: text.to_string(),
@@ -652,6 +658,7 @@ pub(super) fn prepare_into<'input, R: SpannedEventReceiver<'input>>(
             ..as_is
         }
     } else {
+        receiver = None;
         let streamed = stream(&rewritten)?;
         rewritten.depth = streamed.depth;
         rewritten.self_alias = streamed.self_alias;
@@ -660,7 +667,7 @@ pub(super) fn prepare_into<'input, R: SpannedEventReceiver<'input>>(
     if prepared.eof_break {
         prepared.chars = prepared.text.chars().count();
     }
-    Ok(FirstPass::Reload(prepared))
+    Ok((prepared, receiver.is_some()))
 }
 
 /// `f`, run where a tree `depth` levels deep can be built, walked and
@@ -792,8 +799,7 @@ fn refused_at(bytes: &[u8]) -> Option<usize> {
 /// no alias heights and knows nothing of the pre-pass's positions.
 fn stream(prepared: &Prepared) -> Result<Streamed, Refusal> {
     let mut parser = Parser::new_from_str(prepared.text());
-    let mut none: Option<NoopReceiver> = None;
-    stream_of(prepared, &mut parser, &mut First::default(), &mut none)
+    stream_of(prepared, &mut parser, &mut First::default(), &mut None)
         .map_err(|stop| stop.refusal(prepared))
 }
 
@@ -879,14 +885,14 @@ struct First {
 
 /// Push a newly opened mapping or sequence onto `open`, checking key and
 /// depth limits and dropping `receiver` once deeper than [`SHALLOW`].
-fn open_collection<R>(
+fn open_collection(
     prepared: &Prepared,
     open: &mut Vec<Open>,
     anchors: &mut Anchors,
     start: constructor::Start,
     as_key: bool,
     (anchor, mapping, at): (usize, bool, Marker),
-    receiver: &mut Option<R>,
+    receiver: &mut Feed<'_, '_>,
 ) -> Result<(), Stop> {
     if as_key {
         return Err(Stop::Refused(refusal_at(prepared, &at, COLLECTION_KEY)));
@@ -907,7 +913,7 @@ fn open_collection<R>(
         return Err(Stop::Refused(refusal_at(prepared, &at, &too_deep())));
     }
     if open.len() > SHALLOW {
-        // Drop the inline receiver while shallow; reload on `with_stack`.
+        // What it built is still shallow; the rest is for `with_stack`.
         *receiver = None;
     }
     Ok(())
@@ -916,11 +922,11 @@ fn open_collection<R>(
 /// [`stream`] over `parser`'s events on `prepared`'s text (or on a text
 /// whose positions `prepared` maps as they are), noting in `first` how
 /// far the first document read.
-fn stream_of<'input, R: SpannedEventReceiver<'input>>(
+fn stream_of<'input>(
     prepared: &Prepared,
     parser: &mut Parser<'input, StrInput<'input>>,
     first: &mut First,
-    receiver: &mut Option<R>,
+    receiver: &mut Feed<'_, 'input>,
 ) -> Result<Streamed, Stop> {
     let at = |marker: &Marker, message: &str| Stop::Refused(refusal_at(prepared, marker, message));
     let mut open: Vec<Open> = Vec::new();
@@ -1079,10 +1085,10 @@ fn too_deep() -> String {
 /// when the rewritten text is used after all (a blanked top-level
 /// scalar; the next document's start at most). The performance pass,
 /// 2026-11-20: one parser pass is about 170 instructions per byte.
-fn read_as_written<'input, R: SpannedEventReceiver<'input>>(
+fn read_as_written<'input>(
     text: &'input str,
     as_is: &Prepared,
-    receiver: &mut Option<R>,
+    receiver: &mut Feed<'_, 'input>,
 ) -> (bool, Result<Streamed, Stop>) {
     let mut parser = Parser::new_from_str(text);
     let mut first = First::default();

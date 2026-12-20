@@ -408,44 +408,35 @@ fn may_hold_key(text: &str) -> bool {
 /// the line and column in `text`; a deep file whose thread couldn't start,
 /// at its start.
 pub fn inventory_appdata(text: &str) -> Result<Option<String>, yaml::Refusal> {
-    match yaml::prepare_into(text, Some(appdata::Reader::default()))? {
-        yaml::FirstPass::Loaded(reader) => reader.finish().map_err(|err| {
-            let marker = err.marker();
-            yaml::Refusal {
-                line: marker.line(),
-                column: marker.col() + 1,
-                message: err.info().to_string(),
-                kind: yaml::Refused::Syntax,
-            }
-        }),
-        yaml::FirstPass::Reload(prepared) => {
-            let refusal = |err: &saphyr_parser::ScanError| {
-                let marker = prepared.original(err.marker());
-                yaml::Refusal {
-                    line: marker.line(),
-                    column: marker.col() + 1,
-                    message: err.info().to_string(),
-                    kind: yaml::Refused::Syntax,
-                }
-            };
-            let load = || {
-                // The first document (`prepare` has refused a second), its
-                // scalars as libyaml reads them, decided as saphyr's loader
-                // decides but without its tree (`appdata`).
-                let mut reader = appdata::Reader::default();
-                prepared.load(&mut reader).map_err(|err| refusal(&err))?;
-                reader.finish().map_err(|err| refusal(&err))
-            };
-            yaml::with_stack(prepared.depth(), load).unwrap_or_else(|err| {
-                Err(yaml::Refusal {
-                    line: 1,
-                    column: 1,
-                    message: format!("can't start the YAML reader's thread: {err}"),
-                    kind: yaml::Refused::Syntax,
-                })
-            })
+    let (prepared, reader) = yaml::prepare_into(text, appdata::Reader::default())?;
+    let refusal = |err: &saphyr_parser::ScanError| {
+        let marker = prepared.original(err.marker());
+        yaml::Refusal {
+            line: marker.line(),
+            column: marker.col() + 1,
+            message: err.info().to_string(),
+            kind: yaml::Refused::Syntax,
         }
+    };
+    if let Some(reader) = reader {
+        return reader.finish().map_err(|err| refusal(&err));
     }
+    let load = || {
+        // The first document (`prepare` has refused a second), its
+        // scalars as libyaml reads them, decided as saphyr's loader
+        // decides but without its tree (`appdata`).
+        let mut reader = appdata::Reader::default();
+        prepared.load(&mut reader).map_err(|err| refusal(&err))?;
+        reader.finish().map_err(|err| refusal(&err))
+    };
+    yaml::with_stack(prepared.depth(), load).unwrap_or_else(|err| {
+        Err(yaml::Refusal {
+            line: 1,
+            column: 1,
+            message: format!("can't start the YAML reader's thread: {err}"),
+            kind: yaml::Refused::Syntax,
+        })
+    })
 }
 
 /// sb's config file under the appdata path.

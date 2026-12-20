@@ -19,6 +19,7 @@ use saphyr_parser::Event;
 use sb_cli_core::config::yaml;
 
 use crate::issue::Issue;
+use crate::parse::Parse;
 
 /// The file's name, as its YAML issues name it.
 const FILE: &str = "saltbox_role.yml";
@@ -257,17 +258,25 @@ pub fn read(path: &Path, role: &str, place: Place) -> Result<Metadata, String> {
         Ok(None) => return Err("there's no metadata file".to_string()),
         Err(err) => return Err(format!("it can't be read: {err}")),
     };
-    let prepared = crate::parse::prepare(FILE, &text).map_err(|issues| not_yaml(&issues))?;
+    let mut refused = Refused(None);
+    let Parse { prepared, loaded } =
+        crate::parse::read_observing(FILE, &text, |event| refused.record(event))
+            .map_err(|issues| not_yaml(&issues))?;
     yaml::with_stack(prepared.depth(), || {
-        let mut refused = Refused(None);
-        let root = crate::parse::load_observing(FILE, &prepared, |event| refused.record(event))
+        let root = loaded
+            .unwrap_or_else(|| {
+                // That pass wasn't the document's: its events don't count.
+                refused = Refused(None);
+                crate::parse::load_observing(FILE, &prepared, |event| refused.record(event))
+            })
             .map_err(|issues| not_yaml(&issues))?;
         // The version first, so a newer format reads as one.
-        version(field(&mapping(&root, "")?, "schema"))?;
+        let fields = mapping(&root, "")?;
+        version(field(&fields, "schema"))?;
         if let Some(what) = refused.0 {
             return Err(format!("it has {what}"));
         }
-        decode(&root, role, place)
+        decode(&fields, role, place)
     })
     .unwrap_or_else(|err| Err(format!("its reader couldn't start: {err}")))
 }
@@ -302,14 +311,16 @@ fn not_yaml(issues: &[Issue]) -> String {
     format!("it isn't YAML Ansible accepts: {first}")
 }
 
-/// The root mapping of `role`'s file as schema 1, its `schema:` read
-/// first.
-fn decode(root: &MarkedYamlOwned, role: &str, place: Place) -> Result<Metadata, String> {
-    let fields = mapping(root, "")?;
-    let field = |key: &str| field(&fields, key);
-    version(field("schema"))?;
+/// The `fields` of the root mapping of `role`'s file as schema 1, their
+/// `schema:` checked already ([`version`]).
+fn decode(
+    fields: &[(String, &MarkedYamlOwned)],
+    role: &str,
+    place: Place,
+) -> Result<Metadata, String> {
+    let field = |key: &str| field(fields, key);
     known(
-        &fields,
+        fields,
         "",
         &["schema", "instances", "paths", "renamed_from", "retired"],
     )?;

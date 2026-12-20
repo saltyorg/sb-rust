@@ -421,14 +421,16 @@ fn one_pass_answers_as_the_two_did() {
         "- a\nb: c\n",
         deep.as_str(),
     ];
-    let as_is = Prepared::as_written(String::new());
+    let as_is = Prepared::identity();
     let one_pass = |text: &str| {
-        let mut none: Option<NoopReceiver> = None;
-        let (parses, streamed) = read_as_written(text, &as_is, &mut none);
+        let (parses, streamed) = read_as_written(text, &as_is, &mut None);
         (parses, streamed.map_err(|stop| stop.refusal(&as_is)))
     };
     for text in cases {
-        let written = Prepared::as_written(text.to_string());
+        let written = Prepared {
+            text: text.to_string(),
+            ..Prepared::identity()
+        };
         let shown = &text[..text.len().min(40)];
         assert_eq!(
             one_pass(text),
@@ -614,21 +616,86 @@ fn no_short_input_panics() {
     }
 }
 
-/// The scan's tracking, edge by edge: each case reads differently if
-/// one rule slips (found by mutation testing).
+/// The events a receiver is fed, as text.
+#[derive(Default)]
+struct Seen(Vec<String>);
+
+impl<'input> SpannedEventReceiver<'input> for Seen {
+    fn on_event(&mut self, event: Event<'input>, span: Span) {
+        // The end of the stream is no part of the document: `Parser::load`
+        // stops before it.
+        if event != Event::StreamEnd {
+            self.0.push(format!("{event:?} {span:?}"));
+        }
+    }
+}
+
+/// What [`prepare_into`] gives `text`'s receiver, checked: none, or the
+/// events the prepared text gives when it is loaded.
+fn fed_whole(text: &str) -> bool {
+    let (prepared, seen) = prepare_into(text, Seen::default()).expect("prepared");
+    let alone = prepare(text).expect("prepared");
+    assert_eq!(prepared.text(), alone.text());
+    assert_eq!(prepared.depth(), alone.depth());
+    assert_eq!(prepared.self_alias(), alone.self_alias());
+    let Some(seen) = seen else {
+        return false;
+    };
+    let mut raw = Seen::default();
+    prepared.load_raw(&mut raw).expect("loads");
+    assert_eq!(seen.0, raw.0, "{text:?}");
+    let mut libyaml = Seen::default();
+    prepared.load(&mut libyaml).expect("loads");
+    assert_eq!(
+        seen.0, libyaml.0,
+        "{text:?}: a scalar libyaml reads otherwise"
+    );
+    true
+}
+
 #[test]
-fn prepare_into_loads_shallow_and_reloads_past_shallow() {
+fn a_text_read_as_written_is_fed_whole() {
+    for text in [
+        "",
+        "# a comment\n",
+        "a: 1\nb: [x, {c: 'd'}]\n",
+        "--- |\n  x\n...\n",
+        "\u{feff}a: &x 1\nb: *x\n",
+        "a: |\n  kept\n",
+        "a: |-\n  stripped",
+    ] {
+        assert!(fed_whole(text), "{text:?}");
+    }
+}
+
+/// A padded line, where saphyr refuses the text as written, and a
+/// top-level block scalar a comment ended, where saphyr reads on.
+#[test]
+fn a_rewritten_text_is_not_fed() {
+    for text in ["a: [1,\n2]\n", "b: 1\na: 'x\ny'\n", "|\n# a comment\n"] {
+        let (prepared, _) = prepare_into(text, Seen::default()).expect("prepared");
+        assert_ne!(prepared.text(), text);
+        assert!(!fed_whole(text), "{text:?}");
+    }
+}
+
+/// The scalar libyaml ends with no line break, where saphyr adds one.
+#[test]
+fn a_text_ending_in_a_trimmed_block_scalar_is_not_fed() {
+    for text in ["a: |\n  x", "a: >+\n  x"] {
+        assert!(!fed_whole(text), "{text:?}");
+    }
+}
+
+#[test]
+fn a_text_nested_past_shallow_is_not_fed() {
     let block_seq = |depth: usize| format!("{}x\n", "- ".repeat(depth));
-    assert!(matches!(
-        prepare_into(&block_seq(SHALLOW), Some(NoopReceiver)).expect("shallow"),
-        FirstPass::Loaded(_)
-    ));
-    assert!(matches!(
-        prepare_into(&block_seq(SHALLOW + 1), Some(NoopReceiver)).expect("past shallow"),
-        FirstPass::Reload(_)
-    ));
-    // Alias whose combined depth stays at SHALLOW loads inline; one level
-    // deeper drops the inline receiver and falls back to Reload.
+    assert!(fed_whole(&block_seq(SHALLOW)));
+    let (deep, seen) = prepare_into(&block_seq(SHALLOW + 1), Seen::default()).expect("prepared");
+    assert_eq!(deep.depth(), SHALLOW + 1);
+    assert!(seen.is_none());
+    // An alias counts as what it copies: the receiver is dropped before it
+    // is fed one that would go past.
     let anchor_seq = |depth: usize| {
         use std::fmt::Write as _;
         let mut s = String::from("a: &a\n");
@@ -637,18 +704,34 @@ fn prepare_into_loads_shallow_and_reloads_past_shallow() {
         }
         s
     };
-    let at_shallow = format!("{}b:\n  c: *a\n", anchor_seq(SHALLOW - 2));
-    assert!(matches!(
-        prepare_into(&at_shallow, Some(NoopReceiver)).expect("alias at shallow"),
-        FirstPass::Loaded(_)
-    ));
-    let past_shallow = format!("{}b:\n  c: *a\n", anchor_seq(SHALLOW - 1));
-    assert!(matches!(
-        prepare_into(&past_shallow, Some(NoopReceiver)).expect("alias past shallow"),
-        FirstPass::Reload(_)
-    ));
+    assert!(fed_whole(&format!(
+        "{}b:\n  c: *a\n",
+        anchor_seq(SHALLOW - 2)
+    )));
+    let past = format!("{}b:\n  c: *a\n", anchor_seq(SHALLOW - 1));
+    let (_, seen) = prepare_into(&past, Seen::default()).expect("prepared");
+    assert!(seen.is_none());
 }
 
+/// What the pass refuses comes first, whatever the receiver has seen.
+#[test]
+fn a_refused_text_gives_prepares_refusal() {
+    for text in [
+        "a: 1\na: 2\n--- b\n",
+        "a: 1\na: 2\n\tb: 3\n",
+        "a: !!int x\nb: [\n",
+    ] {
+        assert_eq!(
+            prepare_into(text, Seen::default()).map(|_| ()),
+            prepare(text).map(|_| ()),
+            "{text:?}"
+        );
+        assert!(prepare(text).is_err(), "{text:?}");
+    }
+}
+
+/// The scan's tracking, edge by edge: each case reads differently if
+/// one rule slips (found by mutation testing).
 #[test]
 fn the_tracking_holds_at_its_edges() {
     let indent = "a tab in the indentation (YAML indents with spaces)";

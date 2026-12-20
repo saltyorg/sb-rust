@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sb_cli_core::cancel::CancellationToken;
-use sb_cli_core::config::{read_inventory, read_small, yaml};
+use sb_cli_core::config::{read_inventory, read_small};
 use sb_cli_core::exit::Exit;
 use sb_term_ui::{Labels, Runner, Step};
 
@@ -19,7 +19,7 @@ use crate::defaults::Root;
 use crate::dockerhub;
 use crate::http::Http;
 use crate::issue::{Issue, escape_controls};
-use crate::parse;
+use crate::parse::{self, Parse};
 use crate::rules::{self, Login, Report, Request};
 use crate::schema::{self, SchemaError, Validator};
 use crate::tree::{self, Tree};
@@ -605,20 +605,13 @@ pub fn check_file(settings: &Settings, file: File) -> Result<Checked, FileError>
     check_file_parsed(settings, file, None)
 }
 
-/// A text as [`parse_and_check`] parses it: through the pre-pass and,
-/// where the caller's stack holds its tree (`yaml::SHALLOW`), loaded.
-pub(crate) struct Parse {
-    pub(crate) prepared: Result<yaml::Prepared, Vec<Issue>>,
-    /// `parse::load`'s answer; none when the tree is deeper.
-    pub(crate) loaded: Option<Result<saphyr::MarkedYamlOwned, Vec<Issue>>>,
-}
-
-/// A file's text and its [`Parse`]: motd.yml's migration hands its parse
-/// of a file it keeps to the file's check ([`check_file_parsed`]), which
-/// reads the file again and uses it when the text is the same.
+/// A file's text and its parse, or the pre-pass's refusal: motd.yml's
+/// migration hands its parse of a file it keeps to the file's check
+/// ([`check_file_parsed`]), which reads the file again and uses it when
+/// the text is the same.
 pub(crate) struct Parsed {
     pub(crate) text: String,
-    pub(crate) parse: Parse,
+    pub(crate) parse: Result<Parse, Vec<Issue>>,
 }
 
 /// `file`'s text, read as cli-core reads Saltbox's files (capped at
@@ -657,32 +650,22 @@ fn read_text(settings: &Settings, file: File) -> Result<String, FileError> {
 /// [`FileError`]: the file isn't there or can't be read.
 pub fn read_file(settings: &Settings, file: File) -> Result<Checked, FileError> {
     let text = read_text(settings, file)?;
-    let issues = |issues| Checked {
-        report: Report {
-            issues,
-            ..Report::default()
-        },
-        tree: None,
-        notices: Vec::new(),
-    };
-    let checked = match parse::prepare(file.path, &text) {
-        Err(found) => issues(found),
-        Ok(prepared) => {
+    let checked = match parse::read(file.path, &text) {
+        Err(found) => treeless(found),
+        Ok(parse) => {
             let no_schema = schema::Rules::new();
-            let built = yaml::with_stack(prepared.depth(), || {
-                let root = parse::load(file.path, &prepared)?;
-                tree::build(file.path, &root, &rules::secret_paths(&no_schema)).map(Tree::new)
-            })
-            .map_err(|err| {
-                FileError::Read(format!("can't start the YAML reader's thread: {err}"))
-            })?;
+            let built = parse
+                .with_root(file.path, |root| {
+                    tree::build(file.path, &root?, &rules::secret_paths(&no_schema)).map(Tree::new)
+                })
+                .map_err(|err| no_reader(&err))?;
             match built {
                 Ok(tree) => Checked {
                     report: Report::default(),
                     tree: Some(tree),
                     notices: Vec::new(),
                 },
-                Err(found) => issues(found),
+                Err(found) => treeless(found),
             }
         }
     };
@@ -692,6 +675,11 @@ pub fn read_file(settings: &Settings, file: File) -> Result<Checked, FileError> 
         "config file read without its schema"
     );
     Ok(checked)
+}
+
+/// The failure of a deep file whose reader's thread couldn't start.
+fn no_reader(err: &std::io::Error) -> FileError {
+    FileError::Read(format!("can't start the YAML reader's thread: {err}"))
 }
 
 /// [`check_file`], with `parsed` used instead of a parse of its own when
@@ -748,18 +736,26 @@ fn check_file_quiet(
         }
         None => None,
     };
-    let mut checked = match parsed {
-        Some(parsed) if parsed.text == text => check_parsed(
-            settings,
-            file,
-            parsed.parse.prepared,
-            parsed.parse.loaded,
-            rules.as_ref(),
-        )?,
+    let mut checked = match (parsed, &rules) {
+        (Some(parsed), Some(rules)) if parsed.text == text => {
+            check_parsed(settings, file, parsed.parse, rules)?
+        }
         _ => parse_and_check(settings, file, &text, rules.as_ref())?,
     };
     checked.notices = notices;
     Ok(checked)
+}
+
+/// A file's check that found `issues` and kept no tree.
+fn treeless(issues: Vec<Issue>) -> Checked {
+    Checked {
+        report: Report {
+            issues,
+            ..Report::default()
+        },
+        tree: None,
+        notices: Vec::new(),
+    }
 }
 
 /// `text`, `file`'s, parsed and checked against `rules` (none: duplicate
@@ -771,77 +767,57 @@ pub(crate) fn parse_and_check(
     text: &str,
     rules: Option<&schema::Rules>,
 ) -> Result<Checked, FileError> {
-    check_parsed(settings, file, parse::prepare(file.path, text), None, rules)
+    if let Some(rules) = rules {
+        return check_parsed(settings, file, parse::read(file.path, text), rules);
+    }
+    // A file with no schema needs the load's verdict, not its tree (the
+    // inventory's tree was its peak memory, performance round 5).
+    let keyed = match parse::check(file.path, text).map_err(|err| no_reader(&err))? {
+        Ok(keyed) => keyed,
+        Err(issues) => return Ok(treeless(issues)),
+    };
+    let mut checked = treeless(Vec::new());
+    if file.path == INVENTORY {
+        // Its renamed and ignored variables, which the roles' metadata
+        // names (the config spec, decision 13).
+        let found = crate::roles::outdated::check(
+            &settings.root,
+            settings.sandbox_var.clone(),
+            file.path,
+            &keyed,
+        );
+        checked.report.issues = found.issues;
+        checked.report.warnings = found.warnings;
+    }
+    Ok(checked)
 }
 
-/// [`parse_and_check`] from the text's pre-pass, `prepared`, and its
-/// load when made already.
+/// [`parse_and_check`] against `rules`, from the text's parse.
 fn check_parsed(
     settings: &Settings,
     file: File,
-    prepared: Result<yaml::Prepared, Vec<Issue>>,
-    loaded: Option<Result<saphyr::MarkedYamlOwned, Vec<Issue>>>,
-    rules: Option<&schema::Rules>,
+    parse: Result<Parse, Vec<Issue>>,
+    rules: &schema::Rules,
 ) -> Result<Checked, FileError> {
-    let only = |issues: Vec<Issue>| Checked {
-        report: Report {
-            issues,
-            ..Report::default()
-        },
-        tree: None,
-        notices: Vec::new(),
-    };
-    let prepared = match prepared {
-        Ok(prepared) => prepared,
-        Err(issues) => return Ok(only(issues)),
+    let parse = match parse {
+        Ok(parse) => parse,
+        Err(issues) => return Ok(treeless(issues)),
     };
     let validators = Saltbox::with_zoneinfo(settings.zoneinfo.clone());
-    let checked = yaml::with_stack(prepared.depth(), || {
-        // A file with no schema needs the load's verdict, not its tree
-        // (the inventory's tree was its peak memory, performance round 5).
-        let Some(rules) = rules else {
-            match loaded {
-                Some(loaded) => drop(loaded?),
-                None => parse::check(file.path, &prepared)?,
-            }
-            return Ok(None);
-        };
-        let root = match loaded {
-            Some(loaded) => loaded?,
-            None => parse::load(file.path, &prepared)?,
-        };
-        let tree = tree::build(file.path, &root, &rules::secret_paths(rules))?;
-        let report = rules::validate(file.path, &tree, rules, &validators);
-        Ok(Some((report, Tree::new(tree))))
-    })
-    .map_err(|err| FileError::Read(format!("can't start the YAML reader's thread: {err}")))?;
+    let checked = parse
+        .with_root(file.path, |root| {
+            let tree = tree::build(file.path, &root?, &rules::secret_paths(rules))?;
+            let report = rules::validate(file.path, &tree, rules, &validators);
+            Ok((report, Tree::new(tree)))
+        })
+        .map_err(|err| no_reader(&err))?;
     Ok(match checked {
-        Ok(Some((report, tree))) => Checked {
+        Ok((report, tree)) => Checked {
             report,
             tree: Some(tree),
             notices: Vec::new(),
         },
-        // The inventory: its renamed and ignored variables, which the
-        // roles' metadata names (the config spec, decision 13).
-        Ok(None) if file.path == INVENTORY => {
-            let found = crate::roles::outdated::check(
-                &settings.root,
-                settings.sandbox_var.clone(),
-                file.path,
-                &prepared,
-            );
-            Checked {
-                report: Report {
-                    issues: found.issues,
-                    warnings: found.warnings,
-                    ..Report::default()
-                },
-                tree: None,
-                notices: Vec::new(),
-            }
-        }
-        Ok(None) => only(Vec::new()),
-        Err(issues) => only(issues),
+        Err(issues) => treeless(issues),
     })
 }
 

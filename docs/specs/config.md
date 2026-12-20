@@ -305,9 +305,15 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   libyaml's, Ansible's parser: cli-core's YAML pre-pass rewrites the text
   before saphyr reads it, for validate-config and the inventory read
   alike ([ADR-022](../decisions/ADR-022-yaml-pre-pass.md); the hardening
-  plan's decision 28). What Ansible's loader refuses, sb refuses before
-  its own rules (decision 38): a second document or content after the
-  first one's end, a `:` with no key, an anchor defined twice, a
+  plan's decision 28). A file is parsed once: the pre-pass's own parse
+  of the text as written feeds the duplicate-key check and the loader,
+  and only a text that parse can't stand for is parsed again: one
+  rewritten, ending in the block scalar below, or nested past 256 levels,
+  and a localhost.yml with an alias or a tag on its root (ADR-022;
+  *amended 2026-12-20*; the refusals keep their order). What Ansible's
+  loader refuses, sb refuses before its own rules (decision 38): a
+  second document or content after the first one's end, a `:` with no
+  key, an anchor defined twice, a
   collection as a mapping key, a tag Ansible's loader has no constructor
   for (`!custom`; it takes the YAML types' tags and its own `!unsafe` and
   `!vault`, which sb reads as their strings, as yaml.v3 does; but not on
@@ -337,11 +343,11 @@ pass; and confirms that their Cloudflare and Docker Hub credentials work.
   build's byte order mark follow-up.* Merge keys (`<<`) aren't followed
   (saphyr doesn't; yaml.v3 does), so a `<<` key is an unknown field: a
   difference, below.
-- **Duplicate keys:** a pass over the parser's events runs first and
-  reports every duplicate in the file, each with its key path and its
-  position and the first one's (*amended by the module build's
-  duplicate-key follow-up*: with every earlier one listed, the report
-  of a key repeated N times grew as N²). A file with duplicates is not
+- **Duplicate keys:** a check on the parser's events comes before the
+  loader's answer and reports every duplicate in the file, each with its
+  key path and its position and the first one's (*amended by the module
+  build's duplicate-key follow-up*: with every earlier one listed, the
+  report of a key repeated N times grew as N²). A file with duplicates is not
   schema-validated further (sb-go's decode fails there too); its
   duplicates are its issues. So too a value that can't be decoded as its
   tag, as yaml.v3 decodes it (`!!int 1:30`, which Ansible reads as 90;
@@ -696,8 +702,8 @@ on `sb-config`).
 
 - saphyr 0.4.1 (0.3.3 when specified; amended 2026-12-15) `MarkedYaml`
   for the config files (positions on every node; already in sb for the
-  inventory) and saphyr-parser's events for the duplicate-key pass, both
-  on cli-core's pre-passed text (ADR-022; no dependency); the schema
+  inventory) and saphyr-parser's events for the duplicate-key check, both
+  from cli-core's pre-pass (ADR-022; no dependency); the schema
   files read into serde's derived rules (typed, `deny_unknown_fields`)
   by sb's own deserializer over saphyr-parser's events, cli-core's
   pre-pass used only for a text saphyr refuses as written (decision 12,

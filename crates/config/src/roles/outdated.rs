@@ -15,21 +15,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use saphyr_parser::{Event, Parser};
-use sb_cli_core::config::yaml::Prepared;
-
 use super::metadata::{Instances, Metadata, is_role_name};
 use super::{Resolver, Roles, SALTBOX_DIRECTORIES, SANDBOX_DIRECTORIES};
 use crate::issue::Issue;
-
-/// A top-level key of the file: its name and its 1-based position as
-/// written.
-#[derive(Debug, PartialEq, Eq)]
-struct Key {
-    name: String,
-    line: usize,
-    column: usize,
-}
+use crate::parse::{Keyed, TopKey};
 
 /// What a key of `localhost.yml` is to a role.
 #[derive(Debug)]
@@ -57,17 +46,18 @@ pub(crate) struct Found {
 type Read<'r> = (&'r Roles, String, Rc<Metadata>);
 
 /// The findings for `localhost.yml` (`file`, relative to the Saltbox root
-/// `root`), whose pre-pass is `prepared` and whose duplicate keys and
-/// syntax were checked already; Sandbox's roles are at `sandbox_var`
-/// (`SB_SANDBOX_DIR`'s value) when set and not empty, else under the
-/// inventory's appdata path. The file's keys are read only when some
-/// role has metadata, and its values (the resolver's instances) only when
-/// it sets a `_paths_folder` key no old name covers.
+/// `root`), which `parse::check` has read and found nothing wrong with;
+/// Sandbox's roles are at `sandbox_var` (`SB_SANDBOX_DIR`'s value) when set
+/// and not empty, else under the inventory's appdata path. The file's
+/// values (the resolver's instances) are read only when it sets a
+/// `_paths_folder` key no old name covers. A key behind an alias or a merge
+/// key (`<<`) isn't seen; Saltbox's inventory uses neither (cli-core's
+/// `appdata_path`).
 pub(crate) fn check(
     root: &Path,
     sandbox_var: Option<OsString>,
     file: &str,
-    prepared: &Prepared,
+    Keyed { prepared, keys }: &Keyed,
 ) -> Found {
     let saltbox = Roles::saltbox(root);
     let sandbox_root = sb_cli_core::config::sandbox_dir_or(sandbox_var, || {
@@ -100,7 +90,6 @@ pub(crate) fn check(
     if read.is_empty() {
         return Found::default();
     }
-    let keys = top_level_keys(prepared);
     let mut findings = renamed(&read);
     if keys
         .iter()
@@ -108,7 +97,7 @@ pub(crate) fn check(
     {
         folders(&read, &Resolver::new(root), &mut findings);
     }
-    reported(&findings, file, &keys)
+    reported(&findings, file, keys)
 }
 
 /// Each old name a role's `renamed_from` lists, the first role's winning.
@@ -173,7 +162,7 @@ fn forms(instance: &str) -> Vec<String> {
 
 /// `keys` (the file's top-level keys) that `findings` has, as issues and
 /// warnings, in the file's order.
-fn reported(findings: &HashMap<String, Finding>, file: &str, keys: &[Key]) -> Found {
+fn reported(findings: &HashMap<String, Finding>, file: &str, keys: &[TopKey]) -> Found {
     let mut found = Found::default();
     for key in keys {
         let Some(finding) = findings.get(&key.name) else {
@@ -242,57 +231,6 @@ fn role_files(repository: &Path, directories: &[&str]) -> BTreeMap<String, Optio
         }
     }
     found
-}
-
-/// The root mapping's scalar keys with their positions (1-based line and
-/// column, in the file as written), from saphyr-parser's events
-/// (<https://docs.rs/saphyr-parser/0.3.3/saphyr_parser/struct.Parser.html>,
-/// its `Iterator` of events and spans): no tree is built (the
-/// inventory's tree was the step's peak memory). Why not `parse.rs`'s
-/// duplicate-key walk, which sees the same keys: it doesn't run when the
-/// step was handed a loaded tree, and this pass runs only when some
-/// role has metadata. A key behind an alias or a merge key (`<<`) isn't
-/// read; Saltbox's inventory uses neither (cli-core's `appdata_path`).
-/// The pre-pass refuses a second document, so the stream holds one.
-fn top_level_keys(prepared: &Prepared) -> Vec<Key> {
-    let mut keys = Vec::new();
-    let mut depth = 0usize;
-    let mut mapping = false;
-    let mut expect_key = false;
-    for event in Parser::new_from_str(prepared.text()) {
-        let Ok((event, span)) = event else {
-            break;
-        };
-        match event {
-            Event::MappingStart(..) | Event::SequenceStart(..) => {
-                if depth == 1 {
-                    expect_key = !expect_key;
-                }
-                if depth == 0 {
-                    mapping = matches!(event, Event::MappingStart(..));
-                    expect_key = true;
-                }
-                depth += 1;
-            }
-            Event::MappingEnd | Event::SequenceEnd => depth = depth.saturating_sub(1),
-            // Each node directly in the root mapping is a key, then a
-            // value, in turn: a collection there toggles at its start.
-            Event::Scalar(text, ..) if depth == 1 => {
-                if mapping && expect_key {
-                    let start = prepared.original(&span.start);
-                    keys.push(Key {
-                        name: text.to_string(),
-                        line: start.line(),
-                        column: start.col() + 1,
-                    });
-                }
-                expect_key = !expect_key;
-            }
-            Event::Alias(_) if depth == 1 => expect_key = !expect_key,
-            _ => {}
-        }
-    }
-    keys
 }
 
 #[cfg(test)]
