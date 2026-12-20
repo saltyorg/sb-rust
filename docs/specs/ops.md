@@ -3035,10 +3035,14 @@ its error text.
 **Repo spec (2026-11-18, `announcements preview`):** `Repo::file_at(ref,
 path)`, a local read: `git rev-parse --verify --quiet <ref>^{commit}`
 (a ref starting with `-` refused first, as branch names are), `git
-ls-tree <commit> -- <path>`, then `git cat-file -s` and `git cat-file
-blob <commit>:<path>`, each within 10 s; the file's text, `None` when
-the commit has no blob at the path, held to 1 MiB and UTF-8 (exec's
-lossy capture: a U+FFFD counts as not UTF-8); `RepoError::Ref` (`'<ref>'
+ls-tree -l <commit> -- <path>` (the blob and its size; *amended
+2026-12-20:* a `git cat-file -s` gave the size before), then `git
+cat-file blob <commit>:<path>`, each within 10 s; the file's text, `None`
+when the commit has no blob at the path, held to 1 MiB and UTF-8 (exec's
+lossy capture: a U+FFFD counts as not UTF-8). `ls-tree -l` prints `BAD`
+for the size of a missing or damaged object and exits 0
+(`docs/platform-notes/git-ls-tree.md`): that is git's error, from
+`cat-file blob`, never `None`; `RepoError::Ref` (`'<ref>'
 isn't a commit in <path>`) when `rev-parse` exits 1, and git's own error
 for any other failure (no repository, its dubious-ownership refusal).
 

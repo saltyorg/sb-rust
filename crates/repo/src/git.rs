@@ -195,8 +195,8 @@ impl Repo {
     /// ops' `announcements preview`): `git rev-parse --verify --quiet
     /// <ref>^{commit}` (why not `--end-of-options`: a ref starting with `-`
     /// is refused first, as branch names are, repo decision 3), then `git
-    /// ls-tree` for the path (a blob, or none: a directory or a submodule
-    /// there is no file), `git cat-file -s` and `git cat-file blob` of
+    /// ls-tree -l` for the path (a blob and its size, or none: a directory
+    /// or a submodule there is no file) and `git cat-file blob` of
     /// `<commit>:<path>`, each a local read within 10 s. `None` when that
     /// commit has no such file. The text is held to cli-core's rules for
     /// a small file: at most [`MAX_FILE_BYTES`], UTF-8. exec's capture
@@ -219,29 +219,29 @@ impl Repo {
         let commit = self.commit(reference, token).await?;
         let object = format!("{commit}:{path}");
         // Whether the commit has the file: `ls-tree` lists the path, a
-        // blob, or nothing (exit 0 either way); then `cat-file` failing is
-        // git's failure, never "no file".
+        // blob, or nothing (exit 0 either way), with `-l` the blob's size
+        // too (<https://git-scm.com/docs/git-ls-tree#_output_format>); then
+        // `cat-file` failing is git's failure, never "no file".
         let cmd = self
             .git()
             .arg("ls-tree")
+            .arg("-l")
             .shown_value(&commit)
             .arg("--")
             .shown_value(path);
         let listed = self.read(cmd, token).await?;
         let listed = checked(listed, RepoError::Git)?;
-        let blob = listed.stdout.split_whitespace().nth(1) == Some("blob");
-        if !blob {
+        // `<mode> blob <object> <size>\t<path>`.
+        let mut fields = listed.stdout.split_whitespace().skip(1);
+        if fields.next() != Some("blob") {
             return Ok(None);
         }
         let shown = format!("{reference}:{path}");
-        let cmd = self.git().arg("cat-file").arg("-s").shown_value(&object);
-        let size = self.read(cmd, token).await?;
-        let size = checked(size, RepoError::Git)?;
-        let size: usize =
-            size.stdout.trim().parse().map_err(|_| {
-                RepoError::Git(format!("git cat-file -s {shown}: {:?}", size.stdout))
-            })?;
-        if size > MAX_FILE_BYTES {
+        // `BAD` for an object that is missing or damaged, still with exit 0
+        // (docs/platform-notes/git-ls-tree.md): `cat-file` then says what
+        // is wrong with it.
+        let size: Option<usize> = fields.nth(1).and_then(|size| size.parse().ok());
+        if size.is_some_and(|size| size > MAX_FILE_BYTES) {
             return Err(RepoError::Blob(format!(
                 "{shown} is bigger than {MAX_FILE_BYTES} bytes"
             )));
@@ -249,6 +249,12 @@ impl Repo {
         let cmd = self.git().arg("cat-file").arg("blob").shown_value(&object);
         let blob = self.read(cmd, token).await?;
         let blob = checked(blob, RepoError::Git)?;
+        let Some(size) = size else {
+            return Err(RepoError::Git(format!(
+                "git ls-tree -l {shown}: {:?}",
+                listed.stdout
+            )));
+        };
         if blob.stdout.len() != size || blob.stdout.contains('\u{fffd}') {
             return Err(RepoError::Blob(format!("{shown} isn't UTF-8")));
         }

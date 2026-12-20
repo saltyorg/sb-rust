@@ -186,13 +186,13 @@ fn git_that(path: &Path, when: &str, then: &str) -> std::path::PathBuf {
 
 /// git failing at any step after the ref is known is git's failure, its
 /// words kept, never "no file"; a size git gives that isn't a number is
-/// named with the object.
+/// named with the object, though git then reads the blob.
 #[tokio::test]
 async fn a_failing_step_is_gits_error_never_no_file() {
     let dir = fixture();
     let bin = tempfile::tempdir().expect("bin");
     let refused = "echo 'fatal: refused' >&2; exit 1";
-    let steps = ["ls-tree*", "\"cat-file -s\"*", "\"cat-file blob\"*"];
+    let steps = ["ls-tree*", "\"cat-file blob\"*"];
     for (n, when) in steps.into_iter().enumerate() {
         let git = git_that(&bin.path().join(format!("git-{n}")), when, refused);
         let repo = Repo::open("Saltbox", dir.path())
@@ -209,8 +209,8 @@ async fn a_failing_step_is_gits_error_never_no_file() {
         .expect("open")
         .with_git(git_that(
             &bin.path().join("git-size"),
-            "\"cat-file -s\"*",
-            "echo many; exit 0",
+            "ls-tree*",
+            "printf '100644 blob 0123abcd     BAD\\tannouncements.yml\\n'; exit 0",
         ));
     let err = repo
         .file_at("HEAD", "announcements.yml", &token())
@@ -218,6 +218,37 @@ async fn a_failing_step_is_gits_error_never_no_file() {
         .expect_err("not a size");
     assert_eq!(
         err.to_string(),
-        "git cat-file -s HEAD:announcements.yml: \"many\\n\""
+        "git ls-tree -l HEAD:announcements.yml: \
+         \"100644 blob 0123abcd     BAD\\tannouncements.yml\\n\""
     );
+}
+
+/// The file listed in the commit, its object missing or damaged: git's
+/// own error, never "no file". `ls-tree -l` itself ends well then, with
+/// `BAD` for the size.
+#[tokio::test]
+async fn a_missing_or_damaged_object_is_gits_error_never_no_file() {
+    for damaged in [false, true] {
+        let dir = fixture();
+        let work = dir.path();
+        let out = common::isolate(&mut Command::new("git"))
+            .args(["rev-parse", "HEAD:announcements.yml"])
+            .current_dir(work)
+            .output()
+            .expect("run git");
+        let id = String::from_utf8(out.stdout).expect("an object id");
+        let (shard, rest) = id.trim().split_at(2);
+        let object = work.join(".git/objects").join(shard).join(rest);
+        std::fs::remove_file(&object).expect("the blob, loose");
+        if damaged {
+            std::fs::write(&object, "not an object").expect("damaged");
+        }
+        let bin = tempfile::tempdir().expect("bin");
+        let err = open(work, bin.path())
+            .file_at("HEAD", "announcements.yml", &token())
+            .await
+            .expect_err("no blob");
+        assert!(matches!(err, RepoError::Git(_)), "{err:?}");
+        assert!(err.to_string().contains("exited with code 128"), "{err}");
+    }
 }
