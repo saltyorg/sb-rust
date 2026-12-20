@@ -8,7 +8,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sb_host::journal::testing::crafted::{self, Format, H_ARENA_SIZE, H_N_ENTRIES, boot_file_in};
+use sb_host::journal::testing::crafted::{
+    self, Format, H_ARENA_SIZE, H_N_ENTRIES, O_SIZE, boot_file_in,
+};
 use sb_host::journal::testing::follow_slot::{self, Slot};
 use sb_host::journal::{FieldName, Release, Source};
 use tokio::sync::Notify;
@@ -1260,4 +1262,44 @@ async fn a_page_around_an_entry_near_the_end_is_followed_from_its_end() {
     v.quiet().await;
     file.grow(6);
     assert_eq!(v.followed(1).await, ["m5"]);
+}
+
+/// A jump's halves are one page in the log's order, then each half's read
+/// errors as a notice of its own, the older half's first, whichever half
+/// was read first.
+#[tokio::test]
+async fn a_page_around_an_entry_gives_the_older_halfs_errors_first() {
+    let (_t, whole) = journal_of(10);
+    let by = by_position(&whole, 10);
+    let at = by
+        .iter()
+        .find(|(_, m)| m.as_str() == "m5")
+        .map(|(p, _)| p.clone())
+        .expect("m5");
+    let (mut c, l) = crafted::journal(10);
+    for message in [l.messages[2], l.messages[7]] {
+        c.set(message + O_SIZE, 1 << 40);
+    }
+    let t = c.file();
+    let mut v = Viewer::on(
+        files(&release("24.04"), &[t.path()]),
+        every_entry(),
+        small(20),
+    );
+    let around = v.page(Request::Around(at)).await;
+    assert_eq!(
+        around.messages,
+        ["m0", "m1", "m3", "m4", "m5", "m6", "m8", "m9"]
+    );
+    for message in [l.messages[2], l.messages[7]] {
+        let Event::Notice(Notice::ReadErrors { first, others }) = v.next().await else {
+            panic!("a notice for each half")
+        };
+        assert!(
+            first.contains(&format!("object {message:#x} has a bad size")),
+            "{first}"
+        );
+        assert_eq!(others, 0);
+    }
+    v.quiet().await;
 }

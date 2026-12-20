@@ -433,22 +433,24 @@ impl Adapter {
         let started = Instant::now();
         let at_or_before = self.settings.page / 2 + 1;
         let after_n = self.settings.page.saturating_sub(at_or_before);
-        let before = journal::page(
-            Arc::clone(&self.journal),
-            self.query.clone(),
-            journal::Position::AtOrBefore(cursor),
-            at_or_before,
-            self.settings.limits,
-        )
-        .await;
-        let after = journal::page(
-            Arc::clone(&self.journal),
-            self.query.clone(),
-            journal::Position::After(cursor),
-            after_n,
-            self.settings.limits,
-        )
-        .await;
+        // Two independent reads of the same files, each on the blocking
+        // pool: both at once, as the docker adapter's `around`
+        // (<https://docs.rs/tokio/1.54.2/tokio/macro.join.html>; not
+        // `try_join!`: a page has no failure of its own, only the errors
+        // it carries).
+        let half = |at, n| {
+            journal::page(
+                Arc::clone(&self.journal),
+                self.query.clone(),
+                at,
+                n,
+                self.settings.limits,
+            )
+        };
+        let (before, after) = tokio::join!(
+            half(journal::Position::AtOrBefore(cursor), at_or_before),
+            half(journal::Position::After(cursor), after_n),
+        );
         if !after.more_newer {
             self.follow_from = Some(after.end.clone());
         }
