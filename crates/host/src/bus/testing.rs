@@ -307,7 +307,7 @@ impl Drop for FakeBus {
 }
 
 /// Accepts connections until `stopped`, each served in a task that holds
-/// it open until the runtime ends.
+/// it open until the client hangs up or the runtime ends.
 fn serve(
     listener: std::os::unix::net::UnixListener,
     shared: &Arc<Shared>,
@@ -329,9 +329,12 @@ fn serve(
                     tokio::spawn(async move {
                         let Ok(stream) = stream.into_std() else { return };
                         if let Ok(connection) = connection(stream, shared).await {
-                            // Held until the client hangs up or the bus stops.
-                            std::future::pending::<()>().await;
-                            drop(connection);
+                            // Held until the client hangs up, or the bus
+                            // stops and drops this task, so a bus that
+                            // serves many clients keeps none of their
+                            // descriptors
+                            // (<https://docs.rs/zbus/6.6.0/zbus/connection/struct.Connection.html#method.closed>).
+                            connection.closed().await;
                         }
                     });
                 }
