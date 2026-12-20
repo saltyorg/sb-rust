@@ -82,18 +82,18 @@ were.
 
 ## Amendments
 
-*2026-12-20 (the maintainer):* a config file is parsed once. The pass
-already parses the text as written, to learn whether saphyr reads it and
-what Ansible's loader refuses in it; validate-config's readers then
-parsed the same text again. `yaml::prepare_into`, which the inventory
-read for `server_appdata_path` used already, now feeds them during that
-parse: the duplicate-key check and saphyr's loader. They parse for
-themselves, as before, where those events aren't the document's: a text
-used rewritten, one ending in a block scalar whose last line break goes,
-and one nested past 256 levels, whose tree needs a larger stack. So does
-the check of a file with no schema (localhost.yml) when only the
-loader's tree can decide it: an alias, or a tag on its root. What is
-accepted, the order of the refusals (the pass's before the reader's) and
-every position are unchanged; tests read the corpus and generated texts
-both ways. sb's announcements file, read through `prepare` and `load`,
-is still parsed twice.
+*2026-12-20 (the maintainer):* a config file's check parses it once. The
+pass already parses the text as written, to learn whether saphyr reads
+it and what Ansible's loader refuses in it; validate-config's readers
+then parsed the same text again. `yaml::prepare_into`, which the
+inventory read for `server_appdata_path` used already, now feeds them
+during that parse: the duplicate-key check and saphyr's loader. They
+parse for themselves, as before, where those events aren't the
+document's: a text used rewritten, one ending in a block scalar whose
+last line break goes, and one nested past 256 levels, whose tree needs a
+larger stack. So does the check of a file with no schema (localhost.yml)
+when only the loader's tree can decide it: an alias, or a tag on its
+root. What is accepted, the order of the refusals (the pass's before the
+reader's) and every position are unchanged; tests read the corpus and
+generated texts both ways. sb's announcements file, read through
+`prepare` and `load`, is still parsed twice.

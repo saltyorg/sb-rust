@@ -61,9 +61,9 @@ traversal even when `follow_links` is disabled".
 ### 2026-12-20: four threads walk a root (the maintainer)
 
 The walk of a Saltbox host's trees is system calls, one entry after the
-other, in every update. The roots still come one after the other; within
-one, a thread with nothing to do takes over a directory another thread
-just reached.
+other, in every update. A call's roots still come one after the other;
+within one, a thread with nothing to do takes over a directory another
+thread just reached.
 
 - **What changes hands is the open directory.** The thread that reached
   it opens it, relative to its parent's descriptor with the same flags,
@@ -73,14 +73,15 @@ just reached.
   entry that vanished or was swapped before is skipped as before. A
   directory moved elsewhere after it was handed over is still finished,
   as one whose listing was open was before.
-- **The limit of 32 listings holds for all the threads together:** eight
-  each, and a directory is handed over only to a thread that waits for
-  one, so none is opened to lie in a queue. Beside them, as for the one
-  walk before, each thread holds its walk's root and, for a moment, a
-  listing being opened. Listings more than eight levels deep are now
-  closed and opened again where it took 32 before, so a directory moved
-  out of the tree at that moment (`EXDEV` from `RESOLVE_BENEATH`) is
-  skipped too, as one that vanished.
+- **The limit of 32 listings holds for all of a call's threads together
+  (an update's two checkouts are walked by a call each, maybe at
+  once):** eight each, and a directory is handed over only to a thread
+  that waits for one, so none is opened to lie in a queue. Beside them,
+  as for the one walk before, each thread holds its walk's root and, for
+  a moment, a listing being opened. Listings more than eight levels deep
+  are now closed and opened again where it took 32 before, so a
+  directory moved out of the tree at that moment (`EXDEV` from
+  `RESOLVE_BENEATH`) is skipped too, as one that vanished.
 - **The order is no longer fixed,** but a directory is still changed
   before what it holds. One thread's walk keeps walkdir's order and
   errors, and its comparison; the tests check that the threads change the
@@ -96,7 +97,7 @@ Over an invented tree of 49,000 entries in three roots, 13 levels deep,
 all with the right owner: 169 to 215 ms with one thread, 72 to 88 ms with
 four. With every entry to change: 499 to 691 ms, 171 to 355 ms. Why
 not more threads: eight would leave each a share of four listings, and
-python-env's verify settled on four over the same trees.
+python-env's verify settled on four over a venv's files.
 
 Why not a crate's parallel walk: ignore 0.4's lists each directory by its
 path (`src/walk.rs`, `read_dir`), the case the walk exists to refuse.

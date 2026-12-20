@@ -1054,7 +1054,8 @@ overrides.
       that has neither ports nor a Traefik column, so nothing can show a
       container's unread ports as none. An entry whose labels or ports
       bollard's model would refuse is listed there; `ps` and the log
-      picker refuse it as before.
+      picker refuse one with malformed ports or a malformed Traefik
+      service label, as before.
 
 ## Wishes for the controller's Rust rewrite (sdc)
 

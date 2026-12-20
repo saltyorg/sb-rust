@@ -521,6 +521,25 @@ To discuss with the maintainer once every module is done, not before:
       of the controller's Rust rewrite, sdc-rust (not yet released),
       which sb follows when it targets sdc-rust, not by polling more
       often.
+  - **Declined after measuring** (2026-12-20), on invented data:
+    - motd's slow sections started before its quick ones: 0.005 ms, within
+      noise. Nearly all the delay was the `/proc` listing, which moved to
+      the blocking pool instead.
+    - A mountinfo parser of sb's own in place of procfs's: 1.4 M
+      instructions at 60 containers, and no shorter login.
+    - reqwest's `gzip` and `http2`: the apps motd asks are on the same
+      host, and the release proxy doesn't compress. HTTP/2 adds 0.8 MB, and
+      with gzip a body cap would count decompressed bytes.
+    - The signal thread left out for `sb version`: 0.3 ms, for a second way
+      a run can end.
+    - Only the shown page's help rendered for `sb <command> --help`:
+      0.2 ms, and it needs a guard for a flag before the command.
+    - A whole-log journal search that reads only messages: at most 0.25 s
+      of 1.2 s over 2.4 million entries, but its set of other fields grows
+      with the log, and a scan would no longer give what a page gives.
+    - The inventory and role metadata read while validate-config waits for
+      the network: about 12 ms of 220 ms, and the role warnings would have
+      to be held back to keep their place in the run log.
 - **A phase exploring alternative output designs** (maintainer,
   2026-11-14). The maintainer's design canvas "sb list: refined columns"
   (https://claude.ai/artifact/FLU6EQNhqSh2BHD9NkeHv2) is the starting point, one of the designs to weigh, not a spec. It

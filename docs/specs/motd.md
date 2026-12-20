@@ -1549,7 +1549,7 @@ Nothing touches a real host's state, and every fixture is synthetic.
     token, apikey and password, and SABnzbd's query key; the mechanism is
     under "Secrets".
 13. **Docker through sb-docker's `connect::standings` and `ps::status`**
-    (*amended 2026-12-20, docker spec decision 19: was `connect::list`*). The
+    (*amended 2026-12-20, docker spec decision 19: was `connect::rows`*). The
     docker spec's Scope says that "`ps`'s status function is the module's
     one container classification", with exit 0 as Idle (maintainer,
     docker spec). The count texts stay sb-go's (difference 10).

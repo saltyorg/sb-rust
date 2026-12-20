@@ -70,7 +70,7 @@ left out: benchmark.go and the journal log stream (Scope).
      *Amended 2026-12-20 (the maintainer):* four threads walk a root. A
      thread with nothing to do takes over a directory another one just
      reached and opened as above: its descriptor changes hands, never its
-     path. At most 32 listings are open in all. Entries are changed in no
+     path. At most 32 listings are open in all for each call. Entries are changed in no
      fixed order, a directory before what it holds; a directory moved out
      of the tree while its listing is opened again is skipped as a vanished
      one is; the first error stops every thread and is returned, and

@@ -26,6 +26,17 @@ are tagged `X.Y.Z-rc.N`.
 - **`sb restore` refuses a Saltbox root that is a symbolic link,** and
   writes each restored file relative to the opened root, so a link can't
   redirect them.
+- **Less waiting:** `sb update` sets file ownership on four threads,
+  `sb logs` opens and searches sooner, Tab after `sb install` no longer
+  reads the inventory for a tag that can't be Sandbox's, and
+  `sb validate-config` no longer parses each file's YAML twice.
+- **`sb setup` and `sb gha` install git, curl and the repository tools in
+  one apt run,** under one progress line.
+- **A malformed field that sb doesn't read in a container's Docker details
+  no longer fails that container** in `sb docker ps`, `sb logs` and the
+  login message, when Docker is on its Unix socket. Malformed ports or
+  labels in Docker's container list no longer cost the login message the
+  whole list.
 
 ### Fixed
 
