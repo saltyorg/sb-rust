@@ -301,7 +301,7 @@ mount points.
 | Kernel | `rustix::system::uname().release()` | `uname -r` |
 | Uptime | `procfs::Uptime`, formatted as procps' `uptime -p` without `up ` (forms pinned per release, below) | `uptime -p` |
 | Load Averages | `procfs::LoadAverage`, two decimals, as `/proc/loadavg` prints them | `/proc/loadavg`, then `uptime` |
-| Processes | `procfs::process::all_processes()` counted | numeric `/proc` dirs, then `ps ax` |
+| Processes | `procfs::process::all_processes()` counted, on the blocking pool | numeric `/proc` dirs, then `ps ax` |
 | CPU | `/proc/cpuinfo` read in one pass as `procfs::CpuInfo` reads it, keeping the five fields the line uses (*amended 2026-11-21, performance research round 5: `CpuInfo` keeps every field of every processor, 4 M instructions at a login on many threads*): the model with ` N-Core…` stripped, sockets, cores and threads (`motd/info.go:644-783`) | `/proc/cpuinfo` |
 | GPU | sysfs `/sys/bus/pci/devices/*/{class,vendor,device,revision}`, classes 0300, 0302 and 0380, names from the host's `/usr/share/misc/pci.ids` through sb's own parser (decision 2), sb-go's BMC exclusions (`motd/info.go:780-790`) | `lspci` |
 | Memory Usage | `procfs::Meminfo`: MemAvailable, or else Free+Cached+Buffers; sb-go's `xG used, free, cached, available, total` | `/proc/meminfo` |

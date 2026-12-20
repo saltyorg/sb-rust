@@ -809,15 +809,16 @@ struct Context {
 
 /// The section's collection. The runtime is current-thread, so a job must not block:
 /// the cap can only fire at an await. The system sections read one small
-/// file each, or list /proc, and make no other call; Package Status reads
+/// file each and make no other call; Package Status reads
 /// update-notifier's small summary, then awaits its children, as Reboot
 /// Status, User Sessions and Last login do. A slow source uses async I/O
 /// or tokio's `spawn_blocking`
 /// (<https://docs.rs/tokio/1.54.1/tokio/task/fn.spawn_blocking.html>), as
-/// Disk Usage and GPU do, and CPU: the kernel builds /proc/cpuinfo a
-/// block per CPU as it is read, so on a host with many cores its read
-/// held up the sections behind it, the network ones among them (the
-/// performance pass, 2026-12-02).
+/// Disk Usage and GPU do, and CPU and Processes: the kernel builds
+/// /proc/cpuinfo a block per CPU as it is read, and /proc's listing has an
+/// entry per process, so on a host with many of either its read held up
+/// the sections behind it, the network ones among them (the performance
+/// pass, 2026-12-02 and 2026-12-20).
 fn job(section: Section, context: &Context) -> run::Job {
     let paint = context.paint.clone();
     // A provider of one app: `providers::<module>::<module>` with its
@@ -836,7 +837,7 @@ fn job(section: Section, context: &Context) -> run::Job {
         Section::Kernel => Box::pin(async { system::kernel_here() }),
         Section::Uptime => Box::pin(async move { system::uptime_here(&paint) }),
         Section::LoadAverages => Box::pin(async move { system::load_averages_here(&paint) }),
-        Section::Processes => Box::pin(async move { system::processes_here(&paint) }),
+        Section::Processes => Box::pin(off_the_runtime(move || system::processes_here(&paint))),
         Section::Cpu => Box::pin(off_the_runtime(move || system::cpu_here(&paint))),
         Section::Memory => Box::pin(async move { system::memory_here(&paint) }),
         Section::Gpu => Box::pin(gpu::gpu_here_out()),
