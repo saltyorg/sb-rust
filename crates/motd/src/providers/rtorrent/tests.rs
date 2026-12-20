@@ -406,3 +406,31 @@ fn rows_of_another_shape_are_unexpected() {
     assert_eq!(first(&Value::Array(Vec::new())), &Value::Array(Vec::new()));
     assert_eq!(first(&Value::Array(vec![Value::Int(4)])), &Value::Int(4));
 }
+
+/// A tracker's message that isn't UTF-8 is read with a replacement
+/// character, and the torrents are counted.
+#[tokio::test]
+async fn a_message_that_isnt_utf8_is_still_read() {
+    let fake = Fake::start().unwrap();
+    fake.script("/RPC2", answer("<string>seedbox</string>"));
+    let body = format!(
+        "<methodResponse><params><param><value><array><data><value>{}</value><value>{}</value><value>{}</value></data></array></value></param></params></methodResponse>",
+        ok(&format!(
+            "<array><data>{}</data></array>",
+            row(1, 0, "caf?")
+        )),
+        ok("<i8>0</i8>"),
+        ok("<i8>0</i8>"),
+    );
+    let body: Vec<u8> = body
+        .bytes()
+        .map(|b| if b == b'?' { 0xe9 } else { b })
+        .collect();
+    fake.script("/RPC2", Reply::new(200, body));
+    let url = format!("{}/RPC2", fake.url());
+    let one = section(vec![instance("rTorrent", &url)]);
+    let text = rtorrent(Some(&one), &shared(&[]), &Paint::plain())
+        .await
+        .text;
+    assert_eq!(text, "↓0 B/s ↑0 B/s | 0 Downloading | 0 Seeding | 1 Error");
+}

@@ -25,14 +25,14 @@ use axum::response::{IntoResponse, Response};
 pub struct Answer {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: String,
+    pub body: Vec<u8>,
     /// Wait for `Fake::release` before answering (a timeout's test).
     pub hold: bool,
 }
 
 impl Answer {
     /// `status` with `body`, no headers.
-    pub fn new(status: u16, body: impl Into<String>) -> Self {
+    pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Self {
         Answer {
             status,
             headers: Vec::new(),
@@ -42,7 +42,7 @@ impl Answer {
     }
 
     /// `status` with a JSON `body`.
-    pub fn json(status: u16, body: impl Into<String>) -> Self {
+    pub fn json(status: u16, body: impl Into<Vec<u8>>) -> Self {
         Answer {
             status,
             headers: vec![("content-type".into(), "application/json".into())],

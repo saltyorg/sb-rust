@@ -272,13 +272,13 @@ pub fn response(body: &str) -> Result<Vec<Value>, Error> {
                     Tag::Start(start) if start.local_name().as_ref() == "param" => {
                         walk.open("value")?;
                         params.push(walk.value(0)?);
-                        walk.close("param")?;
+                        walk.close()?;
                     }
-                    Tag::End(end) if end.local_name().as_ref() == "params" => break,
+                    Tag::End(_) => break,
                     other => return Err(unexpected(&other)),
                 }
             }
-            walk.close("methodResponse")?;
+            walk.close()?;
             Ok(params)
         }
         "fault" => {
@@ -428,23 +428,25 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The next significant tag, which must end `element`.
-    fn close(&mut self, element: &str) -> Result<(), Error> {
+    /// The next significant tag, which must end the open element. The
+    /// reader has checked its name (`check_end_names`, on by default:
+    /// <https://docs.rs/quick-xml/0.42.0/quick_xml/reader/struct.Config.html#structfield.check_end_names>).
+    fn close(&mut self) -> Result<(), Error> {
         match self.significant()? {
-            Tag::End(end) if end.local_name().as_ref() == element => Ok(()),
+            Tag::End(_) => Ok(()),
             other => Err(unexpected(&other)),
         }
     }
 
-    /// The text up to the end of `element` (none: empty), kept as it is.
-    fn text_of(&mut self, element: &str) -> Result<Cow<'a, str>, Error> {
+    /// The text up to the open element's end (none: empty), kept as it is.
+    fn text_of(&mut self) -> Result<Cow<'a, str>, Error> {
         match self.next_tag()? {
             Tag::Text(text) => {
-                self.close(element)?;
+                self.close()?;
                 Ok(text)
             }
-            Tag::End(end) if end.local_name().as_ref() == element => Ok(Cow::Borrowed("")),
-            other => Err(unexpected(&other)),
+            Tag::End(_) => Ok(Cow::Borrowed("")),
+            other @ Tag::Start(_) => Err(unexpected(&other)),
         }
     }
 
@@ -458,27 +460,26 @@ impl<'a> Walk<'a> {
         let typed = match first {
             // An untyped value is a string (the spec).
             Tag::Text(text) => match self.next_tag()? {
-                Tag::End(end) if end.local_name().as_ref() == "value" => {
+                Tag::End(_) => {
                     return Ok(Value::Str(text.into_owned()));
                 }
                 Tag::Start(start) if text.trim().is_empty() => start,
                 other => return Err(unexpected(&other)),
             },
-            Tag::End(end) if end.local_name().as_ref() == "value" => {
+            Tag::End(_) => {
                 return Ok(Value::Str(String::new()));
             }
             Tag::Start(start) => start,
-            other @ Tag::End(_) => return Err(unexpected(&other)),
         };
         let kind = typed.local_name();
         let value = match kind.as_ref() {
             "int" | "i4" | "i8" => {
-                let text = self.text_of(kind.as_ref())?;
+                let text = self.text_of()?;
                 Value::Int(text.trim().parse().map_err(|_| {
                     Error::Unexpected(format!("<{}> that isn't a whole number", kind.as_ref()))
                 })?)
             }
-            "string" => Value::Str(self.text_of("string")?.into_owned()),
+            "string" => Value::Str(self.text_of()?.into_owned()),
             "array" => {
                 self.open("data")?;
                 let mut items = Vec::new();
@@ -487,11 +488,11 @@ impl<'a> Walk<'a> {
                         Tag::Start(start) if start.local_name().as_ref() == "value" => {
                             items.push(self.value(depth + 1)?);
                         }
-                        Tag::End(end) if end.local_name().as_ref() == "data" => break,
+                        Tag::End(_) => break,
                         other => return Err(unexpected(&other)),
                     }
                 }
-                self.close("array")?;
+                self.close()?;
                 Value::Array(items)
             }
             "struct" => {
@@ -500,12 +501,12 @@ impl<'a> Walk<'a> {
                     match self.significant()? {
                         Tag::Start(start) if start.local_name().as_ref() == "member" => {
                             self.open("name")?;
-                            let key = self.text_of("name")?.into_owned();
+                            let key = self.text_of()?.into_owned();
                             self.open("value")?;
                             members.push((key, self.value(depth + 1)?));
-                            self.close("member")?;
+                            self.close()?;
                         }
-                        Tag::End(end) if end.local_name().as_ref() == "struct" => break,
+                        Tag::End(_) => break,
                         other => return Err(unexpected(&other)),
                     }
                 }
@@ -513,7 +514,7 @@ impl<'a> Walk<'a> {
             }
             other => return Err(Error::Unexpected(format!("a <{other}> value"))),
         };
-        self.close("value")?;
+        self.close()?;
         Ok(value)
     }
 }

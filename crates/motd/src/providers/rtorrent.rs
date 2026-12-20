@@ -8,6 +8,7 @@
 //! `system.multicall` request, so one round trip where sb-go made three
 //! in a row (each call's answer and error as when asked alone).
 
+use std::string::FromUtf8Error;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -174,7 +175,9 @@ async fn post(
     }
     let body = sb_config::http::body_within(response, cap).await?;
     sb_cli_core::spawn::blocking(move || {
-        xmlrpc::response(&String::from_utf8_lossy(&body)).map_err(|err| err.to_string())
+        // Checked first: the lossy conversion goes byte by byte.
+        let text = String::from_utf8(body).unwrap_or_else(FromUtf8Error::into_utf8_lossy);
+        xmlrpc::response(&text).map_err(|err| err.to_string())
     })
     .await
     .map_err(|err| err.to_string())?

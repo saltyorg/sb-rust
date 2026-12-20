@@ -154,6 +154,11 @@ fn anything_else_is_an_unexpected_answer() {
         "<array><data><value>".repeat(40),
         "</value></data></array>".repeat(40)
     );
+    let deep_structs = format!(
+        "<methodResponse><params><param><value>{}<int>1</int>{}</value></param></params></methodResponse>",
+        "<struct><member><name>n</name><value>".repeat(40),
+        "</value></member></struct>".repeat(40)
+    );
     for body in [
         "",
         "not xml <",
@@ -176,8 +181,24 @@ fn anything_else_is_an_unexpected_answer() {
             "{body}"
         );
     }
-    assert_eq!(
-        response(&deep).unwrap_err().to_string(),
-        "unexpected answer: values nested too deep"
-    );
+    for deep in [&deep, &deep_structs] {
+        assert_eq!(
+            response(deep).unwrap_err().to_string(),
+            "unexpected answer: values nested too deep"
+        );
+    }
+}
+
+/// An end tag that isn't the open element's is quick-xml's error at
+/// every place an end is read: `Walk` leaves the names to it.
+#[test]
+fn a_mismatched_end_tag_is_an_unexpected_answer() {
+    let whole = "<methodResponse><params><param><value><array><data><value><struct><member><name>n</name><value><i4>1</i4></value></member></struct></value><value><string>s</string></value><value>bare</value><value></value></data></array></value></param></params></methodResponse>";
+    response(whole).expect("the whole answer reads");
+    for (at, _) in whole.match_indices("</") {
+        let end = at + whole[at..].find('>').expect("a whole tag");
+        let body = format!("{}</other{}", &whole[..at], &whole[end..]);
+        let err = response(&body).expect_err(&body).to_string();
+        assert!(err.contains("`</other>`"), "{body}: {err}");
+    }
 }
