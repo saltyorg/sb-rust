@@ -31,7 +31,7 @@ use reqwest::Url;
 
 pub use activate::{ElfError, activate, check_elf};
 pub use asset::{Asset, SHA256_BUF_LEN, sha256_file, sha256_reader, sha256_reader_with};
-pub use download::{Stage, Staged};
+pub use download::{Downloaded, Stage, Staged};
 pub use lookup::{Failure, Query, Release, Track};
 pub use self_update::{Outcome, SelfUpdate, asset_name, self_update};
 

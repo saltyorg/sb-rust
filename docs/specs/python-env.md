@@ -1291,7 +1291,9 @@ under its names, which this spec uses:
 >   <a>` otherwise), `Arch::rust_name()` (`x86_64`, `aarch64`, for uv)
 >   and `Arch::go_name()` (`amd64`, `arm64`, for the fact).
 > - **R5. Verified download:** `Releases::download(&Asset, Stage { dir,
->   prefix, max_size }, &mut Step) -> Staged`, removed on drop.
+>   prefix, max_size }, &mut Step) -> Staged`, removed on drop. *Amended
+>   2026-12-20:* a `Downloaded`, read and dropped, not synced; a program
+>   to activate comes from `download_program` as a `Staged`.
 > - **R6. Activation:** `activate(staged, target, mode)`, taking a
 >   `Staged` or a caller's own staged file in the target's directory.
 > - **R7. ELF check:** `check_elf(path, Arch) -> Result<(), ElfError>`

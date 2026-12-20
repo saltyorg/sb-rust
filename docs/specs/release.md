@@ -117,16 +117,25 @@ From release/asset.go:42-69, plus decided.md D-Q2:
   `sha2`, a running size; past the asset's size or the caller's cap
   (128 MiB for sb, as sb-go) it stops (`larger than expected`, not
   retried); short at the end is retried; then the digest must equal the
-  asset's (`digest mismatch`, not retried); then `sync_all`, and the
-  file is closed (`NamedTempFile::into_temp_path`), so it can be run
-  (an open write handle gives ETXTBSY).
+  asset's (`digest mismatch`, not retried); then the last write is
+  flushed, its error the download's, and the file is closed
+  (`NamedTempFile::into_temp_path`). *Amended 2026-12-20 (the
+  maintainer):* it isn't synced, as it was before: every download is
+  extracted or copied, then removed.
+- **A program** (`download_program`: sb itself, python-env's fact): the
+  download copied into a file of its own, which no child holds open for
+  writing (running it would give ETXTBSY), the copy's digest checked
+  against the asset's again, then `sync_all`; the download is removed.
 - **Retries** (release/retry.go, f15b4c9): up to 4 attempts on a network
   error, 403, 429, 5xx or a short body; waits 1, 2, 4 s, or
   `Retry-After` (seconds or an HTTP date), or `X-RateLimit-Reset` when
   `X-RateLimit-Remaining` is `0`; a wait over 60 s gives up with the
   reason. Each attempt stages a fresh file. The same policy covers the
   metadata requests (decision 7).
-- **Result:** a `Staged` file: verified, closed, deleted on drop.
+- **Result:** `download` gives a `Downloaded` file: verified, closed,
+  deleted on drop. `download_program` gives a `Staged` one, synced too,
+  and only that one can be activated: `Downloaded` is no `TempPath`, so
+  an unsynced download can't be by mistake (2026-12-20).
 
 ### Activation
 
@@ -538,9 +547,12 @@ impl Releases {
     /// Newest stable release above `current` with `asset`, or None.
     pub async fn newest(&self, repo: GithubRepo, current: &Version, asset: &str,
                         step: &mut Step) -> Result<Option<Release>, Error>;
-    /// Streamed size and SHA-256 checks, the cap, `sync_all`, the retries.
+    /// Streamed size and SHA-256 checks, the cap, the retries; not synced.
     pub async fn download(&self, asset: &Asset, stage: Stage<'_>,
-                          step: &mut Step) -> Result<Staged, Error>;
+                          step: &mut Step) -> Result<Downloaded, Error>;
+    /// `download` for a program: its copy, checked again and `sync_all`.
+    pub async fn download_program(&self, asset: &Asset, stage: Stage<'_>,
+                                  step: &mut Step) -> Result<Staged, Error>;
 }
 pub enum Query { Latest, Tag(String) }
 pub struct Release { pub tag: String, pub version: Option<Version>, pub asset: Asset }
@@ -554,11 +566,13 @@ impl Asset {
     pub fn pinned(url: Url, size: u64, sha256: [u8; 32]) -> Result<Self, Error>;
 }
 pub struct Stage<'a> { pub dir: &'a Path, pub prefix: &'a str, pub max_size: u64 }
-pub struct Staged { /* a closed TempPath: removed on drop */ }
+pub struct Downloaded { /* a closed TempPath: removed on drop, not synced */ }
+pub struct Staged { /* a closed, synced TempPath: removed on drop */ }
 impl From<Staged> for TempPath { /* ... */ }
 /// chmod, rename over `target`, fsync of its directory. `staged` must be
 /// in `target`'s directory (else an error, before anything changes): a
-/// `Staged`, or a file the caller staged itself (uv's extracted binaries).
+/// `Staged`, or a file the caller staged and synced itself (uv's
+/// extracted binaries).
 pub fn activate(staged: impl Into<TempPath>, target: &Path, mode: u32) -> Result<(), Error>;
 pub fn check_elf(path: &Path, arch: Arch) -> Result<(), ElfError>;
 pub enum ElfError { NotElf(String), WrongMachine(Arch) }
@@ -639,7 +653,7 @@ crates/release/           sb-release
   src/lib.rs              Releases, GithubRepo, Arch, Error
   src/lookup.rs           list/latest/tag, proxy then GitHub, usability
   src/asset.rs            Asset checks, the pinned URL rule
-  src/download.rs         streamed verification, Stage, Staged
+  src/download.rs         streamed verification, Stage, Downloaded, Staged
   src/retry.rs            the retry policy and waits
   src/activate.rs         activate, check_elf
   src/self_update.rs      sb self-update's flow

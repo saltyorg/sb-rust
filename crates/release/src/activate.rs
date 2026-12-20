@@ -24,8 +24,10 @@ use crate::{Arch, Error};
 /// <https://docs.rs/tempfile/3.27.0/tempfile/struct.TempPath.html#method.persist>),
 /// then an fsync of the directory so the rename survives a crash. `staged`
 /// must be in `target`'s directory (else an error before anything
-/// changes): a [`Staged`](crate::Staged) download, or a file the caller
-/// staged itself (`NamedTempFile::into_temp_path`), the directory
+/// changes): a [`Staged`](crate::Staged) program, or a file the caller
+/// staged and synced itself (`NamedTempFile::into_temp_path`; only the
+/// directory is synced here), never a plain
+/// [`Downloaded`](crate::Downloaded) file, which isn't synced; the directory
 /// compared as written (another spelling of it is refused, safely), and
 /// writable by root only. If anything fails before the rename, `staged` is
 /// removed and `target` is as it was; a `sync release asset directory:`

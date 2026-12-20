@@ -11,7 +11,7 @@ use indicatif::InMemoryTerm;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use sb_cli_core::cancel::Shutdown;
 use sb_release::testing::{Answer, Fake};
-use sb_release::{Error, GithubRepo, Query, Releases, Stage, Staged, activate};
+use sb_release::{Downloaded, Error, GithubRepo, Query, Releases, Stage, activate};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 use sha2::{Digest, Sha256};
 
@@ -63,7 +63,7 @@ async fn in_step<T>(body: impl AsyncFnOnce(&mut Step) -> T) -> T {
 }
 
 /// Look the asset up, then download it into `dir`.
-async fn fetch(releases: &Releases, dir: &Path, max_size: u64) -> Result<Staged, Error> {
+async fn fetch(releases: &Releases, dir: &Path, max_size: u64) -> Result<Downloaded, Error> {
     in_step(async |step| {
         let release = releases.release(SB, Query::Latest, ASSET, step).await?;
         let stage = Stage {
@@ -93,7 +93,7 @@ fn files(dir: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_verified_download_is_staged_then_activated() {
+async fn a_verified_program_is_staged_then_activated() {
     let fake = Fake::start().expect("fake");
     let body = b"#!/bin/sh\necho new\n".to_vec();
     describe(&fake, body.len(), &sha256_hex(&body));
@@ -102,7 +102,19 @@ async fn a_verified_download_is_staged_then_activated() {
     let target = dir.path().join("sb");
     std::fs::write(&target, b"old").expect("old sb");
     let releases = fake.releases(AGENT).expect("client");
-    let staged = fetch(&releases, dir.path(), 1 << 20).await.expect("staged");
+    let staged = in_step(async |step| {
+        let release = releases.release(SB, Query::Latest, ASSET, step).await?;
+        let stage = Stage {
+            dir: dir.path(),
+            prefix: PREFIX,
+            max_size: 1 << 20,
+        };
+        releases.download_program(&release.asset, stage, step).await
+    })
+    .await
+    .expect("staged");
+    // The copy alone: the download it was made from is gone.
+    assert_eq!(files(dir.path()).len(), 2);
     assert_eq!(staged.path().parent(), Some(dir.path()));
     let name = staged.path().file_name().expect("name").to_string_lossy();
     assert!(name.starts_with(PREFIX), "{name}");

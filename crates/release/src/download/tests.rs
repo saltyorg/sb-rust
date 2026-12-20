@@ -2,14 +2,14 @@ use std::os::unix::fs::MetadataExt as _;
 
 use super::*;
 
-/// A staged file of `bytes` in `dir`.
-fn staged(dir: &Path, bytes: &[u8]) -> Staged {
+/// A download of `bytes` in `dir`.
+fn downloaded(dir: &Path, bytes: &[u8]) -> Downloaded {
     let file = tempfile::Builder::new()
         .prefix("sb-")
         .tempfile_in(dir)
         .expect("staged");
     std::fs::write(file.path(), bytes).expect("bytes");
-    Staged(file.into_temp_path())
+    Downloaded(file.into_temp_path())
 }
 
 /// The asset `bytes` would download as.
@@ -26,15 +26,15 @@ fn asset(bytes: &[u8]) -> Asset {
 #[test]
 fn a_program_is_copied_to_a_new_file_while_no_child_starts() {
     let dir = tempfile::tempdir().expect("dir");
-    let download = staged(dir.path(), b"program");
+    let download = downloaded(dir.path(), b"program");
     let into = dir.path().to_path_buf();
     let (download, copy) = sb_cli_core::testing::waits_for_a_fork(move || {
         let copy = copy_program(&download, &into, "sb-", &asset(b"program"));
         (download, copy)
     });
     let copy = copy.expect("copied");
-    let inode = |staged: &Staged| std::fs::metadata(staged.path()).expect("meta").ino();
-    assert_ne!(inode(&download), inode(&copy));
+    let inode = |path: &Path| std::fs::metadata(path).expect("meta").ino();
+    assert_ne!(inode(download.path()), inode(copy.path()));
     assert_eq!(std::fs::read(copy.path()).expect("copy"), b"program");
     assert_eq!(copy.path().parent(), Some(dir.path()));
     let name = copy.path().file_name().expect("name").to_string_lossy();
@@ -49,7 +49,7 @@ fn a_program_is_copied_to_a_new_file_while_no_child_starts() {
 #[test]
 fn a_copy_with_other_bytes_is_refused() {
     let dir = tempfile::tempdir().expect("dir");
-    let download = staged(dir.path(), b"swapped");
+    let download = downloaded(dir.path(), b"swapped");
     let err =
         copy_program(&download, dir.path(), "copy-", &asset(b"program")).expect_err("other bytes");
     assert_eq!(
@@ -68,7 +68,7 @@ fn a_copy_with_other_bytes_is_refused() {
 #[test]
 fn a_copy_that_cant_be_made_names_the_asset() {
     let dir = tempfile::tempdir().expect("dir");
-    let download = staged(dir.path(), b"program");
+    let download = downloaded(dir.path(), b"program");
     let err = copy_program(
         &download,
         &dir.path().join("gone"),

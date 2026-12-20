@@ -1,7 +1,7 @@
 //! Verified downloads (release spec, "Download"): the asset streamed into
 //! a staged file next to where it will go, its size and SHA-256 checked as
-//! it arrives, then synced and closed, so nothing unverified is ever left
-//! for a caller to run. sb-go's `downloadVerified` (release/asset.go) is
+//! it arrives, then closed, so nothing unverified is ever left for a
+//! caller to run. sb-go's `downloadVerified` (release/asset.go) is
 //! the reference for the steps and the texts.
 
 use std::path::Path;
@@ -28,10 +28,26 @@ pub struct Stage<'a> {
     pub max_size: u64,
 }
 
-/// A verified download: its size and digest matched, synced and closed (an
-/// open write handle would make running it fail with ETXTBSY; one a child
-/// inherited too, hence [`Releases::download_program`] for a file sb
-/// runs). Removed when dropped, unless activated.
+/// A verified download to read from: its size and digest matched, closed,
+/// and removed when dropped. It isn't synced, so after a crash it could be
+/// short on disk: what is made from it is synced instead, and it has no
+/// way into [`activate`](crate::activate), unlike [`Staged`].
+#[derive(Debug)]
+pub struct Downloaded(TempPath);
+
+impl Downloaded {
+    /// The download's path.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// A verified program, ready to run and to activate: its size and digest
+/// matched, synced and closed (an open write handle would make running it
+/// fail with ETXTBSY; one a child inherited too, hence the copy
+/// [`Releases::download_program`] makes). Removed when dropped, unless
+/// activated.
 #[derive(Debug)]
 pub struct Staged(TempPath);
 
@@ -56,6 +72,10 @@ impl Releases {
     /// it fails. Whatever fails leaves nothing staged. The step's token
     /// stops it. No total timeout: each read has the client's own.
     ///
+    /// For a file sb reads and drops (an archive to extract). One that
+    /// stays on the host comes from [`Releases::download_program`], which
+    /// syncs it.
+    ///
     /// # Errors
     ///
     /// [`Error::Download`] with sb-go's texts, except where the spec words
@@ -67,7 +87,7 @@ impl Releases {
         asset: &Asset,
         stage: Stage<'_>,
         step: &mut Step,
-    ) -> Result<Staged, Error> {
+    ) -> Result<Downloaded, Error> {
         let name = asset.name();
         if asset.size() > stage.max_size {
             return Err(Error::Download(format!(
@@ -104,13 +124,13 @@ impl Releases {
         stage: Stage<'_>,
         step: &mut Step,
     ) -> Result<Staged, Error> {
-        let staged = self.download(asset, stage, step).await?;
+        let download = self.download(asset, stage, step).await?;
         let (dir, prefix, asset) = (
             stage.dir.to_path_buf(),
             stage.prefix.to_owned(),
             asset.clone(),
         );
-        sb_cli_core::spawn::blocking(move || copy_program(&staged, &dir, &prefix, &asset))
+        sb_cli_core::spawn::blocking(move || copy_program(&download, &dir, &prefix, &asset))
             .await
             // A panic in the copy is resumed here, as `JoinError::into_panic`'s
             // example does and python-env's uv extraction (its note on the
@@ -125,11 +145,11 @@ impl Releases {
     /// attempt staging a fresh file, up to [`retry::ATTEMPTS`] in all; a
     /// wait over the limit gives up with the reason (sb-go's
     /// `downloadVerified`).
-    async fn stage_retrying(&self, asset: &Asset, stage: Stage<'_>) -> Result<Staged, Error> {
+    async fn stage_retrying(&self, asset: &Asset, stage: Stage<'_>) -> Result<Downloaded, Error> {
         let mut attempt = 1;
         loop {
             let (error, headers) = match self.stage(asset, stage).await {
-                Ok(staged) => return Ok(staged),
+                Ok(download) => return Ok(download),
                 Err(Failed::Final(error)) => return Err(error),
                 Err(Failed::Retryable(error, headers)) => (error, headers),
             };
@@ -150,7 +170,7 @@ impl Releases {
     }
 
     /// One attempt at the download, staged and verified.
-    async fn stage(&self, asset: &Asset, stage: Stage<'_>) -> Result<Staged, Failed> {
+    async fn stage(&self, asset: &Asset, stage: Stage<'_>) -> Result<Downloaded, Failed> {
         let name = asset.name();
         let failed = |text: String| Failed::Final(Error::Download(text));
         let mut response = self
@@ -239,25 +259,20 @@ impl Releases {
             return Err(failed(format!("release asset {name:?} digest mismatch")));
         }
         // tokio's file hands each write to its blocking pool, and an error
-        // in the last one only comes back from `flush`: `sync_all` waits
-        // for it but drops its error (tokio 1.54.1, `File::sync_all` and
-        // `complete_inflight`), which would leave a file short on disk
-        // passed as verified. Hence `flush` first, as tokio's `File` docs
-        // ask before a drop
+        // in the last one only comes back from `flush`: a file dropped
+        // without it would be passed as verified though short on disk.
+        // Hence `flush`, as tokio's `File` docs ask before a drop
         // (<https://docs.rs/tokio/1.54.1/tokio/fs/struct.File.html>);
         // the `BufWriter`'s writes out what it holds, then flushes the file
         // (tokio 1.54.1, `src/io/util/buf_writer.rs`, `poll_flush`), so
         // `into_inner` below loses nothing.
         file.flush().await.map_err(io_failed(write(name)))?;
-        let file = file.into_inner();
-        file.sync_all()
-            .await
-            .map_err(io_failed(format!("sync staged release asset {name:?}")))?;
-        // Closed here, so the file can be run (an open write handle gives
-        // ETXTBSY): `into_std` waits for every operation in flight
+        // Not synced: nothing keeps this file ([`Downloaded`]), and the
+        // sync wrote the whole asset to the disk only for it to be removed.
+        // Closed here: `into_std` waits for every operation in flight
         // (<https://docs.rs/tokio/1.54.1/tokio/fs/struct.File.html#method.into_std>).
-        drop(file.into_std().await);
-        Ok(Staged(path))
+        drop(file.into_inner().into_std().await);
+        Ok(Downloaded(path))
     }
 }
 
@@ -285,21 +300,27 @@ impl From<Error> for Failed {
     }
 }
 
-/// `staged` copied into a new file in `dir` named from `prefix`, opened,
+/// `download` copied into a new file in `dir` named from `prefix`, opened,
 /// written and closed under cli-core's fork lock (its `copy_to_program`; the
 /// file is closed there and its path kept, `into_parts`,
 /// <https://docs.rs/tempfile/3.27.0/tempfile/struct.NamedTempFile.html#method.into_parts>). Then, through a read-only handle of its
 /// own, its SHA-256 checked against `asset`'s, so the bytes sb runs are
 /// the verified ones (the copy reads the download by its path), and the
-/// file synced: neither holds a child back. A read-only handle can be
+/// file synced, the only sync of these bytes before they are activated:
+/// neither holds a child back. A read-only handle can be
 /// synced on Linux (fsync(2), HISTORY: a writable one is System V
 /// Release 4's rule, "forbidden by POSIX",
 /// <https://man7.org/linux/man-pages/man2/fsync.2.html>). The copy is
-/// removed when dropped, as `staged` is.
-fn copy_program(staged: &Staged, dir: &Path, prefix: &str, asset: &Asset) -> Result<Staged, Error> {
+/// removed when dropped, as `download` is.
+fn copy_program(
+    download: &Downloaded,
+    dir: &Path,
+    prefix: &str,
+    asset: &Asset,
+) -> Result<Staged, Error> {
     let name = asset.name();
     let what = format!("copy staged release asset {name:?} to run it");
-    let mut from = std::fs::File::open(staged.path()).map_err(io_failed(what.clone()))?;
+    let mut from = std::fs::File::open(download.path()).map_err(io_failed(what.clone()))?;
     let (copy, _) = sb_cli_core::fork_lock::copy_to_program(&mut from, || {
         Ok(tempfile::Builder::new()
             .prefix(prefix)

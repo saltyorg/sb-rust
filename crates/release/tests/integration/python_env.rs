@@ -11,8 +11,8 @@ use indicatif::InMemoryTerm;
 use sb_cli_core::cancel::Shutdown;
 use sb_release::testing::{Answer, Fake, stand_in};
 use sb_release::{
-    Arch, Asset, ElfError, GithubRepo, Query, Release, Releases, Stage, Staged, activate,
-    check_elf, sha256_file,
+    Arch, Asset, Downloaded, ElfError, GithubRepo, Query, Release, Releases, Stage, Staged,
+    activate, check_elf, sha256_file,
 };
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 use semver::Version;
@@ -91,7 +91,7 @@ async fn uv_by_tag_from_astral_sh() {
     );
     let releases = Releases::testing(fake.bases(), "sb/test").expect("client");
     let scratch = tempfile::tempdir().expect("scratch");
-    let staged: Staged = in_step(async |step| {
+    let staged: Downloaded = in_step(async |step| {
         let found: Release = releases
             .release(UV, Query::Tag("0.9.5".to_owned()), &archive, step)
             .await
@@ -161,7 +161,7 @@ async fn the_fact_as_the_latest_release() {
             max_size: 32 << 20,
         };
         let staged = releases
-            .download(&found.asset, stage, step)
+            .download_program(&found.asset, stage, step)
             .await
             .expect("downloaded");
         (found.asset, staged)
