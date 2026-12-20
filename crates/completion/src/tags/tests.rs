@@ -228,7 +228,7 @@ fn sb_gos_cache_read_cases() {
             std::fs::write(&path, text).expect("cache");
         }
         assert_eq!(
-            cached(root.path(), &appdata.path().join("sandbox")),
+            cached(root.path(), "", || appdata.path().join("sandbox")),
             strings(want),
             "{name}"
         );
@@ -247,6 +247,55 @@ fn sb_gos_cache_read_cases() {
             std::fs::read_dir(appdata.path()).expect("list").count(),
             0,
             "{name}"
+        );
+    }
+}
+
+/// Only a word that can begin a Sandbox tag asks for Sandbox's checkout,
+/// which may read and parse the inventory; the candidates are those from
+/// every cached tag.
+#[test]
+fn only_a_word_that_can_begin_a_sandbox_tag_asks_for_its_checkout() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let checkout = root.path().join("appdata/sandbox");
+    let cache = r#"{
+            "ROOT": {"tags": ["plex", " sonarr ", "sab", "sandbox-own", "sandboxed", "Sandbox"]},
+            "CHECKOUT": {"tags": ["plex", " radarr ", "sandbox-x"]}
+        }"#
+    .replace("CHECKOUT", &checkout.display().to_string())
+    .replace("ROOT", &root.path().display().to_string());
+    std::fs::write(root.path().join(sb_ansible::CACHE_FILE), cache).expect("cache");
+    let all = cached(root.path(), "", || checkout.clone());
+    for (current, asks) in [
+        ("", true),
+        ("s", true),
+        (" s", true),
+        ("sandbox", true),
+        ("sandbox-", true),
+        ("sandbox-pl", true),
+        ("sandbox-zzz", true),
+        ("plex,s", true),
+        ("plex,", true),
+        ("sandbox-plex, sandbox-", true),
+        ("pl", false),
+        ("so", false),
+        ("sandboxe", false),
+        ("S", false),
+        ("plex,so", false),
+        ("sandbox-plex,ra", false),
+        ("zzz", false),
+    ] {
+        let (_, typed) = split(current).expect("a word to complete");
+        let mut asked = false;
+        let tags = cached(root.path(), typed, || {
+            asked = true;
+            checkout.clone()
+        });
+        assert_eq!(asked, asks, "{current:?}");
+        assert_eq!(
+            candidates(&tags, &[], current),
+            candidates(&all, &[], current),
+            "{current:?}"
         );
     }
 }

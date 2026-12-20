@@ -160,7 +160,8 @@ completion files in place.
   (cli-core's inventory read), or the Sandbox checkout `SB_SANDBOX_DIR`
   names, as `sb install` and `sb update` key it, through ansible's
   `TagCache::load`. *Amended 2026-12-11 by the announcement-conditions
-  spec (D14).*
+  spec (D14).* The inventory is read only for a word that can begin a
+  `sandbox-` tag (*amended 2026-12-20*).
 - **Budget:** a Tab-time run, cache read included (about 300 tags),
   within the 10 ms startup budget (CONSTRAINTS.md).
 - **Facts for `sb fact get` and `sb fact list`** (*added 2026-11-22*,

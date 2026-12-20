@@ -1,11 +1,12 @@
 //! The tag completer for `sb install` (completion spec, "Tags for `sb
 //! install`"): sb-go's rules (`cmd/tag_completion.go`), over the tag cache
-//! `ansible` writes. Pressing Tab reads the cache and the inventory, and
-//! nothing else: no playbook runs and nothing is written.
+//! `ansible` writes. Pressing Tab reads the cache, and the inventory when
+//! the word can begin a Sandbox tag, and nothing else: no playbook runs and
+//! nothing is written.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use sb_ansible::{Repo, TagCache};
@@ -30,15 +31,20 @@ pub fn completer(command: fn() -> clap::Command) -> ArgValueCompleter {
         let Some(current) = current.to_str() else {
             return Vec::new();
         };
+        let Some((_, typed)) = split(current) else {
+            return Vec::new();
+        };
         let Some(words) = request_words() else {
             return Vec::new();
         };
         let earlier = earlier_tags(command, &words);
         let root = config::saltbox_dir(std::env::var_os("SB_SALTBOX_DIR"));
-        let sandbox = config::sandbox_dir_or(std::env::var_os("SB_SANDBOX_DIR"), || {
-            config::appdata_path(&config::inventory_path(&root))
-        });
-        candidates(&cached(&root, &sandbox), &earlier, current)
+        let sandbox = || {
+            config::sandbox_dir_or(std::env::var_os("SB_SANDBOX_DIR"), || {
+                config::appdata_path(&config::inventory_path(&root))
+            })
+        };
+        candidates(&cached(&root, typed, sandbox), &earlier, current)
             .into_iter()
             .map(candidate)
             .collect()
@@ -172,25 +178,34 @@ fn unquoted(word: &OsStr) -> OsString {
     }
 }
 
-/// The tags completion offers (sb-go's `getCompletionTags`): Saltbox's,
-/// then `sandbox-` and each of Sandbox's, from the cache at `root`;
-/// Sandbox's entry is keyed by its checkout `sandbox` (`appdata`'s
-/// `sandbox`, or `SB_SANDBOX_DIR`). Mod tags aren't offered. A missing,
-/// unreadable or corrupt cache offers none.
+/// The tags completion offers (sb-go's `getCompletionTags`) that start
+/// with `typed`: Saltbox's, then `sandbox-` and each of Sandbox's, from the
+/// cache at `root`; Sandbox's entry is keyed by its checkout, `sandbox`'s
+/// answer (`appdata`'s `sandbox`, or `SB_SANDBOX_DIR`). That may read and
+/// parse the inventory, so it is asked only when `typed` can begin a
+/// Sandbox tag. Mod tags aren't offered. A missing, unreadable or corrupt
+/// cache offers none.
 #[must_use]
-pub(crate) fn cached(root: &Path, sandbox: &Path) -> Vec<String> {
+pub(crate) fn cached(root: &Path, typed: &str, sandbox: impl FnOnce() -> PathBuf) -> Vec<String> {
     let cache = TagCache::load(root);
-    let saltbox = cache.cached_tags(&Repo::saltbox(root));
-    let sandbox = cache.cached_tags(&Repo::sandbox(sandbox));
-    let saltbox = saltbox
-        .iter()
-        .filter_map(|tag| completion_tag(tag))
-        .map(ToString::to_string);
-    let sandbox = sandbox
-        .iter()
-        .filter_map(|tag| completion_tag(tag))
-        .map(|tag| [SANDBOX, tag].concat());
-    saltbox.chain(sandbox).collect()
+    let starting = |repo: &Repo, typed: &str, prefix: &str| -> Vec<String> {
+        cache
+            .cached_tags(repo)
+            .iter()
+            .filter_map(|tag| completion_tag(tag))
+            .filter(|tag| tag.starts_with(typed))
+            .map(|tag| [prefix, tag].concat())
+            .collect()
+    };
+    let mut tags = starting(&Repo::saltbox(root), typed, "");
+    // What `typed` leaves of a Sandbox tag's own name.
+    let own = typed
+        .strip_prefix(SANDBOX)
+        .or_else(|| SANDBOX.starts_with(typed).then_some(""));
+    if let Some(own) = own {
+        tags.extend(starting(&Repo::sandbox(&sandbox()), own, SANDBOX));
+    }
+    tags
 }
 
 /// A cached tag as completion offers it (sb-go's `completionTag`): trimmed,
@@ -202,43 +217,48 @@ fn completion_tag(raw: &str) -> Option<&str> {
     Some(raw.trim()).filter(|tag| !tag.is_empty())
 }
 
+/// `current` as the part kept and the part completed, the one after its
+/// last comma; the whitespace that starts that part is kept: the install
+/// command trims each tag, so the typed whitespace stays in the word while
+/// the rest is matched. `None` for a word with a control character, or
+/// starting with a quote (fish passes an unparsed opening one), which gets
+/// no candidates.
+///
+/// Why not clap's `Arg::value_delimiter`: the engine would pass only the
+/// part after the last comma (`rsplit_delimiter`, `clap_complete` 4.6.12
+/// `engine/complete.rs`), and sb-go's rules need the whole word: tags
+/// earlier in it are left out, and a leading quote gets no candidates.
+fn split(current: &str) -> Option<(&str, &str)> {
+    if current.chars().any(char::is_control) || current.starts_with(['\'', '"']) {
+        return None;
+    }
+    let completed = current.rfind(',').map_or(0, |comma| comma + 1);
+    let typed = current[completed..].trim_start();
+    Some(current.split_at(current.len() - typed.len()))
+}
+
 /// The candidates for `current` (sb-go's `completeInstallTags`): the part
-/// after its last comma is completed, the part before it kept, with the
-/// whitespace that starts the completed part; tags given in `earlier`
-/// words or earlier in `current` are left out; sorted, each once (a tag
-/// the cache lists twice is dropped after the sort, where a set of every
-/// tag offered cost an insert a tag). A word
-/// with a control character, or starting with a quote (fish passes an
-/// unparsed opening one), gets none.
+/// after its last comma is completed, what comes before it kept
+/// ([`split`]); tags given in `earlier` words or earlier in `current` are
+/// left out; sorted, each once (a tag the cache lists twice is dropped
+/// after the sort, where a set of every tag offered cost an insert a tag).
 #[must_use]
 pub(crate) fn candidates(tags: &[String], earlier: &[String], current: &str) -> Vec<String> {
-    if current.chars().any(char::is_control) || current.starts_with(['\'', '"']) {
+    let Some((kept, typed)) = split(current) else {
         return Vec::new();
-    }
+    };
     let mut selected: BTreeSet<&str> = earlier
         .iter()
         .flat_map(|word| word.split(','))
         .map(str::trim)
         .collect();
-    // Why not clap's `Arg::value_delimiter`: the engine would pass only the
-    // part after the last comma (`rsplit_delimiter`, `clap_complete` 4.6.11
-    // `engine/complete.rs`), and sb-go's rules need the whole word: tags
-    // earlier in it are left out, and a leading quote gets no candidates.
-    let (prefix, suffix) = match current.rfind(',') {
-        Some(comma) => {
-            selected.extend(current[..comma].split(',').map(str::trim));
-            current.split_at(comma + 1)
-        }
-        None => ("", current),
-    };
-    // The install command trims each tag; the typed whitespace stays in
-    // the word while the rest is matched.
-    let typed = suffix.trim_start();
-    let kept = &suffix[..suffix.len() - typed.len()];
+    if let Some((before, _)) = current.rsplit_once(',') {
+        selected.extend(before.split(',').map(str::trim));
+    }
     let mut out = Vec::new();
     for tag in tags.iter().filter_map(|tag| completion_tag(tag)) {
         if tag.starts_with(typed) && !selected.contains(tag) {
-            out.push([prefix, kept, tag].concat());
+            out.push([kept, tag].concat());
         }
     }
     out.sort();
