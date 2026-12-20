@@ -139,8 +139,9 @@ not a directory` (cmd/update.go:391-400).
      `branch '<branch>' doesn't exist on <Repo>'s remote` before anything
      in the worktree changes (decision 8).
   3. *Added 2026-11-19 (decision 12):* if `branch` is a local branch
-     (`git rev-parse --verify --quiet refs/heads/<branch>`), or is the
-     current branch, it must have an upstream, else `<Repo>: branch '<b>'
+     (*amended 2026-12-20:* the read below has a line of its own for it;
+     until then `git rev-parse --verify --quiet refs/heads/<branch>`), or
+     is the current branch, it must have an upstream, else `<Repo>: branch '<b>'
      has no upstream to update from`, before anything in the worktree
      changes. *Amended 2026-12-13 (decision 14):* the upstream is read
      with `git for-each-ref
@@ -190,7 +191,7 @@ not a directory` (cmd/update.go:391-400).
 - **`discards(current, branch)`** *(added 2026-11-19, decision 13)*:
   what `fetch_and_reset(branch)` would throw away, read before anything
   changes, each a local read (10 s), the counts as of the last fetch:
-  - **local commits:** when `refs/heads/<branch>` resolves, `git
+  - **local commits:** when `branch` is a local branch (step 3's read), `git
     rev-list --count <branch>@{u}..refs/heads/<branch>`, the commits the
     final reset to `@{u}` drops; a branch only on the remote has none. A
     local branch, or the current one, without an upstream is step 3's

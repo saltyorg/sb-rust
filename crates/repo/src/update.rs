@@ -184,8 +184,7 @@ impl Repo {
         if current != branch {
             self.require_remote_branch(branch, &token).await?;
         }
-        self.require_upstream(branch, current == branch, &token)
-            .await?;
+        self.tracked(branch, current == branch, &token).await?;
         let same_branch = current == branch;
         let resetting = format!("Resetting repository to {branch}");
         step.step(Labels::new(&resetting, &resetting), async |step| {
@@ -463,10 +462,10 @@ impl Repo {
     /// the refspecs it fetches ([`Repo::tracking_refspecs`]): only the
     /// remotes a check reads, so a branch the remote deleted since the
     /// last fetch is never read as there. Staying on `branch`, its
-    /// upstream remote, which [`Repo::require_tracked`] reads, else
+    /// upstream remote, which [`Repo::tracked`] reads, else
     /// `origin`; for a switch, `origin`, where the target must be
     /// ([`Repo::require_remote_branch`]), then the target's own upstream
-    /// remote when it is a local branch ([`Repo::require_upstream`]). The
+    /// remote when it is a local branch ([`Repo::tracked`]). The
     /// upstream remote is `git for-each-ref
     /// --format=%(refname)%00%(upstream:remotename) refs/heads/<branch>`
     /// (<https://git-scm.com/docs/git-for-each-ref#Documentation/git-for-each-ref.txt-upstream>),
@@ -577,54 +576,29 @@ impl Repo {
         branch: &str,
         token: &CancellationToken,
     ) -> Result<(), RepoError> {
-        let cmd = self
-            .git()
-            .arg("rev-parse")
-            .arg("--verify")
-            .arg("--quiet")
-            .shown_value(format!("refs/remotes/origin/{branch}"));
-        let ran = self.read(cmd, token).await?;
-        match ran.outcome.ending {
-            Ending::Exited(0) => Ok(()),
-            Ending::Exited(1) => Err(RepoError::MissingBranch {
+        let there = format!("refs/remotes/origin/{branch}");
+        if self.resolves(there, token).await? {
+            Ok(())
+        } else {
+            Err(RepoError::MissingBranch {
                 branch: branch.to_string(),
                 repo: self.name.clone(),
-            }),
-            _ => Err(RepoError::Git(
-                ran.check().err().map_or_default(|failed| failure(&failed)),
-            )),
+            })
         }
     }
 
-    /// `branch`'s upstream, before anything changes (repo spec, "Order"):
-    /// a local branch, and the current one always, must name one that is
-    /// still there ([`Repo::require_tracked`]); a branch only on the
-    /// remote needs none, since the reset's `checkout <branch> --` creates
-    /// it tracking `origin/<branch>` (git's guess,
+    /// Whether `branch` is a local branch, its upstream checked before
+    /// anything changes (repo spec, "Order"): a local branch, and the
+    /// `current` one always, must name one that is still there; a branch
+    /// only on the remote (no line of its own below) needs none, since the
+    /// reset's `checkout <branch> --` creates it tracking `origin/<branch>`
+    /// (git's guess,
     /// <https://git-scm.com/docs/git-checkout#Documentation/git-checkout.txt-gitcheckoutbranch>).
-    async fn require_upstream(
-        &self,
-        branch: &str,
-        current: bool,
-        token: &CancellationToken,
-    ) -> Result<(), RepoError> {
-        // A ref that isn't there exits 1; 128 is git failing, an error.
-        if !current
-            && !self
-                .resolves(format!("refs/heads/{branch}"), &[1], token)
-                .await?
-        {
-            return Ok(());
-        }
-        self.require_tracked(branch, token).await
-    }
-
-    /// `branch` has an upstream that is still there, by git's documented
-    /// tracking state: `git for-each-ref
+    /// Read by git's documented tracking state: `git for-each-ref
     /// --format=%(refname)%00%(upstream:short)%00%(upstream:track)
     /// refs/heads/<branch>`, its line matched by the whole ref name,
-    /// prints the upstream's name (empty when none is configured, or no
-    /// such local branch) and `[gone]` when its remote-tracking branch no
+    /// prints the upstream's name (empty when none is configured; no
+    /// line for the `current` branch, unborn, counts as none) and `[gone]` when its remote-tracking branch no
     /// longer exists, pruned since the remote deleted the branch
     /// (<https://git-scm.com/docs/git-for-each-ref#Documentation/git-for-each-ref.txt-upstream>,
     /// the `upstream` atom's `:track`). Why not `git rev-parse --verify
@@ -636,11 +610,12 @@ impl Repo {
     /// [`RepoError::NoUpstream`], [`RepoError::UpstreamGone`], or
     /// [`RepoError::Git`] when git fails, inside [`RepoError::NotRun`]
     /// when it can't be run.
-    pub(crate) async fn require_tracked(
+    pub(crate) async fn tracked(
         &self,
         branch: &str,
+        current: bool,
         token: &CancellationToken,
-    ) -> Result<(), RepoError> {
+    ) -> Result<bool, RepoError> {
         let cmd = self
             .git()
             .arg("for-each-ref")
@@ -652,14 +627,17 @@ impl Repo {
             .map_err(|failed| RepoError::Git(failure(&failed)))?;
         // Matched by the whole ref name, as `fetch_remotes` does: the
         // pattern also matches below a slash (`dev/feature` for `dev`).
-        let (upstream, track) = ran
+        let line = ran
             .stdout
             .lines()
             .filter_map(|line| line.split_once('\0'))
-            .find(|(refname, _)| refname.strip_prefix("refs/heads/") == Some(branch))
-            .map_or(("", ""), |(_, rest)| {
-                rest.split_once('\0').unwrap_or((rest, ""))
-            });
+            .find(|(refname, _)| refname.strip_prefix("refs/heads/") == Some(branch));
+        if line.is_none() && !current {
+            return Ok(false);
+        }
+        let (upstream, track) = line.map_or(("", ""), |(_, rest)| {
+            rest.split_once('\0').unwrap_or((rest, ""))
+        });
         if upstream.is_empty() {
             Err(RepoError::NoUpstream {
                 repo: self.name.clone(),
@@ -672,17 +650,16 @@ impl Repo {
                 upstream: upstream.to_owned(),
             })
         } else {
-            Ok(())
+            Ok(true)
         }
     }
 
     /// Whether `rev` names a commit: `git rev-parse --verify --quiet
-    /// <rev>` exits 0, or one of the codes in `missing`, which mean it
-    /// doesn't; any other ending is git's error.
+    /// <rev>` exits 0, or 1 when it doesn't; any other ending is git's
+    /// error.
     pub(crate) async fn resolves(
         &self,
         rev: String,
-        missing: &[i32],
         token: &CancellationToken,
     ) -> Result<bool, RepoError> {
         let cmd = self
@@ -694,7 +671,7 @@ impl Repo {
         let ran = self.read(cmd, token).await?;
         match ran.outcome.ending {
             Ending::Exited(0) => Ok(true),
-            Ending::Exited(code) if missing.contains(&code) => Ok(false),
+            Ending::Exited(1) => Ok(false),
             // Interrupted, timed out, killed or another exit: exec's own
             // text.
             _ => Err(RepoError::Git(
@@ -705,7 +682,7 @@ impl Repo {
 
     /// The reset sub-step's commands (sb-go's `resetCommands`, with the
     /// reset before checkout to `HEAD` and `--` after the branch). When
-    /// already on `branch` (`same_branch`), `require_upstream` already verified
+    /// already on `branch` (`same_branch`), `tracked` already verified
     /// tracking and `clean -df` followed by `reset --hard @{u}` reaches the
     /// same state without four redundant git spawns.
     async fn reset_to(
@@ -727,11 +704,11 @@ impl Repo {
                 .arg("--");
             self.change(step, checkout).await?;
             self.change(step, clean()).await?;
-            // Checked before anything changed too ([`Repo::require_upstream`]);
+            // Checked before anything changed too ([`Repo::tracked`]);
             // here again for the branch now checked out, which git's checkout
             // guess may have left without one (root's `branch.autoSetupMerge`
             // off; repo spec, Known limits).
-            self.require_tracked(branch, &step.token()).await?;
+            self.tracked(branch, true, &step.token()).await?;
         }
         let reset = self
             .git()

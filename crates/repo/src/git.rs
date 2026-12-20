@@ -167,7 +167,7 @@ impl Repo {
     /// [`RepoError::Git`] when git fails otherwise (no repository), inside
     /// [`RepoError::NotRun`] when it can't be run.
     pub async fn unborn(&self, token: &CancellationToken) -> Result<bool, RepoError> {
-        Ok(!self.resolves("HEAD".to_owned(), &[1], token).await?)
+        Ok(!self.resolves("HEAD".to_owned(), token).await?)
     }
 
     /// The checked-out commit: `git rev-parse HEAD`, captured within 10 s

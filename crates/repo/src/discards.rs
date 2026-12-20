@@ -196,11 +196,8 @@ impl Repo {
         let changes = self.local_changes(token).await?;
         let local = format!("refs/heads/{branch}");
         let upstream = format!("{branch}@{{u}}");
-        // A ref that isn't there exits 1; the upstream as the update's own
-        // check reads it (`require_upstream`, whose rule this is).
-        let is_local = self.resolves(local.clone(), &[1], token).await?;
-        let commits = if is_local || current == branch {
-            self.require_tracked(branch, token).await?;
+        // The upstream as the update's own check reads it.
+        let commits = if self.tracked(branch, current == branch, token).await? {
             let count = self
                 .git()
                 .arg("rev-list")
