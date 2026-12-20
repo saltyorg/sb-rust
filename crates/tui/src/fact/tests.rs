@@ -11,6 +11,7 @@ use insta::assert_snapshot;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
+use ratatui::widgets::StatefulWidget;
 use sb_cli_core::theme::{Palette, Profile};
 use std::time::Duration;
 
@@ -309,6 +310,91 @@ fn a_page_too_long_for_the_screen_opens_folded() {
     assert!(!shows(&mut p, 80, 12, "theme"));
     // The choice is made once: a taller screen keeps the folds.
     assert!(!shows(&mut p, 80, 40, "theme"));
+}
+
+/// Draws the page at `width` by `height` and checks that the list is the
+/// one all its rows give, its offset included.
+fn assert_draws_as_every_row_built(page: &mut Page, width: u16, height: u16) {
+    let mut state = page.list;
+    let all = page.settings_list(usize::MAX);
+    let terminal = drawn(page, width, height);
+    let area = page.hits.list;
+    let mut whole = ratatui::buffer::Buffer::empty(area);
+    StatefulWidget::render(all, area, &mut whole, &mut state);
+    for position in area.positions() {
+        assert_eq!(
+            terminal.backend().buffer()[position],
+            whole[position],
+            "{position} of {area}, offset {}, selected {:?}",
+            state.offset(),
+            state.selected()
+        );
+    }
+    assert_eq!(page.list, state);
+}
+
+/// Only the rows near the screen are built, and no move shows it: the
+/// steps, the pages, the jumps to either end, a search, a fold, the wheel
+/// and a resize.
+#[test]
+fn a_long_page_draws_as_every_row_built() {
+    let roles: Vec<App> = (0..30)
+        .map(|app| {
+            let name = format!("app{app:02}");
+            let facts = (0..5)
+                .map(|key| fact(&format!("key_{key}"), &format!("value {app} {key}")))
+                .collect();
+            role(&name, vec![(&name, facts)])
+        })
+        .collect();
+    let mut p = page_with(&roles);
+    drawn(&mut p, 80, 20);
+    assert_draws_as_every_row_built(&mut p, 80, 20);
+    p.folded.clear();
+    p.rebuild_rows();
+    assert_eq!(p.rows().len(), 180);
+    for code in [
+        KeyCode::Down,
+        KeyCode::PageDown,
+        KeyCode::PageDown,
+        KeyCode::Up,
+        KeyCode::End,
+        KeyCode::PageUp,
+        KeyCode::PageUp,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Home,
+        KeyCode::PageDown,
+    ] {
+        press(&mut p, code);
+        assert_draws_as_every_row_built(&mut p, 80, 20);
+    }
+    // Each move alone, with the offset left far from the selection.
+    for selected in [0, 179, 90, 3, 100, 0] {
+        p.list.select(Some(selected));
+        assert_draws_as_every_row_built(&mut p, 80, 20);
+    }
+    // Nothing selected: the offset alone, past the last row as well.
+    p.list.select(None);
+    for offset in [60, 179, 500, 0] {
+        *p.list.offset_mut() = offset;
+        assert_draws_as_every_row_built(&mut p, 80, 20);
+    }
+    press(&mut p, KeyCode::End);
+    for (width, height) in [(80, 40), (120, 12), (80, 6), (80, 200), (80, 20)] {
+        assert_draws_as_every_row_built(&mut p, width, height);
+    }
+    // A search: fewer rows than the offset it starts from.
+    press(&mut p, KeyCode::Char('/'));
+    for c in "key_3".chars() {
+        press(&mut p, KeyCode::Char(c));
+        assert_draws_as_every_row_built(&mut p, 80, 20);
+    }
+    press(&mut p, KeyCode::Down);
+    press(&mut p, KeyCode::End);
+    assert_draws_as_every_row_built(&mut p, 80, 20);
 }
 
 /// One fact is "1 setting".

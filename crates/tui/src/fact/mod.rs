@@ -1098,6 +1098,33 @@ impl Page {
         }
     }
 
+    /// The rows as ratatui's `List`, for an area `height` rows high. It
+    /// scrolls by the items' count and heights and draws one screen of
+    /// them, always with the selection in it, or its offset when nothing is
+    /// selected (`List::get_items_bounds`,
+    /// <https://docs.rs/crate/ratatui-widgets/0.3.2/source/src/list/rendering.rs>):
+    /// a row a screen or more from there is a blank item of the same
+    /// height. `List` and `Table` take every row up front, so which ones to
+    /// build is sb's. Why not a slice of the rows: the offset would then be
+    /// the slice's, and the mouse reads it as the page's.
+    fn settings_list(&self, height: usize) -> List<'static> {
+        let key_width = self.key_width();
+        let shown = self.list.selected().unwrap_or(self.list.offset());
+        let shown = shown.min(self.rows().len().saturating_sub(1));
+        let items = self.rows().iter().enumerate().map(|(index, &row)| {
+            if index.abs_diff(shown) < height {
+                self.item(row, key_width)
+            } else {
+                ListItem::new(Line::default())
+            }
+        });
+        // The selected row is one solid bar, as in the pickers.
+        let bar = self
+            .style(Role::SelectedFg)
+            .patch(self.bg(Role::SelectedBg));
+        List::new(items).highlight_symbol(MARK).highlight_style(bar)
+    }
+
     /// One row of the page; a row staged to be deleted is struck through.
     fn item(&self, row: Row, key_width: usize) -> ListItem<'static> {
         let target = self.target(row);
@@ -1455,19 +1482,7 @@ impl Screen for Page {
                 list_area,
             );
         } else {
-            let key_width = self.key_width();
-            let items: Vec<ListItem<'static>> = self
-                .rows()
-                .iter()
-                .map(|&row| self.item(row, key_width))
-                .collect();
-            // The selected row is one solid bar, as in the pickers.
-            let selected = self
-                .style(Role::SelectedFg)
-                .patch(self.bg(Role::SelectedBg));
-            let list = List::new(items)
-                .highlight_symbol(MARK)
-                .highlight_style(selected);
+            let list = self.settings_list(usize::from(list_area.height));
             frame.render_stateful_widget(list, list_area, &mut self.list);
         }
         frame.render_widget(
