@@ -177,11 +177,16 @@ flushed() {
   fi
   return 0
 }
-# journald restarted volatile: no /var/log/journal, no flushed flag.
+# journald restarted volatile: no /var/log/journal, no flushed flag. Its
+# socket takes the probe before /run's file is there, so that is waited for.
 volatile() {
   stop_jd TERM
   rm -rf /var/log/journal /run/log/journal /run/systemd/journal/flushed
   start_jd "$jd" sbf-probe
+  for _ in $(seq 1 50); do
+    [ -f "/run/log/journal/$mid/system.journal" ] && break
+    sleep 0.1
+  done
   [ -f "/run/log/journal/$mid/system.journal" ] || bad "$1: journald didn't start volatile"
   [ -e /var/log/journal ] && bad "$1: /var/log/journal is there before the page"
 }
@@ -418,6 +423,14 @@ volatile between-flush
 between sbf-between-flush 5 20 between-flush flush
 fi
 
+shows() { # file pattern: wait up to 10 s for a line of it
+  for _ in $(seq 1 100); do
+    grep -q "$2" "$1" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
 # during: $1 the identifier, $2 the rounds, $3 the pages a round. Each
 # round starts a writer of 5000 entries ("follow N", numbered on from the
 # last round) in bursts of 100, and while it writes takes $3 filtered
@@ -432,10 +445,14 @@ during() {
   : > go
   for r in $(seq 1 "$rounds"); do
     [ "$r" = "$flush_round" ] && volatile "$name: round $r"
-    : > written; rm -f fa.*.all fa.*.err
+    : > written; rm -f fa.*.all fa.*.err var-there
     lo=$(( (r - 1) * 5000 + 1 )) hi=$(( r * 5000 ))
     {
       for c in $(seq "$lo" 100 "$hi"); do
+        # The last 1,000 wait for the flush, so some always come after it.
+        if [ "$r" = "$flush_round" ] && [ "$c" -gt $(( hi - 1000 )) ]; then
+          for _ in $(seq 1 600); do [ -e var-there ] && break; sleep 0.1; done
+        fi
         seq "$c" $(( c + 99 )) | sed 's/^/follow /' | systemd-cat -t "$tag" && seq "$c" $(( c + 99 )) >> written
         sleep 0.01
       done
@@ -450,11 +467,22 @@ during() {
       # pages: the follows of the pages before it find /var's file new and
       # drop the copies of what their pages showed past their newest entry
       # (the plan's decision 26), and of the burst at it or the bursts they
-      # showed (follow-M1, Task 39).
+      # showed (follow-M1, Task 39). Those follows are running first, each
+      # seen to show an entry written after its page: one that starts
+      # during the flush shows the copies made after its start again
+      # (journal spec, Difference 13).
       if [ "$r" = "$flush_round" ] && [ "$p" = $(( pages / 2 )) ]; then
+        for q in $(seq 1 "$p"); do
+          shows "fa.$q.err" '^sb-journal: page read' || bad "$name: round $r page $q wasn't read before the flush"
+        done
+        echo "running" | systemd-cat -t "$tag"
+        for q in $(seq 1 "$p"); do
+          shows "fa.$q.all" '"MESSAGE":"running"' || bad "$name: round $r page $q wasn't followed before the flush"
+        done
         mkdir -p /var/log/journal
         journalctl --flush >/dev/null 2>&1 || bad "$name: round $r: flush"
         flushed "$name: round $r"
+        : > var-there
       fi
     done
     wait "$w"

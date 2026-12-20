@@ -75,7 +75,19 @@ two ways:
     flush (a container's overlayfs /run; on a host /run is tmpfs and
     journald removes it), sb's page shows the flushed entries twice on
     255 (follow.sh, 2026-11-13). Its merge is `journalctl -n`'s loop, so
-    by the same order journalctl does too (read from the code, not run).
+    by the same order journalctl does too (read from the code, not run;
+    the mid-flush reads below agree).
+  - **Read during a flush,** both files are there. With journald stopped
+    (SIGSTOP) part way through copying 25,000 entries and /run on tmpfs,
+    journalctl 255 printed every copied entry twice. 249 and 259 printed
+    each once reading forward (`journalctl`, `-n`), but `journalctl -r`
+    repeated some, 6 to 141 of them. sb's page reads newest first and gave
+    as many entries as `-r` in 12 reads on 249 and 259, and as
+    `journalctl` in 20 reads on 255 (containers of 22.04, 24.04 and 26.04,
+    2026-12-20).
+  - **A follow of sb's started during a flush** shows every entry copied
+    after its start again, on all three (18 runs of 18, journald stopped
+    the same way; journal spec, Difference 13).
 - **New objects:** journald raises the header's `arena_size` before it
   writes a new object's header and links it (`journal_file_append_object`
   calls `journal_file_allocate` first; journal-file.c at the v249, v255

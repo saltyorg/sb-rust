@@ -355,7 +355,8 @@ The `Follower` and its wake fd are `Send`.
   - The tail walks backwards and takes the last N, as journalctl's `-n`
     does.
   - Following merges forward.
-  - Flushed copies (/run against /var) show once.
+  - Flushed copies (/run against /var) show once, but for a page read
+    during the flush (docs/platform-notes/systemd-journal.md, "Flush").
   - journald 249's rotation double-writes show twice, as journalctl
     shows them.
 - **Paging back:** `Before(cursor)` gives the page before it, matched in
@@ -522,7 +523,10 @@ Only on corrupt, live or foreign files:
     never links it (journald died mid-link), the follow shows it and
     journalctl doesn't. stress.sh allows exactly the first.
 13. **Flush copies appended to a /var file already being followed** are
-    shown again (rare; declined in the prototype).
+    shown again (rare; declined in the prototype). So are those made after
+    a follow that starts part way through a flush (measured 2026-12-20).
+    On a host that is the moment at boot when journald moves /run's
+    journal to /var.
 14. **Field names aren't refused** for failing journalctl's validity
     rule; they are shown, sanitized.
 15. **journalctl's second forward walk** after `-n` (non-transitive
