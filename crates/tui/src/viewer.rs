@@ -1733,12 +1733,14 @@ impl Viewer {
         if self.around.is_some() {
             return;
         }
+        // Asked below only about the search's own matches, which count as
+        // the buffer's do, so a held one is a line with a match.
         let loaded: std::collections::HashSet<&Position> = self
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                Entry::Line(line, _, _) => Some(&line.position),
-                Entry::Notice(_) => None,
+                Entry::Line(line, hits, _) if *hits > 0 => Some(&line.position),
+                _ => None,
             })
             .collect();
         let held = |i: usize| {
