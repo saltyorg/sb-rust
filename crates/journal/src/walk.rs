@@ -410,7 +410,9 @@ fn decode_all(
 
 /// Each file's newest readable entry in its main list, with its offset,
 /// read once per page for its end and for the boot table
-/// (`JournalFile::tail`). As systemd 255's and 259's `generic_array_get`
+/// (`JournalFile::tail`). An archived file's is where its header says
+/// (`JournalFile::archived_tail`); any other's, and one the header doesn't
+/// give, is walked to. As systemd 255's and 259's `generic_array_get`
 /// going up (journal-file.c, which `journal_file_next_entry(f, 0,
 /// DIRECTION_UP)` calls; 249's returns the error instead), an entry or
 /// array that can't be read is passed over for the next older one; here
@@ -420,6 +422,9 @@ pub(crate) fn lasts(files: &[JournalFile], errors: &mut ReadErrors) -> Vec<Optio
     files
         .iter()
         .map(|f| {
+            if let Some(last) = f.archived_tail() {
+                return Some(last);
+            }
             for r in f.all_entries_rev() {
                 match r.and_then(|off| Ok((off, f.entry(off)?))) {
                     Ok(l) => return Some(l),

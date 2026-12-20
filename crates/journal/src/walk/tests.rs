@@ -2282,6 +2282,116 @@ fn a_forward_page_shows_a_flushed_copy_once_in(format: Format) {
     assert!(j.errors.is_empty(), "{:?}", texts(&j.errors));
 }
 
+/// `H_STATE`, and its `STATE_ARCHIVED` and `STATE_ONLINE` (journal-def.h).
+const STATE: usize = 16;
+const ARCHIVED: u8 = 2;
+const ONLINE: u8 = 1;
+/// `tail_entry_offset`.
+const H_TAIL_ENTRY: u64 = 264;
+
+/// A journal of 60 entries whose main list is a chain of arrays, as
+/// journald grows it, with the entries' offsets.
+fn chained(format: Format) -> (Crafted, Vec<u64>) {
+    let (mut c, l) = journal_in(format, 60);
+    let mut rest = &l.entries[..];
+    let mut link = H_ENTRY_ARRAY_OFFSET;
+    for n in [4, 8, 16, 32] {
+        let (items, after) = rest.split_at(n);
+        let array = c.array(items, n, 0);
+        c.set(link, array);
+        (link, rest) = (array + A_NEXT, after);
+    }
+    // Last in the arena, so a smaller header cuts no array off.
+    c.data(b"LAST=1");
+    (c, l.entries)
+}
+
+/// The newest entry `lasts` gives of the file at `path`: its offset and
+/// sequence number, the errors' texts and the preads it took.
+fn last_at(path: &Path) -> (Option<(u64, u64)>, Vec<String>, u64) {
+    let opener = Opener::default();
+    let (files, failed) = open(&[path.to_path_buf()], &opener, crate::OUTPUT_DEFAULT);
+    assert!(failed.is_empty());
+    let before = opener.counts().preads;
+    let mut errors = ReadErrors::default();
+    let last = lasts(&files, &mut errors).remove(0);
+    let preads = opener.counts().preads - before;
+    (last.map(|(o, e)| (o, e.seqnum)), texts(&errors), preads)
+}
+
+/// An archived file's newest entry is read where its header says, in one
+/// pread, where the same file with no such field (journald before 254)
+/// walks its main list's arrays; a tail page is the same either way.
+#[test]
+fn an_archived_files_newest_entry_is_where_its_header_says() {
+    each_format(|format| {
+        let (mut c, entries) = chained(format);
+        c.b[STATE] = ARCHIVED;
+        c.set(H_TAIL_ENTRY, entries[59]);
+        let named = c.file();
+        c.set(88, 264); // header_size
+        let older = c.file();
+        let want = Some((entries[59], 60));
+        assert_eq!(last_at(named.path()), (want, vec![], 1), "{format:?}");
+        let (last, errors, preads) = last_at(older.path());
+        assert_eq!((last, errors), (want, vec![]), "{format:?}");
+        assert!(preads > 4, "{format:?}: {preads} preads");
+        let page = |path: &Path| {
+            let mut j = one(path);
+            let records: Vec<_> = j
+                .tail(&[], 10, None)
+                .iter()
+                .map(|r| (r.cursor(), r.message().map(<[u8]>::to_vec)))
+                .collect();
+            assert!(j.errors.is_empty(), "{:?}", texts(&j.errors));
+            assert_eq!(records.len(), 10);
+            let end = end_of(&j.files, &mut j.errors);
+            (records, end.newest)
+        };
+        assert_eq!(page(named.path()), page(older.path()), "{format:?}");
+    });
+}
+
+/// journald counts an entry before it names it in the header
+/// (`journal_file_link_entry`), so a file it was writing, live or left as
+/// `.journal~` by one that died there, can name the entry before its
+/// newest: both are walked.
+#[test]
+fn a_file_not_archived_is_walked_for_its_newest_entry() {
+    let (mut c, entries) = chained(Format::Compact);
+    c.b[STATE] = ONLINE;
+    c.set(H_TAIL_ENTRY, entries[58]);
+    let dir = tempfile::tempdir().expect("dir");
+    for name in ["system.journal", "system@1.journal~"] {
+        let path = dir.path().join(name);
+        std::fs::copy(c.file().path(), &path).expect("copy");
+        let (last, errors, _preads) = last_at(&path);
+        assert_eq!((last, errors), (Some((entries[59], 60)), vec![]), "{name}");
+    }
+}
+
+/// An archived file whose header names no entry, or something that can't
+/// be read as one, is walked as before, with no error of its own.
+#[test]
+fn an_archived_file_whose_header_names_no_entry_is_walked() {
+    let (mut c, entries) = chained(Format::Regular);
+    c.b[STATE] = ARCHIVED;
+    let array = c.get(H_ENTRY_ARRAY_OFFSET);
+    for offset in [0, array, entries[59] + 4, 1 << 40, u64::MAX - 7] {
+        c.set(H_TAIL_ENTRY, offset);
+        let (last, errors, _preads) = last_at(c.file().path());
+        assert_eq!(
+            (last, errors),
+            (Some((entries[59], 60)), vec![]),
+            "{offset:#x}"
+        );
+    }
+    // A file with no entry has no newest one, whatever its header names.
+    c.set(H_TAIL_ENTRY, entries[59]);
+    c.set(H_N_ENTRIES, 0);
+    assert_eq!(last_at(c.file().path()), (None, vec![], 0));
+}
+
 /// A page's end: each file's inode and count, and the newest entry
 /// across them, unfiltered, the earlier file's on a tie, with its
 /// directory; a file with no entries adds no newest entry; one whose

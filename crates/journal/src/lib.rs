@@ -820,19 +820,20 @@ impl Journal {
     /// forward one page after another cycles too, and a caller paging on
     /// should stop at a cursor it has shown. The entry after a vanished or
     /// non-matching cursor isn't dropped (Difference 18). Every
-    /// page also reads each file's newest entry, for its `end`; on 24.04
-    /// and 26.04 the boot table reuses it, and reads one more entry only
-    /// for a file whose header names another tail (journald before 254, a
-    /// corrupt file, or one written to between the page's reads). On 26.04,
-    /// with two boots or more in the table, it also reads each boot's
-    /// newest file's tail entry's items, one pread each, up to its
-    /// `_MACHINE_ID=` (all of them without one). A filtered page's second
-    /// header read costs, per unsealed file, the header, one pread per array
-    /// of the main list up to the newest counted entry (about log2 of the
-    /// count), that entry's item and the entry, then each value looked up
-    /// again and, for an entry that carries it, its list bisected (O(log n)
-    /// preads): 18 on `crafted::journal(200)`, more when entries were
-    /// written during the page.
+    /// page also reads each file's newest entry, for its `end`: an archived
+    /// file's where its header names it, any other's at the end of its main
+    /// list (`walk::lasts`). On 24.04 and 26.04 the boot table reuses it,
+    /// and reads one more entry only for a file whose header names another
+    /// tail (journald before 254, a corrupt file, or one written to between
+    /// the page's reads). On 26.04, with two boots or more in the table, it
+    /// also reads each boot's newest file's tail entry's items, one pread
+    /// each, up to its `_MACHINE_ID=` (all of them without one). A filtered
+    /// page's second header read costs, per unsealed file, the header, one
+    /// pread per array of the main list up to the newest counted entry (about
+    /// log2 of the count), that entry's item and the entry, then each value
+    /// looked up again and, for an entry that carries it, its list bisected
+    /// (O(log n) preads): 18 on `crafted::journal(200)`, more when entries
+    /// were written during the page.
     #[must_use]
     pub fn page(&self, q: &Query, at: &Position, n: usize, limits: &Limits) -> Page {
         let mut errors = ReadErrors::default();

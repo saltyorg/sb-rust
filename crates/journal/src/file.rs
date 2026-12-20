@@ -614,6 +614,29 @@ impl JournalFile {
         self.entry_before(offset, u64::MAX)
     }
 
+    /// An archived file's newest entry, with its offset, from the header's
+    /// `tail_entry_offset`: one read where the main list's end takes one
+    /// per array of its chain. `None` sends the caller to the main list: a
+    /// file that isn't archived or has no entry, a header without the
+    /// field (journald before 254) or with none set, and an entry that
+    /// can't be read there.
+    ///
+    /// Why archived files alone, not `sealed`'s: journald links an entry
+    /// into the main list and counts it, and only then names it here
+    /// (`journal_file_link_entry`, journal-file.c v255 and v259). So the
+    /// header of a live file, or of one its journald died writing
+    /// (`.journal~`), can name the entry before the newest. An archived
+    /// file has no such gap: `journal_file_set_offline_internal`
+    /// (journal-file-util.c v255) writes `STATE_ARCHIVED` once everything
+    /// before it is synced, and nothing is written after it.
+    pub(crate) fn archived_tail(&self) -> Option<(u64, Entry)> {
+        let h = &self.header;
+        let offset = h
+            .tail_entry_offset
+            .filter(|&offset| h.archived() && h.n_entries > 0 && offset != 0)?;
+        Some((offset, self.entry(offset).ok()?))
+    }
+
     /// The file's newest entry as sd-journal's boot table reads it (v255
     /// and v259 sd-journal.c `journal_file_read_tail_timestamp`, the same
     /// steps in both): the entry `tail_entry_offset` names, or in a header

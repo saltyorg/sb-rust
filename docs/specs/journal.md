@@ -1084,7 +1084,18 @@ passed the matrix (the plan's Task 12), and its FINDINGS moved to
     - The table reuses the newest entry each page reads for its end, and
       reads one more entry only for a file whose header names another
       tail (journald before 254, or a corrupt file): asserted in
-      `the_boot_table_reads_at_most_one_entry_per_file`. On 26.04, with two
+      `the_boot_table_reads_at_most_one_entry_per_file`. An archived
+      file's newest entry is read where its header's `tail_entry_offset`
+      names it (journald 254 and later), one pread instead of one per
+      array of the main list (amended 2026-12-20). Any other file's is
+      the main list's last, live or `.journal~`: journald counts an entry
+      before it names it in the header, so a header read in between, or
+      left by a journald that died there, is one entry behind
+      (docs/platform-notes/systemd-journal.md, "The order journald links
+      an entry in"). An archived file whose header has no such field, or
+      names no readable entry, is read the same way. A page that reads
+      nothing else of a damaged main list then doesn't report the damage;
+      a read that uses the list still does. On 26.04, with two
       boots or more in the table, it also reads each boot's newest file's
       tail entry's items up to its `_MACHINE_ID=`, one pread each
       (`the_tail_entrys_machine_id_costs_a_pread_per_item_read`): only
