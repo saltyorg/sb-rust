@@ -292,7 +292,7 @@ impl Session {
     /// any role file that can't be read or parsed, naming it.
     pub fn open(path: &Path) -> Result<Self, SessionError> {
         let dir = open_directory(path).map_err(SessionError::Directory)?;
-        let editor = open_regular(&dir, EDITOR_LOCK, LOCK_FLAGS, Mode::from_raw_mode(0o640))
+        let (editor, _) = open_regular(&dir, EDITOR_LOCK, LOCK_FLAGS, Mode::from_raw_mode(0o640))
             .map_err(SessionError::EditorLock)?;
         let editor = match lock_now(editor) {
             Ok(held) => held,
@@ -335,7 +335,7 @@ impl Session {
         hooks: &mut dyn SaveHooks,
     ) -> Result<Option<RoleLock>, super::apply::SaveError> {
         let name = format!("{role}.ini.lock");
-        let mut fd = open_regular(&self.dir, &name, LOCK_FLAGS, Mode::from_raw_mode(0o640))?;
+        let (mut fd, _) = open_regular(&self.dir, &name, LOCK_FLAGS, Mode::from_raw_mode(0o640))?;
         let start = Instant::now();
         let mut logged = false;
         let held = loop {
@@ -436,13 +436,13 @@ pub(super) fn open_directory(path: &Path) -> io::Result<OwnedFd> {
 /// `name` in `dir`, opened with `flags` (and `mode` when created): never
 /// through a symlink, never anything but a regular file, and the same file
 /// before, at and after the open. `O_NONBLOCK`, so a FIFO put in its place
-/// can't hang the open.
+/// can't hang the open. With what it was as opened.
 pub(super) fn open_regular(
     dir: &OwnedFd,
     name: &str,
     flags: OFlags,
     mode: Mode,
-) -> Result<OwnedFd, FileError> {
+) -> Result<(OwnedFd, Stat), FileError> {
     let before = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => {
             check_type(name, &stat)?;
@@ -461,7 +461,7 @@ pub(super) fn open_regular(
         return Err(FileError::Changed(name.to_owned()));
     }
     same_file(dir, name, id)?;
-    Ok(fd)
+    Ok((fd, opened))
 }
 
 fn check_type(name: &str, stat: &Stat) -> Result<(), FileError> {
@@ -486,9 +486,13 @@ pub(super) fn same_file(dir: &OwnedFd, name: &str, id: Id) -> Result<(), FileErr
 /// throughout.
 pub(super) fn read_role(dir: &OwnedFd, role: &str) -> Result<RoleState, FileError> {
     let name = format!("{role}.ini");
-    let fd = open_regular(dir, &name, OFlags::RDONLY, Mode::empty())?;
-    let stat = rustix::fs::fstat(&fd).map_err(|err| FileError::io(&name, err))?;
-    let mut data = Vec::new();
+    let (fd, stat) = open_regular(dir, &name, OFlags::RDONLY, Mode::empty())?;
+    // Room for the file as opened and one byte more, so `read_to_end` fills
+    // it in one read and sees the end in the next (cli-core's
+    // `read_opened_bytes`). A file that grew is still read to its end or
+    // the cap.
+    let sized = usize::try_from(stat.st_size).unwrap_or(MAX_FILE_BYTES);
+    let mut data = Vec::with_capacity(sized.min(MAX_FILE_BYTES) + 1);
     std::fs::File::from(fd)
         .take(MAX_FILE_BYTES as u64 + 1)
         .read_to_end(&mut data)
