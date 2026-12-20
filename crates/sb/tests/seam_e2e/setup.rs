@@ -314,7 +314,6 @@ fn a_fresh_install_runs_sb_gos_sequence() {
             "dpkg-query",
             "apt-get",
             "apt-get",
-            "apt-get",
             "lsb_release",
             "apt-get",
             "apt-get",

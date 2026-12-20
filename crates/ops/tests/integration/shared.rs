@@ -68,7 +68,7 @@ fn mode(path: &std::path::Path) -> u32 {
 }
 
 #[tokio::test]
-async fn prerequisites_run_sb_gos_sequence() {
+async fn prerequisites_run_in_order() {
     let host = Host::new();
     std::fs::write(host.sources_d().join("docker.list"), "deb x y\n").expect("source");
     let (apt, dirs) = (host.apt(), host.dirs());
@@ -80,21 +80,20 @@ async fn prerequisites_run_sb_gos_sequence() {
         calls,
         [
             "apt-get update".to_string(),
-            "apt-get install -y git curl".to_string(),
-            "apt-get install -y software-properties-common apt-transport-https".to_string(),
+            "apt-get install -y git curl software-properties-common apt-transport-https"
+                .to_string(),
             "lsb_release -sc".to_string(),
             "apt-get update".to_string(),
             format!("apt-get install -y {packages}"),
         ]
     );
-    // Each step under sb-go's label, in sb-go's order: the directories
-    // between the first two installs.
+    // Each step under sb-go's label, in sb-go's order, but its first two
+    // installs, one here before the directories (ops difference 87).
     let labels = [
         "Updating apt package cache ".to_string(),
-        "Installing git and curl".to_string(),
+        "Installing git, curl and the repository tools".to_string(),
         format!("Creating directory {}", dirs.git.display()),
         format!("Creating directory {}", dirs.ansible.display()),
-        "Installing software-properties-common and apt-transport-https".to_string(),
         "Adding apt repositories".to_string(),
         "Updating apt package cache again".to_string(),
         "Installing additional required packages".to_string(),
@@ -138,6 +137,27 @@ async fn a_failing_update_stops_the_prerequisites_with_sb_gos_words() {
     );
     // Nothing after the failed step ran: no directory was created.
     assert!(!dirs.ansible.exists());
+}
+
+/// The first install failing ends the sequence under its own words,
+/// before any directory is made or any source is touched.
+#[tokio::test]
+async fn a_failing_first_install_stops_the_prerequisites() {
+    let host = Host::new();
+    let source = host.sources_d().join("docker.list");
+    std::fs::write(&source, "deb x y\n").expect("source");
+    let _ = host.stand_in("apt-get", "case \"$*\" in *install*) exit 1 ;; esac");
+    let (apt, dirs) = (host.apt(), host.dirs());
+    let ran = in_step(async |step| prereq::prerequisites(step, &apt, &dirs, "run1").await).await;
+    assert!(ran.error.is_some(), "{}", ran.screen);
+    assert!(
+        ran.screen
+            .contains("error installing git, curl and the repository tools"),
+        "{}",
+        ran.screen
+    );
+    assert!(!dirs.ansible.exists());
+    assert!(source.exists());
 }
 
 /// A later step's failure ends the sequence with its own words: an

@@ -467,7 +467,6 @@ async fn a_fresh_install_runs_every_phase_in_sb_gos_order() {
             "dpkg-query",
             "apt-get",
             "apt-get",
-            "apt-get",
             "lsb_release",
             "apt-get",
             "apt-get",

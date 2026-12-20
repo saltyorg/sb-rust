@@ -140,7 +140,6 @@ fn gha_runs_sb_gos_sequence_on_a_symlinked_root() {
         [
             "apt-get",
             "apt-get",
-            "apt-get",
             "lsb_release",
             "apt-get",
             "apt-get",

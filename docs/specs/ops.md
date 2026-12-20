@@ -171,12 +171,14 @@ named as in sb-go (`<name>`, success `<name> completed`):
 2. **Installing system prerequisites** (`prerequisites`, shared with
    gha; error `error during initial setup: <cause>`):
    1. `apt::update_lists`;
-   2. install `git curl`;
+   2. install `git curl software-properties-common
+      apt-transport-https`, in one call (*amended 2026-12-20, the
+      maintainer*; difference 87). `add_repositories` runs
+      `lsb_release`, which comes with software-properties-common;
    3. create `/srv/git` and `/srv/ansible`, 0755 when created;
-   4. install `software-properties-common apt-transport-https`;
-   5. `add_repositories` (**destructive**, see below);
-   6. `apt::update_lists` again;
-   7. install `locales nano wget jq file gpg-agent build-essential
+   4. `add_repositories` (**destructive**, see below);
+   5. `apt::update_lists` again;
+   6. install `locales nano wget jq file gpg-agent build-essential
       libssl-dev libffi-dev python3-dev python3-testresources python3-apt
       python3-venv python3-pip` (sb-go's list but libpq-dev, difference
       71).
@@ -1856,6 +1858,14 @@ Git hooks (the maintainer, 2026-12-12; decision 53):
     warning, not an error: its other names share the mode, and a user's
     own hard-linked config is no fault. sb-go followed the root's link,
     read any default and gave every config file 0600.
+
+`setup` and `gha`, the prerequisites (2026-12-20):
+87. git, curl, software-properties-common and apt-transport-https are
+    one `apt-get install`, before the two directories are made, under
+    `Installing git, curl and the repository tools`; sb-go runs two
+    installs, with the directories between. apt's fixed work is done
+    once less, and the same packages are there before
+    `add_repositories` (the maintainer, 2026-12-20).
 
 ## Scope
 
