@@ -162,7 +162,7 @@ pub enum ExtractError {
 }
 
 /// The one regular entry named `speedtest` in the gzipped tar `archive`,
-/// written to `destination` (created exclusively, 0700, synced), as
+/// written to `destination` (created exclusively, 0700), as
 /// sb-go's `extractSpeedtest`: a second such entry, one that isn't a
 /// regular file, or a size of 0 or over 64 MiB fails, and a file it
 /// created is removed then. tar's reader over flate2's `MultiGzDecoder`,
@@ -208,8 +208,9 @@ pub fn extract(archive: &Path, destination: &Path) -> Result<(), ExtractError> {
 }
 
 /// `entry` (tar already limits it to its `size`) into a new 0700 file at
-/// `destination`, synced; the file is removed again when anything after
-/// its creation fails, and one already there is left alone.
+/// `destination`; the file is removed again when anything after its
+/// creation fails, and one already there is left alone. Not synced: it
+/// lives in bench's private directory, removed with the run.
 ///
 /// The entry is decompressed first into a scratch file beside
 /// `destination`, outside cli-core's fork lock: sb never runs that file,
@@ -222,8 +223,7 @@ pub fn extract(archive: &Path, destination: &Path) -> Result<(), ExtractError> {
 /// (ETXTBSY, `fork_lock`): the lock is held for a local copy, not for the
 /// decompression's work. Why not the bytes in memory: a write from memory
 /// still holds the lock for the whole write, and holds the program in
-/// memory. Synced after through a handle of its own, so the sync holds no
-/// child back.
+/// memory.
 fn write_entry(entry: &mut impl io::Read, size: u64, destination: &Path) -> io::Result<()> {
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     let mut scratch = tempfile::Builder::new()
@@ -253,11 +253,7 @@ fn write_entry(entry: &mut impl io::Read, size: u64, destination: &Path) -> io::
     drop(scratch);
     let written = copied.and_then(|written| {
         if written == size {
-            // A read-only handle can be synced on Linux (fsync(2),
-            // HISTORY: a writable one is System V Release 4's rule,
-            // "forbidden by POSIX",
-            // <https://man7.org/linux/man-pages/man2/fsync.2.html>).
-            std::fs::File::open(destination).and_then(|output| output.sync_all())
+            Ok(())
         } else {
             Err(io::Error::other(format!(
                 "entry size mismatch: expected {size} bytes, got {written}"
