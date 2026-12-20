@@ -37,6 +37,35 @@ fn tree_recorder(
     }
 }
 
+/// The walk of `root` by one thread alone, nothing split off: the order
+/// is the directory's, so a test can change the tree at a given entry.
+/// In place of the whole [`super::ensure_tree`], whose threads have none.
+fn ensure_tree(
+    root: &Path,
+    ids: Ids,
+    chown: &mut impl FnMut(&Entry<'_>, Ids) -> io::Result<()>,
+) -> Result<usize, OwnerError> {
+    let crew = Crew::new(Walk::new(root, MAX_OPEN));
+    worked(crew, root, ids, chown)
+}
+
+/// `crew`'s walk of `root` done by this thread: the count, or the failure
+/// as [`super::ensure_tree`] gives it.
+fn worked(
+    crew: Crew,
+    root: &Path,
+    ids: Ids,
+    chown: &mut impl FnMut(&Entry<'_>, Ids) -> io::Result<()>,
+) -> Result<usize, OwnerError> {
+    let changed = crew.work(root, ids, chown);
+    crew.into_failure().map_or(Ok(changed), |cause| {
+        Err(OwnerError::Recursive {
+            root: root.to_path_buf(),
+            cause: Box::new(cause),
+        })
+    })
+}
+
 #[test]
 fn an_empty_user_skips_without_a_lookup() {
     let found = ids_with("", |_| panic!("looked up")).expect("skipped");
@@ -823,8 +852,9 @@ fn a_link_to_a_directory_outside_the_tree_keeps_its_target_owned() {
     assert_eq!(ids_of(&root.join("sub/one")), OTHER);
 }
 
-/// What the tree skips: a vanished entry anywhere; a link or a
-/// non-directory below the root only; no other error.
+/// What the tree skips: a vanished entry anywhere; a link, a
+/// non-directory or a directory moved out of the tree below the root
+/// only; no other error.
 #[test]
 fn gone_is_a_vanished_entry_or_a_swap_below_the_root() {
     let root = Path::new("/r");
@@ -832,7 +862,11 @@ fn gone_is_a_vanished_entry_or_a_swap_below_the_root() {
     let errno = |errno: rustix::io::Errno| io::Error::from_raw_os_error(errno.raw_os_error());
     assert!(gone(root, root, &errno(rustix::io::Errno::NOENT)));
     assert!(gone(below, root, &errno(rustix::io::Errno::NOENT)));
-    for swapped in [rustix::io::Errno::LOOP, rustix::io::Errno::NOTDIR] {
+    for swapped in [
+        rustix::io::Errno::LOOP,
+        rustix::io::Errno::NOTDIR,
+        rustix::io::Errno::XDEV,
+    ] {
         assert!(gone(below, root, &errno(swapped)));
         assert!(!gone(root, root, &errno(swapped)));
     }
@@ -972,4 +1006,343 @@ fn a_root_symlink_with_trailing_slash_is_not_followed() {
         FileType::Symlink
     );
     assert!(walk.next().is_none(), "must not descend into target");
+}
+
+/// A crew for `root`'s walk in which `idle` threads seem to wait, so this
+/// thread's walk splits off each directory it reaches until that many
+/// parts wait, then walks them itself: what several threads do, in a
+/// fixed order.
+fn splitting(root: &Path, idle: usize, max_open: usize) -> Crew {
+    let crew = Crew::new(Walk::new(root, max_open));
+    let mut state = crew.lock();
+    state.idle = idle;
+    crew.wanted.store(state.wants(), Ordering::Relaxed);
+    drop(state);
+    crew
+}
+
+/// The device and inode of `entry` as the walk would change it: through
+/// its directory's descriptor, whatever its path names now.
+fn inode(entry: &Entry<'_>) -> (u64, u64) {
+    let stat = match entry.at {
+        At::Path => rustix::fs::lstat(&entry.path),
+        At::Root(dir) => rustix::fs::fstat(dir),
+        At::Name(dir, name) => rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW),
+    }
+    .expect("stat");
+    (stat.st_dev, stat.st_ino)
+}
+
+/// The device and inode `path` names now.
+fn inode_of(path: &Path) -> (u64, u64) {
+    let metadata = path.symlink_metadata().expect("lstat");
+    (metadata.dev(), metadata.ino())
+}
+
+/// One thread's walk, the splits and four threads change the same
+/// entries of [`varied_tree`], each once, and count them.
+#[test]
+fn a_shared_walk_changes_what_one_threads_does() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    varied_tree(dir.path());
+    same_however_shared(dir.path(), TREE_ENTRIES);
+}
+
+/// `root`'s `entries` entries are each changed once and counted, by one
+/// thread alone, by one that splits its walk for 1 to 3 others (with few
+/// listings open too), and by four threads.
+fn same_however_shared(root: &Path, entries: usize) {
+    let mut alone: Vec<PathBuf> = Vec::new();
+    let count = ensure_tree(root, OTHER, &mut |entry: &Entry<'_>, _| {
+        alone.push(entry.path.clone());
+        Ok(())
+    });
+    assert_eq!(count.expect("alone"), entries);
+    alone.sort();
+    assert_eq!(alone.len(), entries);
+    for (idle, max_open) in [(1, 1), (1, MAX_OPEN), (3, 1), (3, MAX_OPEN / THREADS)] {
+        let mut split = Vec::new();
+        let count = worked(
+            splitting(root, idle, max_open),
+            root,
+            OTHER,
+            &mut |entry: &Entry<'_>, _| {
+                assert_eq!(inode(entry), inode_of(&entry.path));
+                split.push(entry.path.clone());
+                Ok(())
+            },
+        );
+        assert_eq!(count.expect("split"), entries);
+        split.sort();
+        assert_eq!(split, alone, "{idle} idle, max_open {max_open}");
+    }
+    let shared = Mutex::new(Vec::new());
+    let count = super::ensure_tree(root, OTHER, &|entry: &Entry<'_>, _| {
+        shared.lock().expect("lock").push(entry.path.clone());
+        Ok(())
+    });
+    assert_eq!(count.expect("shared"), entries);
+    let mut shared = shared.into_inner().expect("lock");
+    shared.sort();
+    assert_eq!(shared, alone);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        // Each case makes a tree on disk and walks it six times.
+        cases: 32,
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// Whatever the tree's shape. Each number adds one entry: to the
+    /// directory made so far it names (modulo their count), a directory, a
+    /// file or a link to the tree's root by its remainder.
+    #[test]
+    fn any_tree_is_changed_the_same_however_it_is_shared(
+        entries in proptest::collection::vec(0_usize..3_000, 0..60),
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        fs::create_dir(&root).expect("root");
+        let mut dirs = vec![root.clone()];
+        for (n, entry) in entries.iter().enumerate() {
+            let path = dirs[entry / 3 % dirs.len()].join(n.to_string());
+            match entry % 3 {
+                0 => fs::write(&path, "x").expect("file"),
+                1 => symlink(&root, &path).expect("link"),
+                _ => {
+                    fs::create_dir(&path).expect("dir");
+                    dirs.push(path);
+                }
+            }
+        }
+        same_however_shared(&root, entries.len() + 1);
+    }
+}
+
+/// No more parts ever wait than threads wait for one, so the listings
+/// open stay within the walks' own limits.
+#[test]
+fn no_more_parts_wait_than_idle_threads() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    varied_tree(dir.path());
+    for idle in 0..THREADS {
+        let crew = splitting(dir.path(), idle, 1);
+        let mut most = 0;
+        crew.work(dir.path(), OTHER, &mut |_: &Entry<'_>, _| {
+            most = most.max(crew.lock().parts.len());
+            Ok(())
+        });
+        assert!(most <= idle, "{most} parts for {idle} idle threads");
+        assert_eq!(most > 0, idle > 0);
+    }
+}
+
+/// What both the first directory of [`split_and_outside`] and the one
+/// outside the tree hold, themselves included.
+const HELD: [&str; 5] = ["", "d0", "d0/file", "d1", "d1/file"];
+
+/// `root`, its [`two_directories`], the first holding two directories
+/// with a file each ([`HELD`]), a directory outside the tree holding the
+/// same names, and a path to move the first to.
+fn split_and_outside(dir: &Path) -> (PathBuf, [PathBuf; 2], PathBuf, PathBuf) {
+    let root = dir.join("root");
+    fs::create_dir(&root).expect("root");
+    let both = two_directories(&root);
+    let outside = dir.join("outside");
+    for at in [&both[0], &outside] {
+        for name in ["d0", "d1"] {
+            fs::create_dir_all(at.join(name)).expect("dir");
+            fs::write(at.join(name).join("file"), "x").expect("file");
+        }
+    }
+    (root, both, outside, dir.join("moved"))
+}
+
+/// A directory split off, then swapped for a link before the part is
+/// walked: the part is the directory that was opened, and the link's
+/// target is never listed or changed.
+#[test]
+fn a_directory_swapped_for_a_link_after_its_split_is_not_followed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (root, [first, second], outside, moved) = split_and_outside(dir.path());
+    let theirs = HELD.map(|name| inode_of(&outside.join(name)));
+    let mut seen = Vec::new();
+    // One listing open, and no thread waits once `first` was split off:
+    // the part's own listing is closed for `d0`'s or `d1`'s, then opened
+    // again, beneath its descriptor, while `first` is the link.
+    let crew = splitting(&root, 1, 1);
+    let changed = crew.work(&root, OTHER, &mut |entry: &Entry<'_>, _| {
+        if entry.path == second {
+            let mut state = crew.lock();
+            assert_eq!(state.parts.len(), 1);
+            state.idle = 0;
+            swap_for_link(&first, &moved, &outside);
+        }
+        seen.push(inode(entry));
+        Ok(())
+    });
+    assert!(crew.into_failure().is_none());
+    assert_eq!(changed, 2 + HELD.len());
+    assert!(!seen.iter().any(|entry| theirs.contains(entry)), "{seen:?}");
+    for name in HELD {
+        assert!(seen.contains(&inode_of(&moved.join(name))), "{name}");
+    }
+}
+
+/// A directory swapped for a link, or removed, once given and before its
+/// split opens it is skipped, as before its listing in one walk, and
+/// both the walk and the crew go on.
+#[test]
+fn a_directory_gone_before_its_split_is_skipped() {
+    for link in [true, false] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (root, [first, second], outside, moved) = split_and_outside(dir.path());
+        fs::write(second.join("file"), "x").expect("file");
+        let mut seen = Vec::new();
+        let changed = worked(
+            splitting(&root, 1, MAX_OPEN),
+            &root,
+            OTHER,
+            &mut |entry: &Entry<'_>, _| {
+                if entry.path == first && link {
+                    swap_for_link(&first, &moved, &outside);
+                } else if entry.path == first {
+                    fs::remove_dir_all(&first).expect("remove");
+                }
+                seen.push(entry.path.clone());
+                Ok(())
+            },
+        )
+        .expect("skipped");
+        seen.sort();
+        let mut expected = [root, first, second.clone(), second.join("file")];
+        expected.sort();
+        assert_eq!(seen, expected, "link: {link}");
+        assert_eq!(changed, 4);
+    }
+}
+
+/// A part's entry that can't be changed is the whole walk's error, and
+/// the parts still waiting are never walked.
+#[test]
+fn a_failure_in_one_part_stops_the_others() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (root, [first, second], ..) = split_and_outside(dir.path());
+    let mut seen = Vec::new();
+    let error = worked(
+        splitting(&root, 1, MAX_OPEN),
+        &root,
+        OTHER,
+        &mut |entry: &Entry<'_>, _| {
+            if entry.path == second {
+                return Err(io::Error::from_raw_os_error(1));
+            }
+            seen.push(entry.path.clone());
+            Ok(())
+        },
+    )
+    .expect_err("failed");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "set recursive ownership of {}: set ownership of {}: Operation not permitted (os error 1)",
+            root.display(),
+            second.display()
+        )
+    );
+    // `first` was split off and still waiting.
+    assert_eq!(seen, [root, first]);
+}
+
+/// Every entry failing in four threads: one error, the first, and no
+/// thread left waiting.
+#[test]
+fn failures_in_every_thread_give_one_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    varied_tree(dir.path());
+    let calls = AtomicUsize::new(0);
+    let error = super::ensure_tree(dir.path(), OTHER, &|entry: &Entry<'_>, _| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        if entry.path == dir.path() {
+            return Ok(());
+        }
+        Err(io::Error::from_raw_os_error(1))
+    })
+    .expect_err("failed");
+    let text = error.to_string();
+    let head = format!(
+        "set recursive ownership of {0}: set ownership of {0}/",
+        dir.path().display()
+    );
+    assert!(text.starts_with(&head), "{text}");
+    assert!(
+        text.ends_with(": Operation not permitted (os error 1)"),
+        "{text}"
+    );
+    assert!(calls.into_inner() <= 1 + THREADS);
+}
+
+/// A panic in one thread is the caller's, and leaves no thread waiting.
+#[test]
+fn a_panic_in_a_thread_ends_the_walk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    varied_tree(dir.path());
+    let walked = std::panic::catch_unwind(|| {
+        super::ensure_tree(dir.path(), OTHER, &|entry: &Entry<'_>, _| {
+            assert!(!entry.path.ends_with("bottom"), "the invented panic");
+            Ok(())
+        })
+    });
+    assert!(walked.is_err());
+}
+
+/// An odd root, shared: a missing one counts nothing, a file or a link
+/// itself, one below a file is refused.
+#[test]
+fn a_shared_walk_of_an_odd_root_ends() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("file");
+    fs::write(&file, "x").expect("file");
+    let link = dir.path().join("link");
+    symlink(dir.path(), &link).expect("link");
+    let empty = dir.path().join("empty");
+    fs::create_dir(&empty).expect("empty");
+    let shared = |root: &Path| super::ensure_tree(root, OTHER, &|_: &Entry<'_>, _| Ok(()));
+    assert_eq!(shared(&dir.path().join("missing")).expect("missing"), 0);
+    for one in [&file, &link, &empty] {
+        assert_eq!(shared(one).expect("one"), 1, "{}", one.display());
+    }
+    assert_eq!(
+        shared(&file.join("below")).expect_err("below").to_string(),
+        format!(
+            "set recursive ownership of {0}: inspect ownership of {0}: Not a directory (os error 20)",
+            file.join("below").display()
+        )
+    );
+}
+
+/// The real change on four threads: only the entries with another owner
+/// are changed and counted, and a second walk changes none.
+#[test]
+fn only_wrong_owners_are_changed_and_counted() {
+    if !sb_cli_core::testing::root_tests() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    fs::create_dir(&root).expect("root");
+    varied_tree(&root);
+    let right = [root.join("a/sub"), root.join("b"), root.join("dangling")];
+    for path in &right {
+        lchown(path, OTHER).expect("lchown");
+    }
+    let changed = super::ensure_tree(&root, OTHER, &chown).expect("tree");
+    assert_eq!(changed, TREE_ENTRIES - right.len());
+    for entry in walkdir::WalkDir::new(&root) {
+        let entry = entry.expect("entry");
+        assert_eq!(ids_of(entry.path()), OTHER, "{}", entry.path().display());
+    }
+    assert_eq!(super::ensure_tree(&root, OTHER, &chown).expect("again"), 0);
 }

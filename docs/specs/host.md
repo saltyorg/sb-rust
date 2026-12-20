@@ -67,6 +67,15 @@ left out: benchmark.go and the journal log stream (Scope).
      as a vanished entry is, and the walk goes on. walkdir 3.1's `Cursor`
      walks by descriptor too, but past its `max_open` it opens again by
      path (ADR-039).
+     *Amended 2026-12-20 (the maintainer):* four threads walk a root. A
+     thread with nothing to do takes over a directory another one just
+     reached and opened as above: its descriptor changes hands, never its
+     path. At most 32 listings are open in all. Entries are changed in no
+     fixed order, a directory before what it holds; a directory moved out
+     of the tree while its listing is opened again is skipped as a vanished
+     one is; the first error stops every thread and is returned, and
+     entries after it in the walk's old order may be changed by then
+     (ADR-039).
      A hard link in a tree is changed as any regular file is: its inode
      is shared, so every name for it changes owner, the ones outside the
      tree included, as with sb-go's `lchown` and any recursive `chown`.
@@ -386,6 +395,8 @@ Until it is verified, the code marks difference 1 UNVERIFIED.
   - A symlink itself is changed, never its target.
 - **`ensure_owner_recursive(user, paths)`:** the same over a walk
   (assumption 3).
+  - The roots are walked one after the other, each on four threads; the
+    first error ends the call.
   - A missing root is skipped.
   - A symlinked root changes only the link.
   - An entry that disappears mid-walk is skipped, and the walk goes on.

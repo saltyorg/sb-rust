@@ -42,6 +42,10 @@ fn each_root_gets_one_count_and_no_entry_is_logged() {
     let root = dir.path().join("root");
     fs::create_dir(&root).expect("root");
     fs::write(root.join("inner-file"), "x").expect("file");
+    // A second root with a directory in it, as the trees sb walks.
+    let nested = dir.path().join("nested");
+    fs::create_dir_all(nested.join("sub")).expect("nested");
+    fs::write(nested.join("sub/inner-file"), "x").expect("file");
     let single = dir.path().join("single");
     fs::write(&single, "x").expect("single");
     // The current user owns the fresh files already, so the counts are 0:
@@ -59,28 +63,30 @@ fn each_root_gets_one_count_and_no_entry_is_logged() {
         .with_ansi(false)
         .finish();
     tracing::subscriber::with_default(subscriber, || {
-        sb_host::ensure_owner_recursive(&me.name, &[&root]).expect("recursive");
+        sb_host::ensure_owner_recursive(&me.name, &[&root, &nested]).expect("recursive");
         sb_host::ensure_owner(&me.name, &[&single]).expect("owner");
         sb_host::ensure_owner_recursive(UNKNOWN, &[&root]).expect("skipped");
     });
 
     let text = captured.text();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines.len(), 4, "{text}");
+    for (line, root) in lines.iter().zip([&root, &nested]) {
+        assert!(
+            line.contains("recursive ownership")
+                && line.contains(&format!("root={}", root.display()))
+                && line.contains("changed=0"),
+            "{text}"
+        );
+    }
     assert!(
-        lines[0].contains("recursive ownership")
-            && lines[0].contains(&format!("root={}", root.display()))
-            && lines[0].contains("changed=0"),
+        lines[2].contains(&format!("path={}", single.display()))
+            && lines[2].contains("changed=false"),
         "{text}"
     );
     assert!(
-        lines[1].contains(&format!("path={}", single.display()))
-            && lines[1].contains("changed=false"),
-        "{text}"
-    );
-    assert!(
-        lines[2].contains("ownership skipped: no such user")
-            && lines[2].contains(&format!("user=\"{UNKNOWN}\"")),
+        lines[3].contains("ownership skipped: no such user")
+            && lines[3].contains(&format!("user=\"{UNKNOWN}\"")),
         "{text}"
     );
     assert!(!text.contains("inner-file"), "{text}");

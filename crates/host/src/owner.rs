@@ -15,6 +15,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use nix::unistd::User;
 use rustix::fs::{self, AtFlags, Dir, FileType, Gid, Mode, OFlags, Stat, Uid};
@@ -94,11 +96,17 @@ pub fn ensure_owner<P: AsRef<Path>>(user: &str, paths: &[P]) -> Result<(), Owner
 /// walk goes on; sb-go ended the whole walk there (host spec, difference
 /// 11).
 ///
+/// The roots are walked one after the other, each on [`THREADS`] threads
+/// (`ensure_tree`), so a root's entries are changed in no fixed order
+/// but a directory before what it holds.
+///
 /// # Errors
 ///
 /// [`OwnerError::Lookup`] when the user database can't be read;
 /// [`OwnerError::Recursive`] around an entry that can't be inspected or
-/// changed. The first error ends the call.
+/// changed. The first error stops every thread and ends the call: the
+/// roots after it aren't walked, and which of its root's other entries
+/// were changed already isn't fixed.
 pub fn ensure_owner_recursive<P: AsRef<Path>>(user: &str, roots: &[P]) -> Result<(), OwnerError> {
     let Some(ids) = ids_with(user, lookup)? else {
         skipped(user);
@@ -106,7 +114,7 @@ pub fn ensure_owner_recursive<P: AsRef<Path>>(user: &str, roots: &[P]) -> Result
     };
     for root in roots {
         let root = root.as_ref();
-        let changed = ensure_tree(root, ids, &mut chown)?;
+        let changed = ensure_tree(root, ids, &chown)?;
         tracing::info!(root = %root.display(), changed, "recursive ownership");
     }
     Ok(())
@@ -185,55 +193,269 @@ fn ensure_path(
     Ok(true)
 }
 
+/// How many threads walk a root at once: over a tree the size of a Saltbox
+/// host's, all with the right owner, four took under half of one thread's
+/// time (ADR-039). python-env's verify uses four too.
+const THREADS: usize = 4;
+
 /// Change `root` and everything under it whose ids differ from `ids`: the
 /// count of entries changed. A missing root, and any entry that vanishes
 /// mid-walk or whose directory is swapped for a link or something else
 /// before its listing is opened ([`gone`]), is skipped.
+///
+/// The walk starts on one of [`THREADS`] threads, and a thread with
+/// nothing to do takes over a directory another one just reached
+/// ([`Crew`]). std's scoped threads
+/// (<https://doc.rust-lang.org/std/thread/fn.scope.html>) through
+/// cli-core's `scoped_thread`, which carries the caller's span. Why not
+/// rayon: it isn't in the tree, and a job per directory has no say in how
+/// many are open. Why not ignore's parallel walk
+/// (<https://docs.rs/ignore/0.4.34/ignore/struct.WalkParallel.html>): it
+/// lists each directory by its path, through any link swapped into it.
 fn ensure_tree(
     root: &Path,
     ids: Ids,
-    chown: &mut impl FnMut(&Entry<'_>, Ids) -> io::Result<()>,
+    chown: &(impl Fn(&Entry<'_>, Ids) -> io::Result<()> + Sync),
 ) -> Result<usize, OwnerError> {
-    let wrap = |cause| OwnerError::Recursive {
-        root: root.to_path_buf(),
-        cause: Box::new(cause),
+    let crew = Crew::new(Walk::new(root, MAX_OPEN / THREADS));
+    let changed = AtomicUsize::new(0);
+    let work = || {
+        let count = crew.work(root, ids, &mut |entry: &Entry<'_>, ids| chown(entry, ids));
+        changed.fetch_add(count, Ordering::Relaxed);
     };
-    let mut changed = 0;
-    let mut walk = Walk::new(root, MAX_OPEN);
-    while let Some(found) = walk.next() {
-        let found = match found {
-            Ok(found) => found,
-            Err(OwnerError::Inspect { path, cause }) if gone(&path, root, &cause) => continue,
-            Err(failure) => return Err(wrap(failure)),
-        };
-        if found.stat.st_uid == ids.uid && found.stat.st_gid == ids.gid {
-            continue;
-        }
-        match walk.change(&found, ids, chown) {
-            Ok(()) => changed += 1,
-            Err(cause) if cause.kind() == io::ErrorKind::NotFound => {}
-            Err(cause) => {
-                let path = walk.path(&found);
-                return Err(wrap(OwnerError::Set { path, cause }));
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (1..THREADS)
+            .filter_map(|_| {
+                sb_cli_core::spawn::scoped_thread(std::thread::Builder::new(), scope, work).ok()
+            })
+            .collect();
+        // This thread works too, so a failed spawn only slows the walk.
+        work();
+        for worker in workers {
+            // A worker's panic is this one's (M-PANIC-IS-STOP): its part
+            // of the tree must not pass as changed.
+            if let Err(panic) = worker.join() {
+                std::panic::resume_unwind(panic);
             }
         }
+    });
+    match crew.into_failure() {
+        Some(cause) => Err(OwnerError::Recursive {
+            root: root.to_path_buf(),
+            cause: Box::new(cause),
+        }),
+        None => Ok(changed.into_inner()),
     }
-    Ok(changed)
+}
+
+/// The threads of one root's walk: the parts of it waiting for a thread,
+/// and what ends it.
+///
+/// A part is a [`Walk`] rooted at a directory the thread that reached it
+/// opened relative to its parent's descriptor ([`Walk::split`]), so what
+/// changes hands is the open directory, never a path to open again.
+///
+/// A part is split off only for a thread that waits for one, so there are
+/// never more parts waiting than idle threads: the listings open in all
+/// stay within a walk's own limit times the threads.
+struct Crew {
+    state: Mutex<CrewState>,
+    /// Told of a part to take, and of the end.
+    ready: Condvar,
+    /// Whether an idle thread has no part waiting for it: read without the
+    /// lock at each entry, and checked again under it.
+    wanted: AtomicBool,
+    /// Whether the walk is over, done or failed: read without the lock at
+    /// each entry.
+    over: AtomicBool,
+}
+
+/// What [`Crew`]'s lock guards.
+struct CrewState {
+    /// The parts to walk.
+    parts: Vec<Walk>,
+    /// The threads walking a part, which may still split it.
+    busy: usize,
+    /// The threads waiting for a part.
+    idle: usize,
+    /// The first failure.
+    failure: Option<OwnerError>,
+}
+
+impl CrewState {
+    /// Whether an idle thread has no part waiting for it.
+    fn wants(&self) -> bool {
+        self.parts.len() < self.idle
+    }
+}
+
+/// A thread's turn at a part, over when dropped, a panic's unwinding
+/// included: the last turn ends the walk, as a panicking one does, so no
+/// thread waits for a part that can't come.
+struct Turn<'a>(&'a Crew);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        state.busy -= 1;
+        if std::thread::panicking() || (state.busy == 0 && state.parts.is_empty()) {
+            self.0.end(&state);
+        }
+    }
+}
+
+impl Crew {
+    /// A crew for the walk `whole`.
+    fn new(whole: Walk) -> Self {
+        Self {
+            state: Mutex::new(CrewState {
+                parts: vec![whole],
+                busy: 0,
+                idle: 0,
+                failure: None,
+            }),
+            ready: Condvar::new(),
+            wanted: AtomicBool::new(false),
+            over: AtomicBool::new(false),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, CrewState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The walk over for every thread. Under the lock (`_state`), so a
+    /// thread about to wait sees it or is woken by it.
+    fn end(&self, _state: &MutexGuard<'_, CrewState>) {
+        self.over.store(true, Ordering::Relaxed);
+        self.ready.notify_all();
+    }
+
+    /// The next part to walk, waited for while another thread may still
+    /// split one off; `None` once the walk is over.
+    fn next(&self) -> Option<(Walk, Turn<'_>)> {
+        let mut state = self.lock();
+        while !self.over.load(Ordering::Relaxed) {
+            if let Some(part) = state.parts.pop() {
+                state.busy += 1;
+                self.wanted.store(state.wants(), Ordering::Relaxed);
+                return Some((part, Turn(self)));
+            }
+            state.idle += 1;
+            self.wanted.store(state.wants(), Ordering::Relaxed);
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+            state.idle -= 1;
+        }
+        None
+    }
+
+    /// The directory `walk` gave last split off for an idle thread, when
+    /// one has no part waiting for it. Opened under the lock, so never
+    /// more than the idle threads take: an open of a directory just
+    /// inspected, only while a thread has nothing to do.
+    fn share(&self, walk: &mut Walk) {
+        if !self.wanted.load(Ordering::Relaxed) || walk.pending.is_none() {
+            return;
+        }
+        let mut state = self.lock();
+        if state.wants()
+            && let Some(part) = walk.split()
+        {
+            state.parts.push(part);
+            self.wanted.store(state.wants(), Ordering::Relaxed);
+            self.ready.notify_one();
+        }
+    }
+
+    /// One thread's work on the walk of `root`: part after part until the
+    /// walk is over, `root`'s entries whose ids differ from `ids` changed
+    /// through `chown`. The count of those; the first failure of all the
+    /// threads is kept ([`Crew::into_failure`]) and ends the walk.
+    fn work(
+        &self,
+        root: &Path,
+        ids: Ids,
+        chown: &mut impl FnMut(&Entry<'_>, Ids) -> io::Result<()>,
+    ) -> usize {
+        let mut changed = 0;
+        while let Some((mut walk, turn)) = self.next() {
+            let walked = self.walk(&mut walk, root, ids, chown, &mut changed);
+            if let Err(failure) = walked {
+                let mut state = self.lock();
+                state.failure.get_or_insert(failure);
+                self.end(&state);
+            }
+            drop(turn);
+        }
+        changed
+    }
+
+    /// `walk`, a part of the walk of `root`, to its end or the crew's, its
+    /// entries changed and counted in `changed` as [`Crew::work`] says.
+    fn walk(
+        &self,
+        walk: &mut Walk,
+        root: &Path,
+        ids: Ids,
+        chown: &mut impl FnMut(&Entry<'_>, Ids) -> io::Result<()>,
+        changed: &mut usize,
+    ) -> Result<(), OwnerError> {
+        while !self.over.load(Ordering::Relaxed) {
+            self.share(walk);
+            let found = match walk.next() {
+                None => break,
+                Some(Ok(found)) => found,
+                Some(Err(OwnerError::Inspect { path, cause })) if gone(&path, root, &cause) => {
+                    continue;
+                }
+                Some(Err(failure)) => return Err(failure),
+            };
+            if found.stat.st_uid == ids.uid && found.stat.st_gid == ids.gid {
+                continue;
+            }
+            match walk.change(&found, ids, chown) {
+                Ok(()) => *changed += 1,
+                Err(cause) if cause.kind() == io::ErrorKind::NotFound => {}
+                Err(cause) => {
+                    let path = walk.path(&found);
+                    return Err(OwnerError::Set { path, cause });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The first failure, once every thread is done.
+    fn into_failure(self) -> Option<OwnerError> {
+        let state = self.state.into_inner();
+        state.unwrap_or_else(PoisonError::into_inner).failure
+    }
 }
 
 /// Whether a walk's `cause` for `path` means the entry is no longer there
 /// as listed: removed (`ENOENT`), or, below `root`, a directory swapped
 /// for a link (`ELOOP`, or `ENOTDIR` from `O_NOFOLLOW | O_DIRECTORY` on a
 /// link at the last name) or for something that isn't a directory
-/// (`ENOTDIR`) before its listing was opened. Nothing is followed either
-/// way; the entry is skipped, as one that vanished, and the walk goes on.
+/// (`ENOTDIR`) before its listing was opened, or a directory moved out
+/// of the tree while a closed listing in it was opened again (`EXDEV`
+/// from `RESOLVE_BENEATH`,
+/// <https://man7.org/linux/man-pages/man2/openat2.2.html>). Nothing is
+/// followed either way; the entry is skipped, as one that vanished, and
+/// the walk goes on.
 /// The root keeps its errors: one below a file is refused as before.
 fn gone(path: &Path, root: &Path, cause: &io::Error) -> bool {
     cause.kind() == io::ErrorKind::NotFound
         || (path != root
-            && [rustix::io::Errno::LOOP, rustix::io::Errno::NOTDIR]
-                .iter()
-                .any(|errno| cause.raw_os_error() == Some(errno.raw_os_error())))
+            && [
+                rustix::io::Errno::LOOP,
+                rustix::io::Errno::NOTDIR,
+                rustix::io::Errno::XDEV,
+            ]
+            .iter()
+            .any(|errno| cause.raw_os_error() == Some(errno.raw_os_error())))
 }
 
 /// An entry a walk changes: its path, for the errors, and how it is
@@ -276,15 +498,18 @@ fn chown(entry: &Entry<'_>, ids: Ids) -> io::Result<()> {
     }
 }
 
-/// The most listings a walk keeps open at once.
+/// The most listings the walk of a root keeps open at once, shared
+/// equally by its [`THREADS`].
 ///
-/// Past it the oldest open one is read to its end and closed, as
-/// walkdir's `max_open`
-/// (<https://docs.rs/walkdir/2.5.0/walkdir/struct.WalkDir.html#method.max_open>),
-/// whose 10 a venv's depth passes; 32 is more than any Saltbox tree
-/// needs. The root's own descriptor, held for the whole walk, is one
-/// more, and a directory's listing is opened while its parent's is still
-/// open: at most two more.
+/// Past its share a [`Walk`] closes one: the oldest open one, read to its
+/// end first, as walkdir's `max_open`
+/// (<https://docs.rs/walkdir/2.5.0/walkdir/struct.WalkDir.html#method.max_open>).
+/// A share is 8, so directories more than 8 below one another in a venv
+/// or a Python tree are opened again on the way back up
+/// ([`Walk::reopen`]).
+/// Beside its listings each walk holds its own root's descriptor, and a
+/// directory's listing is opened while its parent's is still open: at
+/// most two more for each thread.
 const MAX_OPEN: usize = 32;
 
 /// How a walk opens a directory: never through a link, which fails
@@ -295,16 +520,17 @@ const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-/// The recursive walk of a root, by descriptor, never through a link.
+/// The recursive walk of a root, by descriptor, never through a link, on
+/// one thread; [`Crew`] shares a root's walk among several.
 ///
 /// It gives what walkdir 2.5 gave as `ensure_owner_recursive` used it
 /// until 2026-11-20 (`follow_links(false)`, `follow_root_links(false)`),
 /// entry for entry, in the same order, with the same errors: the root,
-/// then depth first in the order the
-/// directory lists, a directory's listing opened after the directory
-/// itself is given (the root's before). No link is followed, the root's
-/// included: a directory is descended into when its listed type says it
-/// is one (its `lstat`'s when the listing doesn't say).
+/// then depth first in the order the directory lists, a directory's
+/// listing opened after the directory itself is given (the root's
+/// before). No link is followed, the root's included: a directory is
+/// descended into when its listed type says it is one (its `lstat`'s when
+/// the listing doesn't say).
 ///
 /// The walk holds descriptors, not paths: the root directory is opened
 /// once, each directory under it is opened relative to its parent's
@@ -548,6 +774,41 @@ impl Walk {
         };
         self.stack.push(Listing { path: root, names });
         Ok(Found { name: None, stat })
+    }
+
+    /// The walk of the directory given last, taken out of this one, which
+    /// goes on as if that directory were empty. The directory is opened
+    /// here, relative to its parent's descriptor and never through a link
+    /// as [`Walk::descend`] opens it, and the new walk holds that
+    /// descriptor as its root's: what it lists and opens again is beneath
+    /// it, wherever the names above it lead by then. `None` without such a
+    /// directory, or when it can't be opened: this walk gives that error
+    /// next, as it would have.
+    fn split(&mut self) -> Option<Walk> {
+        let name = self.pending.take()?;
+        let path = self.under(&name);
+        let opened = self
+            .deepest()
+            .and_then(|parent| open_dir(parent, &*name))
+            .and_then(|dir| Ok((Dir::read_from(&dir)?, dir)));
+        match opened {
+            Ok((listing, dir)) => Some(Walk {
+                started: true,
+                root_path: path.clone(),
+                root_dir: Some(dir),
+                stack: vec![Listing {
+                    path,
+                    names: Names::Open(listing),
+                }],
+                pending: None,
+                max_open: self.max_open,
+            }),
+            Err(cause) => {
+                let names = Names::Failed(Some(inspect(path.clone(), cause)));
+                self.stack.push(Listing { path, names });
+                None
+            }
+        }
     }
 
     /// The listing of `name`, the directory given last, opened relative to

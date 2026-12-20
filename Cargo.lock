@@ -3409,6 +3409,7 @@ dependencies = [
  "indicatif",
  "jiff",
  "nix 0.32.0",
+ "proptest",
  "rustix",
  "sb-cli-core",
  "sb-exec",

@@ -79,6 +79,8 @@ sb-cli-core = { workspace = true, features = ["testing"] }
 indicatif.workspace = true
 # The run log test's capture.
 tracing-subscriber.workspace = true
+# The shared ownership walk against one thread's, over any tree.
+proptest.workspace = true
 # The apt sources tests' tree listing, and the reference the ownership
 # walk is checked against (walkdir's, which it replaced: host spec,
 # assumption 3).

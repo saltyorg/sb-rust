@@ -1093,9 +1093,10 @@ developer's host. Every path is a `Layout` field on a `tempfile` root.
     entries, a venv synced from Saltbox's requirements of about 36,000,
     a uv Python release of about 5,000), each run's run log read: the
     cleanup took 1.4 to 2.1 s, the ownership walk 1.1 to 1.5 s, in
-    `reinstall-venv` and `reinstall-python` alike; neither dominates, so
-    the walk is unchanged. The healthy path keeps them without steps
-    (step 6). Amends decision 19 for these two steps only.
+    `reinstall-venv` and `reinstall-python` alike; neither dominated, so
+    the walk was left as it was. *Amended 2026-12-20 (the maintainer):*
+    it runs on four threads since (ADR-039). The healthy path keeps
+    them without steps (step 6). Amends decision 19 for these two steps only.
 24. **The active venv's inspection and the staged check are steps**
     (steps 4 and 11), for the same reason (coordinator, 2026-11-19): in
     decision 23's measurement the staged check's probes (`ansible
