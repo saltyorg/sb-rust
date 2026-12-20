@@ -59,6 +59,8 @@ sb-term-ui.workspace = true
 anstyle.workspace = true
 anstyle-lossy.workspace = true
 futures-util.workspace = true
+# The search's matching: a query's first letter in a line.
+memchr.workspace = true
 # The event loop's channel and `select!` (tui spec, Tech Stack).
 tokio = { workspace = true, features = ["sync", "macros"] }
 tokio-util.workspace = true

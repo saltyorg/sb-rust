@@ -3681,6 +3681,7 @@ dependencies = [
  "futures-util",
  "insta",
  "jiff",
+ "memchr",
  "portable-pty",
  "proptest",
  "pulldown-cmark",

@@ -12,6 +12,7 @@
 
 use std::ops::Range;
 
+use memchr::memchr2_iter;
 use ratatui::style::Style;
 use ratatui::text::{Line as TextLine, Span};
 
@@ -84,32 +85,24 @@ impl Query {
 /// allocations. Caller guarantees both slices are ASCII and `lower_needle` is
 /// non-empty and already ASCII-lowercased.
 ///
-/// Why not `aho-corasick` (`AhoCorasickBuilder::ascii_case_insensitive`,
-/// <https://docs.rs/aho-corasick/1.1.5/aho_corasick/struct.AhoCorasickBuilder.html#method.ascii_case_insensitive>)
-/// or `memchr::memchr2` (<https://docs.rs/memchr/2.8.3/memchr/fn.memchr2.html>):
-/// `aho-corasick` constructs an NFA/DFA automaton and returns a fallible
-/// `BuildError` for single-pattern interactive queries, and neither crate is a
-/// direct dependency of `sb-tui`; this 20-line std `eq_ignore_ascii_case` loop
-/// is infallible and zero-allocation.
+/// The line's bytes equal to the query's first, in either case, are found
+/// with memchr (<https://docs.rs/memchr/2.8.3/memchr/fn.memchr2_iter.html>),
+/// and the rest is compared there. Why not `aho-corasick`
+/// (`AhoCorasickBuilder::ascii_case_insensitive`,
+/// <https://docs.rs/aho-corasick/1.1.5/aho_corasick/struct.AhoCorasickBuilder.html#method.ascii_case_insensitive>):
+/// its automaton took 1.3 to 4 times as long on 200,000 invented lines.
 fn count_ascii_caseless(haystack: &[u8], lower_needle: &[u8]) -> usize {
     let nlen = lower_needle.len();
-    if nlen > haystack.len() {
+    let Some(last) = haystack.len().checked_sub(nlen) else {
         return 0;
-    }
-    let first = lower_needle[0];
-    let first_upper = first.to_ascii_uppercase();
-    let rest = &lower_needle[1..];
-    let last = haystack.len() - nlen;
+    };
+    let (first, rest) = (lower_needle[0], &lower_needle[1..]);
     let mut count = 0;
-    let mut i = 0;
-    while i <= last {
-        let b = haystack[i];
-        if (b == first || b == first_upper) && haystack[i + 1..i + nlen].eq_ignore_ascii_case(rest)
-        {
+    let mut next = 0;
+    for i in memchr2_iter(first, first.to_ascii_uppercase(), &haystack[..=last]) {
+        if i >= next && haystack[i + 1..i + nlen].eq_ignore_ascii_case(rest) {
             count += 1;
-            i += nlen;
-        } else {
-            i += 1;
+            next = i + nlen;
         }
     }
     count

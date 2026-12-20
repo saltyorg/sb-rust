@@ -506,6 +506,7 @@ the prototypes, which are workspace members).
 | `rustix` | `1.1.6` (workspace, `process`) | `setrlimit` for RLIMIT_NOFILE | https://docs.rs/rustix/1.1.6/rustix/process/fn.setrlimit.html | yes |
 | `tokio` | `1.54.1` (workspace: `rt`, `time`; sb-tui adds `sync`, `macros`) | The loop's channels and `select!`, `spawn_blocking` | https://docs.rs/tokio/1.54.1/tokio/macro.select.html | yes |
 | `futures-util` | `0.3.34` (workspace) | `StreamExt::next` on `EventStream` and bollard's streams | https://docs.rs/futures-util/0.3.34/futures_util/stream/trait.StreamExt.html | yes |
+| `memchr` | `2.8.3` (workspace) | The search's matching: `memchr2_iter` finds a query's first letter in either case (the maintainer, 2026-12-20) | https://docs.rs/memchr/2.8.3/memchr/fn.memchr2_iter.html | yes |
 | term-ui, cli-core, host, docker | (workspace) | `DisplayText`, the theme's roles, `Shutdown`, exit codes, the run log; the service list and journal; the container list and logs | the module specs | — |
 
 Tests only: `insta` with ratatui's `TestBackend`

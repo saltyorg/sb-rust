@@ -174,3 +174,47 @@ proptest::proptest! {
         proptest::prop_assert_eq!(Query::new(&query).count(&plain), matches(&plain, &query).len());
     }
 }
+
+/// The count by std alone, to compare with: `match_indices`, and a byte
+/// loop for ASCII text.
+fn count_by_std(plain: &str, query: &str) -> usize {
+    if query.is_empty() {
+        return 0;
+    }
+    if query.chars().any(char::is_uppercase) {
+        return plain.match_indices(query).count();
+    }
+    let needle = query.to_lowercase();
+    if !plain.is_ascii() {
+        let lowered: String = plain.chars().flat_map(char::to_lowercase).collect();
+        return lowered.match_indices(&needle).count();
+    }
+    let (plain, needle) = (plain.as_bytes(), needle.as_bytes());
+    let (mut count, mut i) = (0, 0);
+    while i + needle.len() <= plain.len() {
+        if plain[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            count += 1;
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        ..Default::default()
+    })]
+    /// Few characters, so most queries match and overlap themselves: any
+    /// case, ASCII or not, lengths that change when lowered.
+    #[test]
+    fn the_count_is_what_std_counts(
+        plain in "[aAbBkK @`\u{212A}İi\u{307}ßẞσςΣéÉ]{0,60}|[aAbB @`.]{0,80}",
+        query in "[aAbBkK @`\u{212A}İi\u{307}ßẞσςΣéÉ]{0,3}|[ab @`.]{0,4}",
+    ) {
+        proptest::prop_assert_eq!(Query::new(&query).count(&plain), count_by_std(&plain, &query));
+    }
+}
