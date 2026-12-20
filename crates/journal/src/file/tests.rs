@@ -3098,3 +3098,52 @@ fn entry_before_reads_large_entry_past_read_guess() {
     assert_eq!(entry.items.len(), 80);
     assert!(entry.items.iter().all(|&o| o == data));
 }
+
+/// A payload's object of exactly `READ_GUESS` bytes comes whole from its
+/// one pread, and of a byte more from a second for the rest; the bytes
+/// and the cost (the whole object, header included) are the same, stored
+/// as written and compressed, in either format.
+#[test]
+fn a_payload_at_and_past_the_first_read() {
+    /// A zstd frame of `content` in one raw block (a single segment, its
+    /// window the content), 12 bytes longer.
+    fn raw_frame(content: &[u8]) -> Vec<u8> {
+        let n = u32::try_from(content.len()).expect("small");
+        let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0xa0];
+        frame.extend_from_slice(&n.to_le_bytes());
+        frame.extend_from_slice(&((n << 3) | 1).to_le_bytes()[..3]);
+        frame.extend_from_slice(content);
+        frame
+    }
+    each_format(|format| {
+        for (size, preads) in [(1023, 1), (1024, 1), (1025, 2)] {
+            let mut c = Crafted::new_in(format);
+            c.hash_table(1);
+            let stored = size - at(format.payload_at());
+            let text: Vec<u8> = b"MESSAGE=".iter().copied().chain(b'!'..=b'~').collect();
+            let payload = |n: usize| -> Vec<u8> { text.iter().copied().cycle().take(n).collect() };
+            let plain = c.data(&payload(stored));
+            let packed = c.data_raw(COMPRESSED_ZSTD, &raw_frame(&payload(stored - 12)), 0);
+            // Objects after it, so the first read isn't cut by the arena.
+            c.data(&payload(2048));
+            let t = c.file();
+            let opener = Opener::default();
+            let f = JournalFile::open_with(t.path(), &opener).expect("opens");
+            for (data, len, decoded) in [(plain, stored, 0), (packed, stored - 12, stored - 12)] {
+                let before = opener.counts().preads;
+                let mut left = 100_000;
+                let read = f.data_payload_spending(data, &mut left).expect("reads");
+                assert_eq!(read, payload(len), "{format:?}, {size} bytes");
+                assert_eq!(opener.counts().preads - before, preads, "{size} bytes");
+                assert_eq!(100_000 - left, size + decoded, "{format:?}, {size} bytes");
+                // Refused at its head, before the cost: one pread.
+                let before = opener.counts().preads;
+                let mut left = stored - 1;
+                let err = f.data_payload_spending(data, &mut left).expect_err("over");
+                assert!(err.is_over_limit(), "{err}");
+                assert_eq!(left, stored - 1);
+                assert_eq!(opener.counts().preads - before, 1, "{size} bytes");
+            }
+        }
+    });
+}

@@ -966,7 +966,10 @@ impl JournalFile {
     ) -> Result<Vec<u8>> {
         let max = max.min(DATA_SIZE_MAX);
         let start = self.data_header();
-        let (flags, size, mut b) = self.object_head(offset, OBJECT_DATA, READ_GUESS)?;
+        // Most objects fit this read, on the stack: their payload is the
+        // one allocation.
+        let mut head = [0u8; READ_GUESS_LEN];
+        let (flags, size, filled) = self.object_head_into(offset, OBJECT_DATA, &mut head)?;
         self.check(
             size >= start && size - start <= DATA_SIZE_MAX as u64,
             || format!("data object {offset:#x} has a bad size"),
@@ -984,16 +987,31 @@ impl JournalFile {
         }
         // Every attempt spends the whole object, header included, so many
         // empty or failing reads still add up.
-        *cost += self.to_usize(size)?;
-        self.object_rest(offset, size, &mut b)?;
-        let start_usize = self.to_usize(start)?;
-        if flags & (COMPRESSED_XZ | COMPRESSED_LZ4 | COMPRESSED_ZSTD) == 0 {
-            b.drain(..start_usize);
-            Ok(b)
+        let size = self.to_usize(size)?;
+        *cost += size;
+        let start = self.to_usize(start)?;
+        let compressed = flags & (COMPRESSED_XZ | COMPRESSED_LZ4 | COMPRESSED_ZSTD) != 0;
+        let whole: Vec<u8>;
+        let stored = if filled == size {
+            &head[start..size]
         } else {
-            decompress_compressed(flags, &b[start_usize..], max, cost, scratch)
-                .map_err(|k| self.error(in_context(&format!("data {offset:#x}"), k)))
+            // The payload past the header alone, the first read's part
+            // copied, the rest read after it.
+            let mut payload = vec![0u8; size - start];
+            let (first, rest) = payload.split_at_mut(filled - start);
+            first.copy_from_slice(&head[start..filled]);
+            self.read_into(offset + filled as u64, rest)?;
+            if !compressed {
+                return Ok(payload);
+            }
+            whole = payload;
+            &whole
+        };
+        if !compressed {
+            return Ok(stored.to_vec());
         }
+        decompress_compressed(flags, stored, max, cost, scratch)
+            .map_err(|k| self.error(in_context(&format!("data {offset:#x}"), k)))
     }
 
     /// A DATA object's entry list, stored hash and next link in its hash
