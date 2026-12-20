@@ -78,6 +78,7 @@ fn one_odd_line_hides_no_other_mount() {
     let text = b"28 1 8:2 / / rw shared:1 - ext4 /dev/sda2 rw\n\
         not a mountinfo line\n\
         \n\
+        81 28 8:34 / /mnt/no-super-options rw - ext4 /dev/sdd1\n\
         80 28 8:33 / /mnt/caf\xe9 rw shared:2 - ext4 /dev/sdc1 rw\n";
     let mounts = mounts(text);
     assert_eq!(mounts.len(), 2);

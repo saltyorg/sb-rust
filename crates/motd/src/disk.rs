@@ -368,6 +368,11 @@ fn mounts(text: &[u8]) -> Vec<Mount> {
     text.split(|&byte| byte == b'\n')
         .filter(|line| !line.is_empty())
         .filter_map(|line| {
+            // The last field, the super options, is dropped: nothing here
+            // reads it, and an overlay's names every layer of its image.
+            // The space before it stays, as procfs refuses a line without
+            // the field.
+            let line = memchr::memrchr(b' ', line).map_or(line, |at| &line[..=at]);
             let info = MountInfo::from_line(&String::from_utf8_lossy(line))
                 .inspect_err(|err| tracing::debug!("mountinfo line skipped: {err}"))
                 .ok()?;
