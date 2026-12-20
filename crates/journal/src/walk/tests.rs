@@ -2549,3 +2549,16 @@ fn scan_back_compacts_exhausted_walks_across_multiple_files() {
     assert_eq!(seen[3], "m9");
     assert_eq!(seen[12], "m0");
 }
+
+/// The remembered objects never pass their bound; the newest is kept.
+#[test]
+fn others_are_emptied_when_full() {
+    let mut others = Others::default();
+    for i in 0..OTHERS as u64 {
+        others.add((0, i));
+    }
+    assert_eq!(others.0.len(), OTHERS);
+    others.add((1, 0));
+    assert_eq!(others.0.len(), 1);
+    assert!(others.0.contains(&(1, 0)));
+}

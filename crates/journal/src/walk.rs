@@ -306,9 +306,9 @@ pub(crate) fn page(
             (picked, older, newer, End::Oldest, fwd.counts)
         }
     };
-    let mut scratch = DecompressScratch::default();
+    let mut kept = Kept::default();
     let (records, record_files, reached) =
-        decode(files, &picked, from, bounds.payload, &mut scratch, errors);
+        decode(files, &picked, from, bounds.payload, &mut kept, errors);
     Paged {
         records,
         more_older: more_older || reached.older,
@@ -354,12 +354,17 @@ pub(crate) fn scan_back(
     let (walks, _counts) = walks(files, groups, keep, seek, &mut errors);
     let mut merge = Merge::new(walks, boots);
     // Keep one decompression scratch (`FrameDecoder` + 64 KiB chunk buffer)
-    // across steps while keeping `Payloads` scoped per `decode` call so
-    // `TooLarge` / `OutputLimit` outcomes and memory bounds match `page`.
-    let mut scratch = DecompressScratch::default();
+    // across steps while keeping `Payloads` scoped per `decode` call, so
+    // memory is bound as a page's is. The known objects of other fields go
+    // on across the steps too, so those count against a step's limit only
+    // where they are read (journal spec, "Messages only").
+    let mut kept = Kept {
+        scratch: DecompressScratch::default(),
+        others: Some(Others::default()),
+    };
     loop {
         let (picked, more) = newest(&mut merge, step, held, bounds.held, &mut errors);
-        let mut records = decode_all(files, &picked, bounds.payload, &mut scratch, &mut errors);
+        let mut records = decode_all(files, &picked, bounds.payload, &mut kept, &mut errors);
         records.reverse();
         if !records.is_empty() || !errors.is_empty() {
             each(records, std::mem::take(&mut errors))?;
@@ -380,7 +385,7 @@ fn decode_all(
     files: &[JournalFile],
     picked: &[Candidate],
     payload_limit: usize,
-    scratch: &mut DecompressScratch,
+    kept: &mut Kept,
     errors: &mut ReadErrors,
 ) -> Vec<Record> {
     let mut parts = Vec::new();
@@ -388,7 +393,7 @@ fn decode_all(
     while !rest.is_empty() {
         let mut found = ReadErrors::default();
         let (part, _files, reached) =
-            decode(files, rest, End::Newest, payload_limit, scratch, &mut found);
+            decode(files, rest, End::Newest, payload_limit, kept, &mut found);
         let left_out = reached
             .oldest
             .filter(|_| reached.older)
@@ -534,7 +539,7 @@ fn decode(
     picked: &[Candidate],
     from: End,
     payload_limit: usize,
-    scratch: &mut DecompressScratch,
+    kept: &mut Kept,
     errors: &mut ReadErrors,
 ) -> (Vec<Record>, Vec<usize>, Reached) {
     let mut out = Vec::with_capacity(picked.len());
@@ -550,7 +555,7 @@ fn decode(
         End::Newest => Either::Left((0..picked.len()).rev()),
         End::Oldest => Either::Right(0..picked.len()),
     };
-    let mut payloads = Payloads::with_scratch(std::mem::take(scratch));
+    let mut payloads = Payloads::with_kept(std::mem::take(kept));
     let mut left = payload_limit;
     for (i, at) in order.enumerate() {
         let c = &picked[at];
@@ -597,7 +602,7 @@ fn decode(
             Err(err) => errors.add(err),
         }
     }
-    *scratch = payloads.into_scratch();
+    *kept = payloads.kept;
     if from == End::Newest {
         out.reverse();
         from_files.reverse();
@@ -1260,21 +1265,47 @@ pub(crate) struct Payloads {
     fields: HashMap<(usize, u64), Option<Field>, RandomState>,
     failed: HashSet<(usize, u64), RandomState>,
     over: HashMap<(usize, u64), usize, RandomState>,
+    kept: Kept,
+}
+
+/// What a scan keeps from step to step: the decompression buffers and
+/// the known objects of other fields (`None`: every field is wanted, a
+/// page's or a follow's).
+#[derive(Default)]
+struct Kept {
     scratch: DecompressScratch,
+    others: Option<Others>,
+}
+
+/// The most objects [`Others`] holds: the fields a service's entries
+/// share are some tens a file, and 4,096 keys take 140 KB.
+const OTHERS: usize = 4096;
+
+/// The DATA objects a scan read whole and found to hold another
+/// field, by (file index, offset): passed over in the entries after. An
+/// object that failed isn't among them. Emptied when full, so a field
+/// with a value for each entry can't grow it: the shared ones are read
+/// once more, which costs less than keeping an order of use (why not
+/// `lru`).
+#[derive(Default)]
+struct Others(HashSet<(usize, u64), RandomState>);
+
+impl Others {
+    fn add(&mut self, object: (usize, u64)) {
+        if self.0.len() == OTHERS {
+            self.0.clear();
+        }
+        self.0.insert(object);
+    }
 }
 
 impl Payloads {
-    /// An empty cache, reusing an existing decompression scratch.
-    fn with_scratch(scratch: DecompressScratch) -> Self {
+    /// An empty cache, going on with what a step before it kept.
+    fn with_kept(kept: Kept) -> Self {
         Self {
-            scratch,
+            kept,
             ..Self::default()
         }
-    }
-
-    /// Reclaim the decompression scratch after `decode` finishes.
-    fn into_scratch(self) -> DecompressScratch {
-        self.scratch
     }
 
     /// Drop what file `file` read: the follow's, after it skipped an entry
@@ -1324,8 +1355,15 @@ fn record_items(
     file: usize,
     left: &mut usize,
 ) -> Result<Record> {
-    let mut fields = Vec::with_capacity(items.len());
+    // A scan's records hold their messages alone.
+    let messages = payloads.kept.others.is_some();
+    let mut fields = Vec::with_capacity(if messages { 1 } else { items.len() });
     for &item in items {
+        if let Some(others) = &payloads.kept.others
+            && others.0.contains(&(file, item))
+        {
+            continue;
+        }
         if payloads.failed.contains(&(file, item)) {
             return Err(f.error(crate::KnownBad { item }.into()));
         }
@@ -1345,8 +1383,16 @@ fn record_items(
                     };
                     return Err(in_fields(cursor.seqnum, f.error(over)));
                 }
-                match f.data_payload_spending_with(item, left, &mut payloads.scratch) {
-                    Ok(p) => v.insert(Field::new(p)),
+                match f.data_payload_spending_with(item, left, &mut payloads.kept.scratch) {
+                    Ok(p) => {
+                        if let Some(others) = &mut payloads.kept.others
+                            && !p.starts_with(b"MESSAGE=")
+                        {
+                            others.add((file, item));
+                            continue;
+                        }
+                        v.insert(Field::new(p))
+                    }
                     Err(err) => {
                         if err.is_over_limit() {
                             let room = payloads.over.entry((file, item)).or_default();

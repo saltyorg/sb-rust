@@ -724,6 +724,13 @@ sb-host adds `journal::scan`, the same under `spawn_blocking`.
   is skipped, as a page leaves it out), and the read errors (ten
   distinct, then a count). A scan and a page over the same entries give
   the same ones in the same order (tested on every release).
+- **Messages only** (the maintainer, 2026-12-20): a scan's records hold
+  their `MESSAGE` fields alone, all its one caller reads. Another field's
+  object is read whole once, so a damaged one is still reported, then
+  passed over (at most 4,096 are remembered). It counts against a step's
+  output limit only where it is read, so an entry a page leaves out as too
+  large can be in a scan. Measured on invented journals: 15 to 20% less
+  time on a warm cache.
 - **One walk:** the files are listed and opened once, and one backward
   walk and merge go on from step to step, so a scan of the whole journal
   reads about what one page of all of it does. Like `Before`, every

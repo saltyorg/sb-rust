@@ -879,6 +879,10 @@ impl Journal {
     /// The log viewer's whole-log search (journal spec,
     /// "Search"; tui spec, "Whole-log search, save and print").
     ///
+    /// The records hold their `MESSAGE` fields alone. An object of another
+    /// field is read once, within its step's output limit, then passed over
+    /// in the entries after (at most 4,096 are remembered).
+    ///
     /// `Tail` is every entry; `Before(c)` the entries before `c`,
     /// `AtOrBefore(c)` those and `c`, and `After(c)` the entries after it,
     /// each by the page's order (`Cursor::order`, decision 11), so a scan

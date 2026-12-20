@@ -2133,8 +2133,8 @@ fn a_scan_orders_boots_as_a_page_does() {
     for v in ["22.04", "24.04", "26.04"] {
         let j = files_on(&release(v), &paths);
         let q = Query::every();
-        let mut paged = who(&j.page(&q, &Position::Tail, 10, &Limits::default()));
-        paged.reverse();
+        let page = j.page(&q, &Position::Tail, 10, &Limits::default());
+        let paged: Vec<Cursor> = page.records.iter().rev().map(Record::cursor).collect();
         let mut steps = Vec::new();
         let _ = j.scan(
             &q,
@@ -2142,9 +2142,7 @@ fn a_scan_orders_boots_as_a_page_does() {
             1,
             &Limits::default(),
             &mut |records, _| {
-                steps.extend(records.iter().map(|r| {
-                    String::from_utf8_lossy(r.field(&name("WHO")).expect("WHO")).into_owned()
-                }));
+                steps.extend(records.iter().map(Record::cursor));
                 std::ops::ControlFlow::Continue(())
             },
         );
@@ -2383,15 +2381,14 @@ fn a_head_across_files_is_the_oldest_in_the_releases_order() {
             500,
             &Limits::default(),
             &mut |records, _| {
-                scanned.extend(records.iter().map(|r| {
-                    String::from_utf8_lossy(r.field(&name("WHO")).expect("WHO")).into_owned()
-                }));
+                scanned.extend(records.iter().map(Record::cursor));
                 std::ops::ControlFlow::Continue(())
             },
         );
         scanned.reverse();
         let head = j.page(&q, &Position::Head, 400, &Limits::default());
-        assert_eq!(who(&head), scanned[..400], "{v}");
+        let first: Vec<Cursor> = head.records.iter().map(Record::cursor).collect();
+        assert_eq!(first, scanned[..400], "{v}");
         assert!(head.more_newer, "{v}");
         let preads = || crate::testing::counts(&j).preads;
         let start = preads();
@@ -2448,4 +2445,138 @@ fn a_heads_query_leaves_others_out() {
     );
     assert_eq!(who(&head), ["1-0", "1-1", "1-2", "1-3"]);
     assert!(!head.more_newer);
+}
+
+/// What a whole scan in steps of `step` within `output` gives: each
+/// record's cursor and first message, and the errors as shown.
+type Messages = (Vec<(Cursor, Option<Vec<u8>>)>, Vec<String>);
+
+fn scanned_messages(j: &Journal, step: usize, output: usize) -> Messages {
+    let (mut seen, mut errs) = (Vec::new(), Vec::new());
+    let _ = j.scan(
+        &Query::every(),
+        &Position::Tail,
+        step,
+        &Limits::with_output(output),
+        &mut |records, errors| {
+            let fields = records.iter().flat_map(Record::fields);
+            assert!(fields.into_iter().all(|(n, _)| n == b"MESSAGE"));
+            seen.extend(records.iter().map(cursor_and_message));
+            errs.extend(errors.shown.iter().map(ToString::to_string));
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    (seen, errs)
+}
+
+fn cursor_and_message(r: &Record) -> (Cursor, Option<Vec<u8>>) {
+    (r.cursor(), r.message().map(<[u8]>::to_vec))
+}
+
+/// The same of one page of `n`, newest first.
+fn paged_messages(j: &Journal, n: usize) -> Messages {
+    let page = j.page(&Query::every(), &Position::Tail, n, &Limits::default());
+    let seen = page.records.iter().rev().map(cursor_and_message).collect();
+    let errs = page.errors.shown.iter().map(ToString::to_string).collect();
+    (seen, errs)
+}
+
+/// More other fields than a scan remembers, entries with a second
+/// message (the entry's before it), and one with none: the entries and
+/// their first messages are a page's, whatever the step.
+#[test]
+fn a_scan_gives_a_pages_entries_and_messages() {
+    // `journal_of` puts `MESSAGE=m<i>` first in each entry.
+    let own: Vec<Vec<Vec<u8>>> = (0..600usize)
+        .map(|i| {
+            let mut e: Vec<Vec<u8>> = (0..8).map(|n| format!("F{n}={i}").into_bytes()).collect();
+            e.extend([
+                b"U=x".to_vec(),
+                b"MESSAGE_ID=1".to_vec(),
+                b"no field".to_vec(),
+            ]);
+            if i % 3 == 1 {
+                e.push(format!("MESSAGE=m{}", i - 1).into_bytes());
+            }
+            e
+        })
+        .collect();
+    let entries: Vec<Vec<&[u8]>> = own
+        .iter()
+        .map(|e| e.iter().map(Vec::as_slice).collect())
+        .collect();
+    let entries: Vec<&[&[u8]]> = entries.iter().map(Vec::as_slice).collect();
+    let (mut c, _) = crafted::journal_of(&entries);
+    c.b[16] = 2; // STATE_ARCHIVED
+    let only = b"MESSAGE=m599";
+    let at = c.b.windows(only.len()).position(|w| w == only);
+    c.b[at.expect("the last entry's message")] = b'X';
+    let t = c.file();
+    let j = files(&[t.path()]);
+    let page = paged_messages(&j, 1_000);
+    assert_eq!((page.0.len(), page.1.len()), (600, 0));
+    assert_eq!(page.0[0].1, None);
+    assert_eq!(page.0[1].1.as_deref(), Some(b"m598".as_slice()));
+    for step in [1, 70, 1_000] {
+        assert_eq!(scanned_messages(&j, step, 16 << 20), page, "{step}");
+    }
+}
+
+/// What a scan remembers is by file: here one file's second message and
+/// the other's `U=x` are at the same offset.
+#[test]
+fn a_scan_tells_the_files_objects_apart() {
+    let newer = boot_file(2, 9, BOOT_B, true);
+    let older = boot_file(1, 9, BOOT_A, false);
+    for paths in [[newer.path(), older.path()], [older.path(), newer.path()]] {
+        let j = files(&paths);
+        let page = paged_messages(&j, 10);
+        assert_eq!((page.0.len(), page.1.len()), (4, 0));
+        for step in [1, 10] {
+            assert_eq!(scanned_messages(&j, step, 16 << 20), page, "{step}");
+        }
+    }
+}
+
+/// A damaged shared object hides every entry listing it from a scan, in
+/// each step, as it does from a page.
+#[test]
+fn a_scan_reports_damage_as_a_page_does() {
+    for flags in [1u8 << 2, 1 << 0, 1 << 1] {
+        let (mut c, l) = crafted::journal(200);
+        // `U=x` claims a compression it hasn't got.
+        c.b[usize::try_from(l.shared).expect("small") + 1] = flags;
+        let t = c.file();
+        let j = files(&[t.path()]);
+        let page = paged_messages(&j, 500);
+        assert_eq!((page.0.len(), page.1.is_empty()), (0, false), "{flags}");
+        assert_eq!(scanned_messages(&j, 500, 16 << 20), page, "{flags}");
+        let (seen, errs) = scanned_messages(&j, 30, 16 << 20);
+        assert!(seen.is_empty(), "{flags}");
+        let object = format!("data {:#x}", l.shared);
+        assert!(errs.len() > page.1.len(), "{errs:?}");
+        assert!(errs.iter().all(|err| err.contains(&object)), "{errs:?}");
+    }
+}
+
+/// The one difference from a page: another field counts against the
+/// limit only where the scan reads it, so an entry a page leaves out as
+/// too large can be among a scan's.
+#[test]
+fn a_scan_counts_another_field_once() {
+    let big = format!("BIG={}", "x".repeat(700));
+    let own: Vec<Vec<u8>> = (0..4)
+        .map(|i| format!("MESSAGE=m{i}{}", "y".repeat(if i == 1 { 900 } else { 0 })).into_bytes())
+        .collect();
+    let entries: Vec<Vec<&[u8]>> = own.iter().map(|m| vec![big.as_bytes(), m]).collect();
+    let entries: Vec<&[&[u8]]> = entries.iter().map(Vec::as_slice).collect();
+    let (mut c, _) = crafted::journal_of(&entries);
+    let t = c.file();
+    let j = files(&[t.path()]);
+    let (seen, errs) = scanned_messages(&j, 1, 1_500);
+    assert_eq!((seen.len(), errs.len()), (4, 0), "{errs:?}");
+    let over = Position::Before(seen[1].0);
+    let page = j.page(&Query::every(), &over, 1, &Limits::with_output(1_500));
+    assert_eq!(page.errors.shown.len(), 1);
+    assert!(page.records.iter().all(|r| r.cursor() != seen[2].0));
 }
