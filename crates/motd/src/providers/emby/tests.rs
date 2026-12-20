@@ -38,6 +38,36 @@ async fn emby_asks_its_sessions_with_its_token_header() {
     assert_eq!(seen[0].header("accept"), Some("application/json"));
 }
 
+/// The item is skipped whatever it holds; one that isn't an object fails
+/// the answer, in serde's words for a mapping.
+#[test]
+fn an_item_is_an_object_or_null() {
+    let read = |item: &str| {
+        serde_json::from_str::<Vec<Session>>(&format!(r#"[{{"NowPlayingItem":{item}}}]"#))
+            .map(|sessions| sessions[0].now_playing.is_some())
+            .map_err(|err| err.to_string())
+    };
+    assert_eq!(read("null"), Ok(false));
+    for item in [
+        "{}",
+        r#"{"Id":"1","MediaStreams":[{"Codec":"h264"},[1,null]],"Nested":{"a":{"b":2.5}}}"#,
+    ] {
+        assert_eq!(read(item), Ok(true), "{item}");
+    }
+    for (item, error) in [
+        (r#""x""#, r#"invalid type: string "x", expected a map"#),
+        ("[]", "invalid type: sequence, expected a map"),
+        ("7", "invalid type: integer `7`, expected a map"),
+        ("2.5", "invalid type: floating point `2.5`, expected a map"),
+        ("true", "invalid type: boolean `true`, expected a map"),
+    ] {
+        let found = read(item).expect_err(item);
+        assert!(found.starts_with(error), "{item}: {found}");
+    }
+    let cut = read(r#"{"a":[}"#).expect_err("broken JSON");
+    assert!(cut.starts_with("expected value"), "{cut}");
+}
+
 #[tokio::test]
 async fn emby_errors_and_idle_are_sb_gos() {
     let fake = Fake::start().unwrap();

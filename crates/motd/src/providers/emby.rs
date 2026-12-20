@@ -2,9 +2,11 @@
 //! `X-Emby-Token`, the sessions playing and not paused counted by
 //! `PlayState.PlayMethod`.
 
+use std::fmt;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use super::{Answer, DEFAULT_TIMEOUT, Shared, Summary, Texts, send, streams};
 use crate::config::{AppSection, Instance};
@@ -41,7 +43,33 @@ struct Session {
     play_state: Option<PlayState>,
     /// Go's `map[string]any`: absent or `null` is no item.
     #[serde(rename = "NowPlayingItem")]
-    now_playing: Option<serde_json::Map<String, serde_json::Value>>,
+    now_playing: Option<Item>,
+}
+
+/// A playing item: a mapping, each entry skipped through serde's
+/// `IgnoredAny` without allocating it
+/// (<https://docs.rs/serde/1.0.230/serde/de/struct.IgnoredAny.html>). Only
+/// whether there is one is read. Why not a derived empty struct: it takes
+/// a list for an item.
+#[derive(Debug)]
+struct Item;
+
+impl<'de> Deserialize<'de> for Item {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ItemVisitor;
+        impl<'de> Visitor<'de> for ItemVisitor {
+            type Value = Item;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                // As serde_json's own `Map` words it.
+                f.write_str("a map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Item, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Item)
+            }
+        }
+        deserializer.deserialize_map(ItemVisitor)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
