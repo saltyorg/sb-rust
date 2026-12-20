@@ -75,6 +75,8 @@ not a directory` (cmd/update.go:391-400).
   a name `git check-ref-format --branch <name>` rejects or rewrites (it
   expands `@{-1}`; the printed name must equal the given one). Error:
   `'<name>' is not a valid branch name`. Runs before anything changes.
+  *Amended 2026-12-20:* a check stopped before git answered (Ctrl-C, or
+  past 10 s) is git's error, as it says nothing about the name.
 - **`ensure_fetch_all_branches()`:** sb-go's (git/git.go:46-76, 2f2ac78):
   if no `remote.origin.fetch` value contains
   `refs/heads/*:refs/remotes/origin/*`, add

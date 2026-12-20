@@ -3065,7 +3065,8 @@ true, exit 1 false
 and any other exit git's own error; a commit starting with `-` is
 `RepoError::Ref` before git runs, as `commit` refuses one (amended
 2026-12-15). *Amended 2026-12-14:* a read of
-`commit`, `file_at`, `head` or `is_ancestor` stopped before git
+`commit`, `file_at`, `head` or `is_ancestor` (*amended 2026-12-20:* or
+`check_branch_name`, around git's error) stopped before git
 answered (its token cancelled, or past the 10 s limit) is
 `RepoError::Stopped`, around the error it is otherwise and showing its
 words; a local read whose git could not be run (exec's spawn error) is

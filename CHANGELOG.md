@@ -40,6 +40,8 @@ are tagged `X.Y.Z-rc.N`.
 
 ### Fixed
 
+- **Ctrl-C early in `sb update`** no longer leaves `'master' is not a
+  valid branch name` in the run log.
 - `sb setup` clones Saltbox from `https://github.com/saltyorg/Saltbox.git`,
   the repository's own name. GitHub redirected the lowercase name, so
   existing checkouts keep working unchanged.

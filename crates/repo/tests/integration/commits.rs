@@ -98,7 +98,8 @@ async fn whether_a_commit_is_an_ancestor() {
 /// A read stopped before git answered (its token cancelled; past the
 /// read limit the same) is [`RepoError::Stopped`] around the error it
 /// would otherwise be, its words those: the commit, its file, HEAD and
-/// the ancestor check.
+/// the ancestor check. A branch name's check too, and doesn't call the
+/// name invalid.
 #[tokio::test]
 async fn a_stopped_read_is_told_apart() {
     let dir = fixture();
@@ -116,6 +117,9 @@ async fn a_stopped_read_is_told_apart() {
         repo.is_ancestor(&head, &head, &cancelled)
             .await
             .expect_err("is_ancestor"),
+        repo.check_branch_name("master", &cancelled)
+            .await
+            .expect_err("check_branch_name"),
     ];
     for err in &errors {
         let RepoError::Stopped(inner) = err else {
@@ -131,6 +135,8 @@ async fn a_stopped_read_is_told_apart() {
         "{}",
         errors[2]
     );
+    let name = errors[4].to_string();
+    assert!(!name.contains("not a valid branch name"), "{name}");
 }
 
 /// A git that can't be run (the program missing) may answer next time,
@@ -154,6 +160,9 @@ async fn a_git_that_cant_be_run_may_answer_later() {
         repo.is_ancestor(&head, &head, &token)
             .await
             .expect_err("is_ancestor"),
+        repo.check_branch_name("master", &token)
+            .await
+            .expect_err("check_branch_name"),
     ];
     for err in &errors {
         assert!(err.may_answer_later(), "{err:?}");

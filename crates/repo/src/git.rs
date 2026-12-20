@@ -357,7 +357,8 @@ impl Repo {
     /// # Errors
     ///
     /// [`RepoError::BranchName`], the name escaped; [`RepoError::Git`]
-    /// inside [`RepoError::NotRun`] when git can't be run.
+    /// inside [`RepoError::Stopped`] for a cancelled or timed-out read
+    /// and [`RepoError::NotRun`] when git can't be run.
     pub async fn check_branch_name(
         &self,
         name: &str,
@@ -373,8 +374,10 @@ impl Repo {
             .arg("--branch")
             .shown_value(name);
         let ran = self.read(cmd, token).await?;
-        match ran.check() {
+        match checked(ran, RepoError::Git) {
             Ok(ran) if ran.stdout.trim_end_matches('\n') == name => Ok(()),
+            // git never answered: that says nothing about the name.
+            Err(stopped @ RepoError::Stopped(_)) => Err(stopped),
             _ => Err(refused()),
         }
     }

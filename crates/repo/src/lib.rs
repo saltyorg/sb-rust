@@ -104,7 +104,8 @@ pub enum RepoError {
     /// A read stopped before git answered: its token cancelled, or past
     /// the 10 s read limit (exec's `Interrupted` and `TimedOut`), around
     /// the error it is otherwise, whose words it shows
-    /// ([`Repo::commit`], [`Repo::file_at`], [`Repo::head`],
+    /// ([`Repo::check_branch_name`], whose error is then git's,
+    /// [`Repo::commit`], [`Repo::file_at`], [`Repo::head`],
     /// [`Repo::is_ancestor`]). [`RepoError::may_answer_later`] tells it
     /// from git's own refusal.
     #[error(transparent)]
