@@ -27,8 +27,8 @@
 //! The work is blocking: callers run it under cli-core's
 //! `spawn::blocking`.
 
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -97,9 +97,8 @@ pub struct Interrupted;
 /// One file and what it should hold.
 #[derive(Debug)]
 struct Expected {
-    /// Its path, as reported.
-    path: PathBuf,
-    /// The same beneath the tree's root, as opened.
+    /// Its path beneath the tree's top, as opened, and as reported once
+    /// joined to the top: only a finding needs that one.
     relative: PathBuf,
     sha256: [u8; 32],
     size: Option<u64>,
@@ -130,8 +129,8 @@ pub fn packages(venv: &Path, token: &CancellationToken) -> Result<Findings, Inte
             read_record(&root, venv, site, &record, &mut expected, &mut findings);
         }
     }
-    let expected = distinct(expected, &mut findings);
-    findings.merge(check_all(&root, &expected, token)?);
+    distinct(venv, &mut expected, &mut findings);
+    findings.merge(check_all(venv, &root, &expected, token)?);
     Ok(findings.sort())
 }
 
@@ -141,38 +140,43 @@ fn open_root(dir: &Path) -> io::Result<OwnedFd> {
     Ok(rustix::fs::open(dir, ROOT, Mode::empty())?)
 }
 
-/// Each file once: rows naming the same path with the same digest and
-/// size are one; rows that disagree (two wheels shipping one file, the
-/// later one's bytes on disk) go to [`Findings::conflicting`], which a
-/// rebuild couldn't change, and aren't checked.
+/// Each file beneath `top` once: rows naming the same path with the same
+/// digest and size are one; rows that disagree (two wheels shipping one
+/// file, the later one's bytes on disk) go to [`Findings::conflicting`],
+/// which a rebuild couldn't change, and aren't checked.
 ///
-/// Keyed by the path's bytes, compared as one slice, where `PathBuf`'s
-/// order walks both paths' components: ordering 31,000 rows that way
-/// took twice the instructions of hashing the venv's files (performance
-/// research, round 5). The paths are [`within`]'s, built from normal
-/// components only, so two are the same path exactly when their bytes
-/// are; the files are checked in byte order, and every list reported is
-/// sorted as before ([`Findings::sort`]; `conflicting` keeps `PathBuf`'s
-/// order).
-fn distinct(expected: Vec<Expected>, findings: &mut Findings) -> Vec<Expected> {
-    let mut by_path: BTreeMap<OsString, Expected> = BTreeMap::new();
-    let mut conflicting = std::collections::BTreeSet::new();
-    for file in expected {
-        match by_path.get(file.path.as_os_str()) {
-            Some(seen) if seen.sha256 != file.sha256 || seen.size != file.size => {
-                conflicting.insert(file.path);
+/// Keyed by the path's bytes, hashed and compared as one slice, where
+/// `PathBuf`'s order and hash walk the path's components: ordering 31,000
+/// rows that way took twice the instructions of hashing the venv's files
+/// (performance research, round 5). The paths are [`Beneath`]'s, built
+/// from normal components only, so two are the same path exactly when
+/// their bytes are. The files are checked in their RECORDs' order, and
+/// every list reported is sorted as before ([`Findings::sort`];
+/// `conflicting` in `PathBuf`'s order).
+fn distinct(top: &Path, expected: &mut Vec<Expected>, findings: &mut Findings) {
+    let mut first: HashMap<&std::ffi::OsStr, usize> = HashMap::with_capacity(expected.len());
+    let mut keep = vec![true; expected.len()];
+    let mut conflicting = BTreeSet::new();
+    for (at, file) in expected.iter().enumerate() {
+        match first.entry(file.relative.as_os_str()) {
+            Entry::Vacant(unseen) => {
+                unseen.insert(at);
             }
-            Some(_) => {}
-            None => {
-                by_path.insert(file.path.clone().into_os_string(), file);
+            Entry::Occupied(seen) => {
+                let seen = *seen.get();
+                keep[at] = false;
+                if expected[seen].sha256 != file.sha256 || expected[seen].size != file.size {
+                    keep[seen] = false;
+                    conflicting.insert(top.join(&file.relative));
+                }
             }
         }
     }
-    for path in &conflicting {
-        by_path.remove(path.as_os_str());
-    }
     findings.conflicting.extend(conflicting);
-    by_path.into_values().collect()
+    // `retain` visits each file once, in order
+    // (<https://doc.rust-lang.org/std/vec/struct.Vec.html#method.retain>).
+    let mut keep = keep.into_iter();
+    expected.retain(|_| keep.next().unwrap_or_default());
 }
 
 /// `venv/lib/python*/site-packages`, the ones that are directories.
@@ -243,11 +247,19 @@ fn read_record(
         .has_headers(false)
         .flexible(true)
         .from_reader(io::Read::take(file, RECORD_CAP));
-    for row in reader.records() {
-        let Ok(row) = row else {
-            findings.bad.push(record.to_path_buf());
-            return;
-        };
+    let names = Beneath::new(venv, site);
+    // One row's fields, read into the same buffer each time
+    // (<https://docs.rs/csv/1.4.0/csv/struct.Reader.html#method.read_record>).
+    let mut row = csv::StringRecord::new();
+    loop {
+        match reader.read_record(&mut row) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                findings.bad.push(record.to_path_buf());
+                return;
+            }
+        }
         let (Some(name), Some(hash)) = (row.get(0), row.get(1)) else {
             continue;
         };
@@ -256,33 +268,80 @@ fn read_record(
         let Some(encoded) = hash.strip_prefix("sha256=") else {
             continue;
         };
-        let Some(path) = within(venv, &site.join(name)) else {
+        let Some(relative) = names.relative(name) else {
             findings.bad.push(site.join(name));
             continue;
         };
-        // <https://docs.rs/base64/0.22.1/base64/engine/general_purpose/constant.URL_SAFE_NO_PAD.html>
-        let digest = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(encoded)
-            .ok()
-            .and_then(|digest| <[u8; 32]>::try_from(digest).ok());
-        let Some(sha256) = digest else {
-            findings.bad.push(path);
+        let Some(sha256) = record_digest(encoded) else {
+            findings.bad.push(venv.join(relative));
             continue;
         };
         // uv and pip always write the size: a hashed row without one is
         // bad, so no file is read to its end unbounded.
         let Some(length) = row.get(2).and_then(|field| field.parse().ok()) else {
-            findings.bad.push(path);
+            findings.bad.push(venv.join(relative));
             continue;
         };
-        let relative = path.strip_prefix(venv).unwrap_or(&path).to_path_buf();
         expected.push(Expected {
-            path,
             relative,
             sha256,
             size: Some(length),
         });
     }
+}
+
+/// A RECORD's sha256, urlsafe base64 without padding
+/// (<https://docs.rs/base64/0.23.1/base64/engine/general_purpose/constant.URL_SAFE_NO_PAD.html>);
+/// `None` when `encoded` isn't one. Decoded on the stack, into base64's own
+/// estimate for a sha256's 43 characters, which `decode_slice` asks for
+/// (<https://docs.rs/base64/0.23.1/base64/fn.decoded_len_estimate.html>).
+fn record_digest(encoded: &str) -> Option<[u8; 32]> {
+    let mut decoded = [0; 33];
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    match engine.decode_slice(encoded, &mut decoded) {
+        Ok(32) => decoded.first_chunk().copied(),
+        _ => None,
+    }
+}
+
+/// The names a list in `dir` gives, as paths beneath `top`: what
+/// [`within`] makes of them, without walking every name's components
+/// again when the name is an ordinary one: over a venv's lists that took
+/// longer than the hashing. Why not a library's: see [`within`].
+struct Beneath<'a> {
+    top: &'a Path,
+    dir: &'a Path,
+    /// `dir` beneath `top`, when ordinary names in it are beneath `top`.
+    relative: Option<PathBuf>,
+}
+
+impl<'a> Beneath<'a> {
+    /// The names in `dir`, which is `top` or in it.
+    fn new(top: &'a Path, dir: &'a Path) -> Self {
+        let mut relative = beneath(top, &dir.join("name"));
+        if let Some(relative) = &mut relative {
+            relative.pop();
+        }
+        Self { top, dir, relative }
+    }
+
+    /// `name`'s path beneath `top`, `.` and `..` resolved; `None` when it
+    /// leaves `top` or is `top` itself.
+    fn relative(&self, name: &str) -> Option<PathBuf> {
+        // No empty part (an absolute name, `//`, a `/` at the end), `.` or
+        // `..`: nothing to resolve, so it is joined as it is.
+        let ordinary = name.split('/').all(|part| !matches!(part, "" | "." | ".."));
+        match &self.relative {
+            Some(dir) if ordinary => Some(dir.join(name)),
+            _ => beneath(self.top, &self.dir.join(name)),
+        }
+    }
+}
+
+/// [`within`]'s path without `root`.
+fn beneath(root: &Path, path: &Path) -> Option<PathBuf> {
+    let path = within(root, path)?;
+    path.strip_prefix(root).ok().map(Path::to_path_buf)
 }
 
 /// `path` with `.` and `..` resolved lexically, when it stays inside
@@ -355,34 +414,36 @@ fn regular(file: File) -> io::Result<Option<(File, std::fs::Metadata)>> {
     Ok(Some((file, meta)))
 }
 
-/// Check one file: missing, bad (not a regular file, another size or
-/// digest, unreadable) or good.
+/// Check one file beneath `top`, which `root` holds: missing, bad (not a
+/// regular file, another size or digest, unreadable) or good.
 fn check(
+    top: &Path,
     root: &OwnedFd,
     expected: &Expected,
     token: &CancellationToken,
     buf: &mut [u8],
     findings: &mut Findings,
 ) {
+    let path = || top.join(&expected.relative);
     let (file, meta) = match open_beneath(root, &expected.relative) {
         Ok(Some(opened)) => opened,
         Ok(None) => {
-            findings.missing.push(expected.path.clone());
+            findings.missing.push(path());
             return;
         }
         Err(_) => {
-            findings.bad.push(expected.path.clone());
+            findings.bad.push(path());
             return;
         }
     };
     findings.checked += 1;
     if expected.size.is_some_and(|size| size != meta.len()) {
-        findings.bad.push(expected.path.clone());
+        findings.bad.push(path());
         return;
     }
     match sb_release::sha256_reader_with(Cancellable { file, token }, buf) {
         Ok(digest) if digest == expected.sha256 => {}
-        _ => findings.bad.push(expected.path.clone()),
+        _ => findings.bad.push(path()),
     }
 }
 
@@ -402,13 +463,15 @@ impl io::Read for Cancellable<'_> {
     }
 }
 
-/// Every file of `expected` checked on [`THREADS`] threads (cli-core's
-/// `scoped_thread`, which carries the caller's span), each taking the
-/// next file until none is left or `token` is cancelled: std's scoped
-/// threads (<https://doc.rust-lang.org/std/thread/fn.scope.html>) and an
-/// atomic index. Why not rayon: it isn't in the tree, and four workers
+/// Every file of `expected` beneath `top`, which `root` holds, checked on
+/// [`THREADS`] threads (cli-core's `scoped_thread`, which carries the
+/// caller's span), each taking the next file until none is left or
+/// `token` is cancelled: std's scoped threads
+/// (<https://doc.rust-lang.org/std/thread/fn.scope.html>) and an atomic
+/// index. Why not rayon: it isn't in the tree, and four workers
 /// over one list need no pool.
 fn check_all(
+    top: &Path,
     root: &OwnedFd,
     expected: &[Expected],
     token: &CancellationToken,
@@ -422,7 +485,7 @@ fn check_all(
             let Some(file) = expected.get(next.fetch_add(1, Ordering::Relaxed)) else {
                 break;
             };
-            check(root, file, token, &mut buf, &mut findings);
+            check(top, root, file, token, &mut buf, &mut findings);
         }
         found
             .lock()
@@ -723,22 +786,19 @@ pub fn check_release(
         findings.missing.push(release.to_path_buf());
         return Ok(ReleaseCheck::Checked(findings));
     };
-    let mut expected = Vec::new();
+    let names = Beneath::new(release, release);
+    let mut expected = Vec::with_capacity(stored.files.len());
     for (name, entry) in &stored.files {
-        let Some(path) = within(release, &release.join(name)) else {
+        let Some(relative) = names.relative(name) else {
             findings.bad.push(release.join(name));
             continue;
         };
-        let relative = path.strip_prefix(release).unwrap_or(&path).to_path_buf();
-        let digest = hex::decode(&entry.sha256)
-            .ok()
-            .and_then(|digest| <[u8; 32]>::try_from(digest).ok());
-        let Some(sha256) = digest else {
-            findings.bad.push(path);
+        let mut sha256 = [0; 32];
+        if hex::decode_to_slice(&entry.sha256, &mut sha256).is_err() {
+            findings.bad.push(release.join(relative));
             continue;
-        };
+        }
         expected.push(Expected {
-            path,
             relative,
             sha256,
             size: Some(entry.size),
@@ -760,7 +820,7 @@ pub fn check_release(
             Err(_) => findings.bad.push(path),
         }
     }
-    findings.merge(check_all(&root, &expected, token)?);
+    findings.merge(check_all(release, &root, &expected, token)?);
     Ok(ReleaseCheck::Checked(findings.sort()))
 }
 
@@ -834,7 +894,7 @@ fn trusted(path: &Path, owner: u32) -> Trust {
             Err(rustix::io::Errno::NOENT) => Ok(None),
             Err(errno) => Err(io::Error::from(errno)),
         };
-    let (file, meta) = match opened {
+    let (mut file, meta) = match opened {
         Ok(Some(opened)) => opened,
         Ok(None) => return Trust::Missing,
         Err(err) => return Trust::Refused(format!("{}: {err}", path.display())),
@@ -842,7 +902,14 @@ fn trusted(path: &Path, owner: u32) -> Trust {
     if let Some(why) = refused(path, meta.is_file(), meta.uid(), meta.mode(), owner, false) {
         return Trust::Refused(why);
     }
-    match serde_json::from_reader::<_, ReleaseManifest>(io::BufReader::new(file)) {
+    // Read whole, then parsed: serde_json's docs say `from_reader` is
+    // usually slower than that
+    // (<https://docs.rs/serde_json/1.0.157/serde_json/fn.from_reader.html>).
+    let mut text = Vec::new();
+    if let Err(err) = io::Read::read_to_end(&mut file, &mut text) {
+        return Trust::Refused(format!("{}: {err}", path.display()));
+    }
+    match serde_json::from_slice::<ReleaseManifest>(&text) {
         Ok(stored) if stored.schema == SCHEMA => Trust::Read(stored),
         Ok(stored) => Trust::Refused(format!(
             "{}: schema {}, not {SCHEMA}",

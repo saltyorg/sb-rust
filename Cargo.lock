@@ -3557,6 +3557,7 @@ dependencies = [
  "hex",
  "indicatif",
  "jiff",
+ "proptest",
  "rustix",
  "sb-cli-core",
  "sb-exec",

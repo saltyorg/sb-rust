@@ -650,3 +650,61 @@ fn hash_release_files_hashes_in_parallel_and_reports_hash_error() {
         other => panic!("unexpected error: {other:?}"),
     }
 }
+
+/// Rows with a digest one byte too long or too short for a sha256 are
+/// bad, beside one that is right.
+#[test]
+fn a_digest_of_another_length_is_bad() {
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    for length in [0, 31, 33, 34, 64] {
+        assert_eq!(record_digest(&engine.encode(vec![7; length])), None);
+    }
+    assert_eq!(record_digest(&engine.encode([7; 32])), Some([7; 32]));
+}
+
+/// Three rows for one file, the first and the last agreeing: still
+/// conflicting, and listed once.
+#[test]
+fn a_file_two_of_three_rows_agree_on_is_conflicting() {
+    let (_dir, venv, site) = venv();
+    let row = |bytes: &[u8]| format!("pkg/__init__.py,sha256={},10\n", digest(bytes));
+    for (dist, bytes) in [("b-2.0", b"VALUE = 9\n"), ("z-2.0", b"VALUE = 1\n")] {
+        let info = site.join(format!("{dist}.dist-info"));
+        std::fs::create_dir(&info).expect("dist-info");
+        std::fs::write(info.join("RECORD"), row(bytes)).expect("record");
+    }
+    let found = packages(&venv, &token()).expect("checked");
+    assert_eq!(found.conflicting, [site.join("pkg/__init__.py")]);
+    assert_eq!(found.checked, 2);
+    assert!(!found.damaged());
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// Whatever a list names, in a top directory itself or in one below
+    /// it, the path is the one `within` resolves, byte for byte: for an
+    /// ordinary name, joined as it is, and for any other.
+    #[test]
+    fn a_listed_names_path_is_withins(
+        parts in proptest::collection::vec(
+            proptest::sample::select(vec![
+                "", ".", "..", "...", "pkg", "a b,c.py", ".hidden", "e\u{301}", "\\", "-x",
+            ]),
+            0..7,
+        ),
+        top in proptest::sample::select(vec!["/srv/venv", "/srv//x/./venv/", "/srv/x/../venv", "/"]),
+        below in proptest::sample::select(vec!["", "lib/python3.12/site-packages", "../other"]),
+    ) {
+        let (top, name) = (Path::new(top), parts.join("/"));
+        let dir = if below.is_empty() { top.to_path_buf() } else { top.join(below) };
+        let expected = within(top, &dir.join(&name))
+            .map(|path| path.strip_prefix(top).expect("beneath").as_os_str().to_owned());
+        let found = Beneath::new(top, &dir).relative(&name).map(PathBuf::into_os_string);
+        proptest::prop_assert_eq!(found, expected);
+    }
+}
