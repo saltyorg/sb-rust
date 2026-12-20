@@ -2,10 +2,10 @@
 //! Differences 10 and 11), where sb-go ran `systemctl is-active docker`,
 //! `docker ps` and `curl` (`motd/info.go:916-1047`, `:1187-1307`).
 //!
-//! - Both sections read one listing of sb-docker's (`connect::rows`,
-//!   bollard: `sb docker ps`'s rows, a running container's from the list
-//!   alone), made once per run however many of the two are shown
-//!   (tokio's `OnceCell`,
+//! - Both sections read one listing of sb-docker's (`connect::standings`:
+//!   `sb docker ps`'s containers and statuses without their ports, a
+//!   running container's from the list alone), made once per run however
+//!   many of the two are shown (tokio's `OnceCell`,
 //!   <https://docs.rs/tokio/1.54.1/tokio/sync/struct.OnceCell.html>).
 //!   Each container's state and role are `ps::status`'s, the module's one
 //!   classification (decision 13).
@@ -29,6 +29,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use sb_config::http::Proxy;
 use sb_docker::connect::Listing;
+use sb_docker::ps::Standing;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
@@ -121,7 +122,7 @@ enum Down {
 #[derive(Debug)]
 pub struct Containers {
     settings: Settings,
-    listing: OnceCell<Result<Listing, Down>>,
+    listing: OnceCell<Result<Listing<Standing>, Down>>,
     client: OnceCell<Result<reqwest::Client, String>>,
     /// The listing's limit: [`LIMIT`], shorter in the tests.
     limit: Duration,
@@ -187,7 +188,7 @@ impl Containers {
     }
 
     /// The listing, made by the first caller.
-    async fn listing(&self) -> &Result<Listing, Down> {
+    async fn listing(&self) -> &Result<Listing<Standing>, Down> {
         self.listing
             .get_or_init(|| async {
                 // A daemon that takes the connection and doesn't answer
@@ -241,7 +242,7 @@ fn denied(resource: &str, paint: &Paint) -> String {
 
 /// sb-docker's listing of every container, or why there is none (the
 /// cause in the run log).
-async fn list(settings: &Settings) -> Result<Listing, Down> {
+async fn list(settings: &Settings) -> Result<Listing<Standing>, Down> {
     let address = sb_docker::connect::address(
         settings.docker_host.as_deref(),
         settings.tls_verify.as_deref(),
@@ -257,7 +258,7 @@ async fn list(settings: &Settings) -> Result<Listing, Down> {
             std::fs::metadata(path).map(drop)
         })
     })?;
-    sb_docker::connect::rows(&daemon).await.map_err(|err| {
+    sb_docker::connect::standings(&daemon).await.map_err(|err| {
         tracing::warn!(error = %format!("{err:#}"), "docker containers not listed");
         Down::NoList
     })

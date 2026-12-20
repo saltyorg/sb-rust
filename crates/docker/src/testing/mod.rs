@@ -28,7 +28,7 @@ use axum::routing::get;
 use bollard::models::{ContainerInspectResponse, ContainerSummary};
 use serde_json::{Value, json};
 
-use crate::ps::{Row, sorted};
+use crate::ps::Row;
 
 /// The fixtures: Docker's inspect answers for a few made-up containers.
 pub const FIXTURES: &str = include_str!("../fixtures/containers.json");
@@ -161,12 +161,12 @@ pub fn fixture_models() -> Vec<(ContainerSummary, ContainerInspectResponse)> {
 /// The fixtures' rows, sorted by name, as `ps` builds them.
 #[must_use]
 pub fn fixture_rows() -> Vec<Row> {
-    sorted(
-        fixture_models()
-            .iter()
-            .map(|(summary, inspect)| Row::new(summary, inspect))
-            .collect(),
-    )
+    let mut rows: Vec<Row> = fixture_models()
+        .iter()
+        .map(|(summary, inspect)| Row::new(summary, inspect))
+        .collect();
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    rows
 }
 
 /// How the fake behaves.

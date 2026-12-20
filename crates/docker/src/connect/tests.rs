@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 fn err(r: anyhow::Result<String>) -> String {
@@ -465,6 +467,162 @@ async fn a_newer_daemons_shape_parses() {
     let listing = ps(&engine).await.expect("ps");
     assert_eq!(listing.rows.len(), 6);
     assert!(listing.rows.iter().all(|r| r.traefik.is_empty()));
+}
+
+/// An ID that can't go into a path as it is (no daemon gives one) is left
+/// to bollard's own inspect: its escaped request or its refusal, never a
+/// request for another path or a panic.
+#[tokio::test]
+async fn an_odd_id_is_left_to_bollard() {
+    let odd = ["..", "a/../../version", "a/b", "a b", "\u{e9}", "a\r\nb"];
+    let list: Vec<_> = odd
+        .iter()
+        .map(|id| json!({"Id": id, "State": "exited"}))
+        .collect();
+    let engine = fake(Options {
+        list: Some(json!(list)),
+        ..Options::default()
+    });
+    let listing = ps(&engine).await.expect("ps");
+    // The dots are refused before they are sent; the fake has none of the
+    // others.
+    assert_eq!(listing.rows.len(), 0);
+    assert_eq!(listing.failures.len(), 2, "{:?}", listing.failures);
+    assert!(
+        listing
+            .failures
+            .iter()
+            .all(|f| f.cause.contains("must not contain `.` or `..`")),
+        "{:?}",
+        listing.failures
+    );
+    let paths = engine.paths();
+    let mut asked: Vec<_> = paths[2..].iter().map(String::as_str).collect();
+    asked.sort_unstable();
+    assert_eq!(
+        asked,
+        [
+            "/v1.57/containers/%C3%A9/json",
+            "/v1.57/containers/a%0D%0Ab/json",
+            "/v1.57/containers/a%20b/json",
+            "/v1.57/containers/a%2Fb/json",
+        ]
+    );
+}
+
+/// motd's listing: `rows`' containers, requests and failures, each with
+/// `rows`' name, state, status and role.
+#[tokio::test]
+async fn standings_are_the_rows_without_ports() {
+    for api in [(1, 57), (1, 51)] {
+        let engine = fake(Options {
+            api_versions: ((1, 40), api),
+            failing: [fixture_id("lidarr")].into(),
+            ..Options::default()
+        });
+        let daemon = connect(&engine.host()).await.expect("connect");
+        let before = engine.paths().len();
+        let shown = rows(&daemon).await.expect("rows");
+        let between = engine.paths().len();
+        let standing = standings(&daemon).await.expect("standings");
+        let paths = engine.paths();
+        let sorted = |paths: &[String]| {
+            let mut paths = paths.to_vec();
+            paths.sort();
+            paths
+        };
+        assert_eq!(sorted(&paths[before..between]), sorted(&paths[between..]));
+        assert_eq!(standing.failures, shown.failures);
+        assert_eq!(standing.failures.len(), 1);
+        let expected: Vec<_> = shown
+            .rows
+            .into_iter()
+            .map(|row| Standing {
+                name: row.name,
+                state: row.state,
+                status: row.status,
+                role: row.role,
+            })
+            .collect();
+        assert_eq!(standing.rows, expected, "{api:?}");
+    }
+}
+
+/// One listing's requests share its connections (about the 16 kept, not one
+/// each), and none is left open once it has ended.
+#[tokio::test]
+async fn a_listing_keeps_its_connections_to_itself() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let dir = tempfile::tempdir().expect("dir");
+    let socket = dir.path().join("d.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let accepted = Arc::new(AtomicUsize::new(0));
+    // Each connection holds a clone until its client closes it.
+    let open = Arc::new(());
+    let (counted, held) = (Arc::clone(&accepted), Arc::clone(&open));
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let held = Arc::clone(&held);
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                while stream.read_buf(&mut request).await.is_ok_and(|n| n > 0) {
+                    if !request.ends_with(b"\r\n\r\n") {
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    request.clear();
+                    let path = text.split(' ').nth(1).unwrap_or_default();
+                    let body = if path.ends_with("/version") {
+                        json!({"ApiVersion": "1.57", "MinAPIVersion": "1.40"})
+                    } else if path.contains("/containers/json") {
+                        (0..80)
+                            .map(|n| json!({"Id": format!("{n:064x}"), "State": "exited"}))
+                            .collect()
+                    } else {
+                        json!({"State": {"Status": "exited"}})
+                    }
+                    .to_string();
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(answer.as_bytes()).await.expect("answer");
+                }
+                drop(held);
+            });
+        }
+    });
+    let all_closed = || async {
+        let closed = async {
+            // This test's and the accept loop's are left.
+            while Arc::strong_count(&open) > 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), closed)
+            .await
+            .expect("every connection closed");
+    };
+    let daemon = connect(&format!("unix://{}", socket.display()))
+        .await
+        .expect("connect");
+    for _ in 0..2 {
+        all_closed().await;
+        accepted.store(0, Ordering::SeqCst);
+        let rows = list(&daemon).await.expect("list").rows;
+        assert_eq!(rows.len(), 80);
+        let used = accepted.load(Ordering::SeqCst);
+        assert!(
+            (1..=17).contains(&used),
+            "{used} connections for 81 requests"
+        );
+    }
+    all_closed().await;
 }
 
 /// bollard's enums are closed: an unknown state word in the list fails

@@ -49,6 +49,17 @@ No container was created, started or changed.
   `/version` and pins the lower of the daemon's `ApiVersion` and the
   client's; it doesn't read `MinAPIVersion`.
 
+## Idle connections
+
+Read 2026-12-20 in moby's source (28.5.2 `cmd/dockerd/daemon.go`, 29.1.0
+`daemon/command/daemon.go`): the API's `http.Server` sets
+`ReadHeaderTimeout` (5 minutes) and neither `IdleTimeout` nor
+`ReadTimeout`. Go then closes no idle kept connection
+(https://pkg.go.dev/net/http#Server: "If zero, the value of ReadTimeout is
+used. If negative, or if zero and ReadTimeout is zero or negative, there is
+no timeout"), so one is closed under a client only when the
+daemon stops.
+
 ## A failed start
 
 `daemon/start.go`: when a start fails, the daemon records the error

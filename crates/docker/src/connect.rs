@@ -6,11 +6,13 @@
 
 use anyhow::Context;
 use bollard::errors::Error;
+use bollard::models::{ContainerInspectResponse, ContainerSummary};
 use bollard::query_parameters::{InspectContainerOptions, ListContainersOptionsBuilder};
 use bollard::{API_DEFAULT_VERSION, ClientVersion, Docker};
 use futures_util::stream::{self, StreamExt};
 
-use crate::ps::{Row, short_id, sorted};
+use crate::ps::{Row, Standing, short_id};
+use crate::slim::{self, Requests};
 
 /// A setting that is set: unset or empty count as unset, as in sb-go.
 fn set(value: Option<&str>) -> Option<&str> {
@@ -261,10 +263,11 @@ pub fn failures_error(failures: &[Failure]) -> Option<anyhow::Error> {
     Some(chain.context(format!("failed to inspect {} container(s)", failures.len())))
 }
 
-/// What `ps` found: the rows, sorted by name, and the failed inspects.
+/// What a listing found: the containers' rows ([`Row`]s, or motd's
+/// [`Standing`]s), sorted by name, and the failed inspects.
 #[derive(Debug)]
-pub struct Listing {
-    pub rows: Vec<Row>,
+pub struct Listing<R = Row> {
+    pub rows: Vec<R>,
     pub failures: Vec<Failure>,
 }
 
@@ -279,14 +282,52 @@ const LIST_HEALTH: ClientVersion = ClientVersion {
     minor_version: 52,
 };
 
-/// What a listing is for: which containers are inspected.
+/// Which containers a listing inspects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Detail {
-    /// Every container, for the log picker's restart counts and times.
-    Full,
+enum Inspects {
+    /// Every one, for the log picker's restart counts and times.
+    All,
     /// Only those whose row the list doesn't give ([`Row::from_summary`]),
     /// for `ps`'s table and JSON and motd's lines.
-    Shown,
+    Rest,
+}
+
+/// What a listing makes of each container. The row's type says which of
+/// the list's fields are read (`Entry`), so none is built from an entry
+/// read without a field it shows.
+trait FromDocker: Sized {
+    /// The list's entry as it is read on a Unix socket.
+    type Entry: serde::de::DeserializeOwned + Into<ContainerSummary>;
+    /// From the list's entry alone, where that is enough.
+    fn listed(summary: &ContainerSummary) -> Option<Self>;
+    fn inspected(summary: &ContainerSummary, inspect: &ContainerInspectResponse) -> Self;
+    fn name(&self) -> &str;
+}
+
+impl FromDocker for Row {
+    type Entry = slim::Entry;
+    fn listed(summary: &ContainerSummary) -> Option<Self> {
+        Row::from_summary(summary)
+    }
+    fn inspected(summary: &ContainerSummary, inspect: &ContainerInspectResponse) -> Self {
+        Row::new(summary, inspect)
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl FromDocker for Standing {
+    type Entry = slim::StandingEntry;
+    fn listed(summary: &ContainerSummary) -> Option<Self> {
+        Standing::from_summary(summary)
+    }
+    fn inspected(summary: &ContainerSummary, inspect: &ContainerInspectResponse) -> Self {
+        Standing::new(summary, inspect)
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// Every container (`all=true`), each inspected by ID, at most
@@ -310,10 +351,10 @@ enum Detail {
 #[inline(never)]
 pub fn list(daemon: &Daemon) -> futures_util::future::BoxFuture<'_, anyhow::Result<Listing>> {
     use futures_util::FutureExt as _;
-    listing(daemon, Detail::Full).boxed()
+    listing(daemon, Inspects::All).boxed()
 }
 
-/// [`list`] for what `sb docker ps` and motd show (docker spec, "Rows"):
+/// [`list`] for what `sb docker ps` shows (docker spec, "Rows"):
 /// a running container's row comes from the list alone where the list
 /// says its health (API 1.52 and later), and only the others are
 /// inspected, so a host of running containers costs one request. Those
@@ -327,20 +368,41 @@ pub fn list(daemon: &Daemon) -> futures_util::future::BoxFuture<'_, anyhow::Resu
 #[inline(never)]
 pub fn rows(daemon: &Daemon) -> futures_util::future::BoxFuture<'_, anyhow::Result<Listing>> {
     use futures_util::FutureExt as _;
-    listing(daemon, Detail::Shown).boxed()
+    listing(daemon, Inspects::Rest).boxed()
 }
 
-/// [`list`]'s and [`rows`]'s listing.
-async fn listing(daemon: &Daemon, detail: Detail) -> anyhow::Result<Listing> {
+/// [`rows`] for motd: the same containers, requests and failures, the
+/// list's labels and ports not read. Boxed and not inlined as [`list`] is.
+///
+/// # Errors
+///
+/// As [`list`].
+#[inline(never)]
+pub fn standings(
+    daemon: &Daemon,
+) -> futures_util::future::BoxFuture<'_, anyhow::Result<Listing<Standing>>> {
+    use futures_util::FutureExt as _;
+    listing(daemon, Inspects::Rest).boxed()
+}
+
+/// [`list`]'s, [`rows`]'s and [`standings`]' listing.
+async fn listing<R: FromDocker>(daemon: &Daemon, inspects: Inspects) -> anyhow::Result<Listing<R>> {
     let started = std::time::Instant::now();
-    let docker = &daemon.docker;
     // Read slim on the daemon's socket (`slim`'s "why not bollard's
     // model"); through bollard's model on `tcp://` and `http://`.
-    let summaries = if let Some(socket) = daemon.address.strip_prefix("unix://") {
-        crate::slim::entries(socket, &daemon.request_version, docker.timeout()).await
+    let slim = daemon.address.strip_prefix("unix://").map(|socket| {
+        Requests::new(
+            socket,
+            daemon.request_version,
+            daemon.docker.timeout(),
+            INSPECTS_AT_ONCE,
+        )
+    });
+    let summaries = if let Some(slim) = &slim {
+        slim.list::<R::Entry>().await
     } else {
         let options = ListContainersOptionsBuilder::default().all(true).build();
-        docker.list_containers(Some(options)).await
+        daemon.docker.list_containers(Some(options)).await
     }
     .with_context(|| {
         format!(
@@ -350,10 +412,10 @@ async fn listing(daemon: &Daemon, detail: Detail) -> anyhow::Result<Listing> {
     })?;
     let listed = summaries.len();
     let mut rows = Vec::new();
-    let summaries = if detail == Detail::Shown && daemon.request_version >= LIST_HEALTH {
+    let rest = if inspects == Inspects::Rest && daemon.request_version >= LIST_HEALTH {
         let mut rest = Vec::new();
         for summary in summaries {
-            match Row::from_summary(&summary) {
+            match R::listed(&summary) {
                 Some(row) => rows.push(row),
                 None => rest.push(summary),
             }
@@ -363,21 +425,56 @@ async fn listing(daemon: &Daemon, detail: Detail) -> anyhow::Result<Listing> {
         summaries
     };
     let from_list = rows.len();
-    let inspected: Vec<_> = stream::iter(summaries)
+    let (inspected, failures) = inspect(&daemon.docker, slim.as_ref(), rest).await;
+    rows.extend(
+        inspected
+            .iter()
+            .map(|(summary, inspect)| R::inspected(summary, inspect)),
+    );
+    // By name, as sb-go.
+    rows.sort_by(|a, b| a.name().cmp(b.name()));
+    tracing::info!(
+        listed,
+        from_list,
+        inspected = rows.len() - from_list,
+        failed = failures.len(),
+        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "containers listed"
+    );
+    Ok(Listing { rows, failures })
+}
+
+/// Each of `summaries` with its inspect, at most [`INSPECTS_AT_ONCE`] at a
+/// time, in the order they finish, and the failures by short ID; one
+/// removed since the list is in neither. Through `slim` where there is one
+/// and the ID may go into its path, else through bollard.
+async fn inspect(
+    docker: &Docker,
+    slim: Option<&Requests<'_>>,
+    summaries: Vec<ContainerSummary>,
+) -> (
+    Vec<(ContainerSummary, ContainerInspectResponse)>,
+    Vec<Failure>,
+) {
+    let mut answers = stream::iter(summaries)
         .map(|summary| async move {
             let id = summary.id.clone().unwrap_or_default();
-            let result = docker
-                .inspect_container(&id, None::<InspectContainerOptions>)
-                .await;
+            let result = match slim {
+                Some(slim) if slim::plain_id(&id) => slim.inspect(&id).await,
+                _ => {
+                    docker
+                        .inspect_container(&id, None::<InspectContainerOptions>)
+                        .await
+                }
+            };
             (summary, id, result)
         })
-        .buffer_unordered(INSPECTS_AT_ONCE)
-        .collect()
-        .await;
+        .buffer_unordered(INSPECTS_AT_ONCE);
+    let mut inspected = Vec::new();
     let mut failures = Vec::new();
-    for (summary, id, result) in inspected {
+    while let Some((summary, id, result)) = answers.next().await {
         match result {
-            Ok(inspect) => rows.push(Row::new(&summary, &inspect)),
+            Ok(inspect) => inspected.push((summary, inspect)),
             Err(Error::DockerResponseServerError {
                 status_code: 404, ..
             }) => {
@@ -399,18 +496,7 @@ async fn listing(daemon: &Daemon, detail: Detail) -> anyhow::Result<Listing> {
         }
     }
     failures.sort_by(|a, b| a.short_id.cmp(&b.short_id));
-    tracing::info!(
-        listed,
-        from_list,
-        inspected = rows.len() - from_list,
-        failed = failures.len(),
-        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        "containers listed"
-    );
-    Ok(Listing {
-        rows: sorted(rows),
-        failures,
-    })
+    (inspected, failures)
 }
 
 #[cfg(test)]

@@ -289,13 +289,7 @@ impl Row {
         Row {
             name: display_name(&id, names),
             state: state.status.map_or_default(|s| s.to_string()),
-            // `none` and empty mean no health check (docker spec).
-            health: state
-                .health
-                .as_ref()
-                .and_then(|h| h.status)
-                .filter(|h| !matches!(h, Health::NONE | Health::EMPTY))
-                .map(|h| h.to_string()),
+            health: health_word(state),
             exit_code: state.exit_code.unwrap_or_default(),
             oom_killed: state.oom_killed.unwrap_or_default(),
             status,
@@ -320,33 +314,14 @@ impl Row {
     /// that one needs its inspect.
     #[must_use]
     pub fn from_summary(summary: &ContainerSummary) -> Option<Self> {
-        if summary.state != Some(ListState::RUNNING) {
-            return None;
-        }
-        let health = match summary.health.as_ref()?.status? {
-            ListHealth::HEALTHY => Health::HEALTHY,
-            ListHealth::STARTING => Health::STARTING,
-            ListHealth::UNHEALTHY => Health::UNHEALTHY,
-            ListHealth::NONE => Health::NONE,
-            ListHealth::EMPTY => Health::EMPTY,
-        };
-        let state = ContainerState {
-            status: Some(Status::RUNNING),
-            health: Some(bollard::models::Health {
-                status: Some(health),
-                ..bollard::models::Health::default()
-            }),
-            ..ContainerState::default()
-        };
+        let state = running(summary)?;
         let (status, role) = status(&state);
         let id = summary.id.clone().unwrap_or_default();
         let names = summary.names.as_deref().unwrap_or_default();
         Some(Row {
             name: display_name(&id, names),
             state: Status::RUNNING.to_string(),
-            health: Some(health)
-                .filter(|h| !matches!(h, Health::NONE | Health::EMPTY))
-                .map(|h| h.to_string()),
+            health: health_word(&state),
             exit_code: 0,
             oom_killed: false,
             status,
@@ -360,6 +335,83 @@ impl Row {
             id,
         })
     }
+}
+
+/// What motd shows of a container: its name and its state, with
+/// [`status`]'s text and role. It has no ports, traefik or published, so
+/// the list is read without them for it and none can be shown as "none";
+/// [`Row`] has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub name: String,
+    pub state: String,
+    pub status: String,
+    pub role: Role,
+}
+
+impl Standing {
+    /// From the list's entry and the inspect, as [`Row::new`].
+    #[must_use]
+    pub fn new(summary: &ContainerSummary, inspect: &ContainerInspectResponse) -> Self {
+        Self::of(
+            summary,
+            inspect.state.as_ref().unwrap_or(&ContainerState::default()),
+        )
+    }
+
+    /// From the list's entry alone, for the containers [`Row::from_summary`]
+    /// gives a row for.
+    #[must_use]
+    pub fn from_summary(summary: &ContainerSummary) -> Option<Self> {
+        running(summary).map(|state| Self::of(summary, &state))
+    }
+
+    fn of(summary: &ContainerSummary, state: &ContainerState) -> Self {
+        let (status, role) = status(state);
+        Self {
+            name: display_name(
+                summary.id.as_deref().unwrap_or_default(),
+                summary.names.as_deref().unwrap_or_default(),
+            ),
+            state: state.status.map_or_default(|s| s.to_string()),
+            status,
+            role,
+        }
+    }
+}
+
+/// A running container's state as the list's entry gives it, with its
+/// health; `None` for any other container, or an entry without its health.
+fn running(summary: &ContainerSummary) -> Option<ContainerState> {
+    if summary.state != Some(ListState::RUNNING) {
+        return None;
+    }
+    let health = match summary.health.as_ref()?.status? {
+        ListHealth::HEALTHY => Health::HEALTHY,
+        ListHealth::STARTING => Health::STARTING,
+        ListHealth::UNHEALTHY => Health::UNHEALTHY,
+        ListHealth::NONE => Health::NONE,
+        ListHealth::EMPTY => Health::EMPTY,
+    };
+    Some(ContainerState {
+        status: Some(Status::RUNNING),
+        health: Some(bollard::models::Health {
+            status: Some(health),
+            ..bollard::models::Health::default()
+        }),
+        ..ContainerState::default()
+    })
+}
+
+/// Docker's health word; `none` and empty mean no health check (docker
+/// spec).
+fn health_word(state: &ContainerState) -> Option<String> {
+    state
+        .health
+        .as_ref()
+        .and_then(|h| h.status)
+        .filter(|h| !matches!(h, Health::NONE | Health::EMPTY))
+        .map(|h| h.to_string())
 }
 
 /// One of the inspect's RFC 3339 times, parsed with jiff
@@ -451,13 +503,6 @@ pub fn picker_status(
 /// `now` minus `then`, zero when `then` is ahead (a clock moved back).
 fn elapsed(then: Timestamp, now: Timestamp) -> Duration {
     Duration::try_from(now.duration_since(then)).unwrap_or(Duration::ZERO)
-}
-
-/// `rows` sorted by name, as sb-go.
-#[must_use]
-pub fn sorted(mut rows: Vec<Row>) -> Vec<Row> {
-    rows.sort_by(|a, b| a.name.cmp(&b.name));
-    rows
 }
 
 /// The table in sb-go's columns: headings centred and bold (term-ui), the

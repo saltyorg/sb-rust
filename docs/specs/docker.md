@@ -130,7 +130,9 @@ logging levels end to end.
   state, health, ports, and of the labels those a Traefik port can come
   from), by one request beside bollard's model, for `ps`, motd and the
   log picker alike; on `tcp://` and `http://` through bollard's model as
-  before.
+  before. *Amended 2026-12-20 (decision 19):* an inspect is read the same
+  way, over connections kept for that one listing, and motd's list leaves
+  out the labels and ports, which its rows have no place for.
 - **Columns** (headings centred and bold, port columns right-aligned):
 
   | Column | Content |
@@ -373,7 +375,7 @@ Docker controller's HTTP API after a `systemctl` check" — depends on
 - hyper-util's legacy client on hyperlocal's `UnixConnector`, the client
   and connector bollard itself uses for a Unix socket, and
   http-body-util, all already in the tree through bollard: the slim
-  container list (decision 14).
+  container list and inspects (decisions 14 and 19).
 - tokio (current-thread runtime, as term-ui's demo); futures-util
   (`buffer_unordered`, already a bollard dependency).
 - tracing-log, to forward `log` records into the run log.
@@ -1020,6 +1022,39 @@ overrides.
     per-container results, states and times, partial outcomes, readable
     events), added to the wish list below. The maintainer decides how
     they reach that project.
+
+## Decisions (the maintainer, 2026-12-20: performance)
+
+19. **The inspects read slim, over kept connections.** bollard reads
+    every field of an inspect into its model, the environment, the host
+    config and the health probes' output among them, and the client it
+    builds keeps no connection (`pool_max_idle_per_host(0)`), so each
+    inspect opens one. Giving it a client that keeps them
+    (`connect_with_custom_transport`) would leave the whole model to be
+    read. On a Unix socket sb sends the same request itself
+    (`/v<version>/containers/<id>/json`) and reads the state (status, out
+    of memory, exit code, error, start and finish times, the health
+    word), the restart count, the creation time, the published ports and
+    the labels a Traefik port can come from, mapped into bollard's model
+    so the rows are built as before. The list and the inspects of one
+    listing share up to 16 connections, closed when it ends: one kept
+    longer could be used after the daemon closed it (dockerd closes no
+    idle one while it runs). `tcp://` and
+    `http://` stay on bollard.
+    - **As decision 14's list:** bollard's error text for each failure,
+      the daemon's message included, a 404 left out, at most 16 at a
+      time, bollard's request timeout over the head and the whole body,
+      and 64 MiB as the most an answer may hold. Unlike bollard's, an
+      inspect whose body stalls after its head so ends at the timeout,
+      and a field no row reads isn't parsed, so it can't fail one.
+    - **The ID in the path:** one to 64 ASCII letters and digits, which
+      every Docker ID is. Any other is left to bollard's own inspect,
+      which escapes it or refuses it.
+    - **motd's list** is read without labels and ports, into a row type
+      that has neither ports nor a Traefik column, so nothing can show a
+      container's unread ports as none. An entry whose labels or ports
+      bollard's model would refuse is listed there; `ps` and the log
+      picker refuse it as before.
 
 ## Wishes for the controller's Rust rewrite (sdc)
 
