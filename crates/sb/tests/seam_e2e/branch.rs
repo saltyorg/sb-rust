@@ -471,9 +471,11 @@ fn a_second_signal_kills_a_stuck_git() {
         "git was left running\n{}{output}",
         log()
     );
-    // By the hook, not by exec's own end of the grace.
+    // By the hook, not by exec's own end of the grace, whose line comes
+    // before its SIGKILL. The hook's own line may be missing: it logs after
+    // its kills, and sb can see git's end and be gone before that.
     assert!(
-        log().contains("forced exit: SIGKILL to the child's group"),
+        !log().contains("sb_exec::group: SIGKILL to the child's group"),
         "{}{output}",
         log()
     );

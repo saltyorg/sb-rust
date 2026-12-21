@@ -185,7 +185,9 @@ impl Group {
         let _ = kill_process_group(self.id, Signal::CONT);
     }
 
-    /// SIGKILL to the group, while the leader is unreaped.
+    /// SIGKILL to the group, while the leader is unreaped. Logged first:
+    /// sb's `branch` tests tell this kill from the forced exit's by the
+    /// line.
     pub(crate) fn kill(&self) {
         tracing::debug!(
             group = self.id.as_raw_nonzero().get(),

@@ -295,7 +295,8 @@ async fn the_pinned_uv_passes_the_probe() {
 }
 
 /// Another release of either is not the pinned uv (module build M18
-/// installs it then; tests/uv.rs).
+/// installs it then; tests/uv.rs). Both are older ones, which no later
+/// pin can be.
 #[tokio::test]
 async fn another_uv_or_uvx_release_is_not_installed() {
     let tree = Tree::new();
@@ -305,7 +306,7 @@ async fn another_uv_or_uvx_release_is_not_installed() {
             .await
             .expect("probed")
     );
-    tree.uv(UV, "0.14.0");
+    tree.uv(UV, "0.13.3");
     assert!(
         !uv::is_installed(&tree.env(), &token())
             .await
