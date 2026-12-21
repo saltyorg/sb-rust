@@ -11,6 +11,18 @@ use sb_ops::testing::Host;
 use sb_ops::{configs, locale, prereq};
 use sb_term_ui::{Labels, Options, Runner, Step, Target};
 
+/// A FIFO at `path`, made by the call itself, not a `mkfifo` child
+/// (rustix's `mkfifoat`,
+/// <https://docs.rs/rustix/1.1.6/rustix/fs/fn.mkfifoat.html>).
+fn make_fifo(path: &std::path::Path) {
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        path,
+        rustix::fs::Mode::from_raw_mode(0o644),
+    )
+    .expect("mkfifo");
+}
+
 /// What a run left: its body's error chain, if any, and the screen.
 struct Ran {
     error: Option<String>,
@@ -457,12 +469,7 @@ async fn a_link_or_a_special_file_in_a_configs_place_is_refused() {
     assert_eq!(ran.error.as_deref(), Some(special.as_str()));
     // A FIFO in its place is refused the same way, never opened.
     std::fs::remove_dir(&config).expect("rmdir");
-    let mut child = sb_cli_core::fork_lock::forking(|| {
-        std::process::Command::new("mkfifo").arg(&config).spawn()
-    })
-    .expect("spawn mkfifo");
-    let made = child.wait().expect("mkfifo");
-    assert!(made.success());
+    make_fifo(&config);
     let secured = configs::secure_existing_configs(&root).expect_err("refused");
     assert_eq!(secured.to_string(), special);
 }
@@ -504,15 +511,7 @@ fn a_default_that_is_a_fifo_is_refused_at_once() {
     let _ = host.saltbox_file("defaults/settings.yml.default", "default\n");
     let root = host.saltbox();
     let default = root.join("defaults/accounts.yml.default");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&default)
-        .output()
-        .expect("mkfifo");
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    make_fifo(&default);
     let (sent, received) = std::sync::mpsc::channel();
     let copying = root.clone();
     let _copy = std::thread::spawn(move || {
@@ -577,15 +576,7 @@ fn a_fifo_for_the_root_or_defaults_is_refused_at_once() {
             std::fs::create_dir_all(&root).expect("root");
             root.join("defaults")
         };
-        let made = std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .output()
-            .expect("mkfifo");
-        assert!(
-            made.status.success(),
-            "{}",
-            String::from_utf8_lossy(&made.stderr)
-        );
+        make_fifo(&fifo);
         let (sent, received) = std::sync::mpsc::channel();
         let _secure = std::thread::spawn(move || {
             let _ =

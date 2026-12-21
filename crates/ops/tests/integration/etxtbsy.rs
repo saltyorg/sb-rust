@@ -1,8 +1,9 @@
 //! A program bench extracts runs while other threads start children
 //! (rust-lang/rust#114554): a child forked while the extraction's write
 //! handle is open inherits it until its own exec, and running the
-//! program meanwhile fails with ETXTBSY. Alone in its test binary, so
-//! every child here starts through sb-exec, as every child of sb does.
+//! program meanwhile fails with ETXTBSY. Every child of this binary
+//! starts under cli-core's fork lock, as every child of sb does: one
+//! started outside it by another test fails this one now and then.
 
 use std::io;
 use std::path::Path;
