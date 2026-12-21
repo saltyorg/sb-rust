@@ -987,7 +987,7 @@ Cargo.lock.
 |---|---|---|---|---|
 | reqwest (rustls) through `sb_config::http::Http` | 0.13.5 | the thin HTTP clients (map policy 3) | https://docs.rs/reqwest/0.13.5/reqwest/ | yes, in sb |
 | serde, serde_json | 1.0.154 | every JSON API | https://docs.rs/serde_json/1.0.154/serde_json/ | yes, in sb |
-| quick-xml | 0.42.0 | rTorrent's XML-RPC: write `methodCall`, read `methodResponse` (int, i4, i8, string, array, fault) | https://docs.rs/quick-xml/0.42.0/quick_xml/ | yes |
+| quick-xml | 0.43.0 | rTorrent's XML-RPC: write `methodCall`, read `methodResponse` (int, i4, i8, string, array, fault) | https://docs.rs/quick-xml/0.43.0/quick_xml/ | yes |
 | procfs (`default-features = false`) | 0.18.0 | meminfo, loadavg, uptime, the process list, mountinfo (cpuinfo in the tests, the scan's reference); 23.7M downloads in 90 days | https://docs.rs/procfs/0.18.0/procfs/ | **no** |
 | rustix (`system`, `fs`) | 1.1.6 | `uname`, `statvfs` | https://docs.rs/rustix/1.1.6/rustix/system/fn.uname.html, https://docs.rs/rustix/1.1.6/rustix/fs/fn.statvfs.html | yes, in sb |
 | rustix (`time`) | 1.1.6 | Last login's boot time, `CLOCK_BOOTTIME` as `last`'s `get_boot_time` reads it (*added 2026-11-28*) | https://docs.rs/rustix/1.1.6/rustix/time/fn.clock_gettime.html | yes, in sb |

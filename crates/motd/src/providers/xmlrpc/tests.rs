@@ -202,3 +202,14 @@ fn a_mismatched_end_tag_is_an_unexpected_answer() {
         assert!(err.contains("`</other>`"), "{body}: {err}");
     }
 }
+
+/// A reference to no character names what is wrong with it: quick-xml
+/// keeps the reason in its error's causes.
+#[test]
+fn a_bad_character_reference_is_named() {
+    let body = "<methodResponse><params><param><value>&#x110000;</value></param></params></methodResponse>";
+    assert_eq!(
+        response(body).unwrap_err().to_string(),
+        "unexpected answer: not XML: ill-formed XML: invalid character reference: 0x110000 is not a valid codepoint"
+    );
+}

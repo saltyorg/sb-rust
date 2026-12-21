@@ -128,7 +128,7 @@ rustix = { version = "1.1.6", features = ["fs", "process", "stdio", "system", "t
 # Tech Stack; decision 16), without chrono and flate2.
 procfs = { version = "0.18.0", default-features = false }
 # rTorrent's XML-RPC in sb motd (motd spec, Tech Stack; plan decision 8).
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 sysinfo = { version = "0.40.0", default-features = false, features = ["system"] }
 # The system bus for sb-host's service list and logind's sessions
 # (ADR-032): no default features (no async-io runtime, no object server),
@@ -175,7 +175,7 @@ ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # Without `optimization` it is forbid(unsafe_code); its reader takes a
 # memory limit (lzma-rs 0.3.0 had none for xz, and no release since 2023).
 # Never enable `optimization`.
-lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz"] }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 # 128-bit ids; already in sb's tree through bollard.
 hex = "0.4.3"
 # The digests in a wheel's RECORD, urlsafe base64 without padding

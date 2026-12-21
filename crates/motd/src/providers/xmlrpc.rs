@@ -8,14 +8,14 @@
 //! type assertions panicked (Difference 13).
 //!
 //! Library-backed: quick-xml's `Writer` escapes the text it writes
-//! (<https://docs.rs/quick-xml/0.42.0/quick_xml/writer/struct.Writer.html>),
+//! (<https://docs.rs/quick-xml/0.43.0/quick_xml/writer/struct.Writer.html>),
 //! and its `Reader` yields the events
-//! (<https://docs.rs/quick-xml/0.42.0/quick_xml/reader/struct.Reader.html>),
+//! (<https://docs.rs/quick-xml/0.43.0/quick_xml/reader/struct.Reader.html>),
 //! references resolved with its `resolve_xml_entity` and
 //! `BytesRef::resolve_char_ref`, an empty element expanded to its start
 //! and end by the reader's `expand_empty_elements`. Why not serde through
 //! quick-xml's `serialize` feature: its deserializer trims text that
-//! stands alone (quick-xml 0.42.0 `src/de/mod.rs`), and XML-RPC's strings
+//! stands alone (quick-xml 0.43.0 `src/de/mod.rs`), and XML-RPC's strings
 //! keep their spaces; nor can the reader's `trim_text` stand in for the
 //! blank-text rule here, since a reference (`&amp;`) is an event of its
 //! own and trimming would eat the spaces beside it. Why not dxr or
@@ -340,6 +340,17 @@ fn push_text<'a>(slot: &mut Option<Cow<'a, str>>, piece: Cow<'a, str>) {
     }
 }
 
+/// quick-xml's error with its causes on one line (cli-core's `chain`):
+/// its own text is the kind alone ("ill-formed XML"), what is wrong is
+/// its source's
+/// (<https://docs.rs/quick-xml/0.43.0/quick_xml/errors/enum.Error.html>).
+fn not_xml(err: &quick_xml::Error) -> Error {
+    let causes: Vec<String> = sb_cli_core::exit::chain(err)
+        .map(ToString::to_string)
+        .collect();
+    Error::Unexpected(format!("not XML: {}", causes.join(": ")))
+}
+
 /// The reader, walked tag by tag, with at most one tag read ahead.
 struct Walk<'a> {
     reader: Reader<&'a [u8]>,
@@ -355,10 +366,7 @@ impl<'a> Walk<'a> {
         }
         let mut text: Option<Cow<'a, str>> = None;
         loop {
-            let event = self
-                .reader
-                .read_event()
-                .map_err(|err| Error::Unexpected(format!("not XML: {err}")))?;
+            let event = self.reader.read_event().map_err(|err| not_xml(&err))?;
             let tag = match event {
                 Event::Text(t) => {
                     push_text(&mut text, t.xml10_content());
@@ -379,7 +387,7 @@ impl<'a> Walk<'a> {
                                 .ok_or_else(|| Error::Unexpected(format!("&{};", &*r)))?;
                             push_text(&mut text, Cow::Borrowed(resolved));
                         }
-                        Err(err) => return Err(Error::Unexpected(format!("not XML: {err}"))),
+                        Err(err) => return Err(not_xml(&err)),
                     }
                     continue;
                 }
@@ -430,7 +438,7 @@ impl<'a> Walk<'a> {
 
     /// The next significant tag, which must end the open element. The
     /// reader has checked its name (`check_end_names`, on by default:
-    /// <https://docs.rs/quick-xml/0.42.0/quick_xml/reader/struct.Config.html#structfield.check_end_names>).
+    /// <https://docs.rs/quick-xml/0.43.0/quick_xml/reader/struct.Config.html#structfield.check_end_names>).
     fn close(&mut self) -> Result<(), Error> {
         match self.significant()? {
             Tag::End(_) => Ok(()),
