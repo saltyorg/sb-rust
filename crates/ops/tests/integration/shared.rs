@@ -235,20 +235,48 @@ async fn a_missing_locale_is_generated_and_set() {
     assert!(!ran.screen.contains("Warning"), "{}", ran.screen);
 }
 
+/// glibc lists a generated en_US.UTF-8 as `en_US.utf8`; the name as sb
+/// writes it counts too.
 #[tokio::test]
 async fn an_installed_locale_is_not_generated_again() {
-    let host = Host::new();
-    let _ = host.stand_in("locale", "echo C.utf8; echo en_US.UTF-8");
-    let locale = host.locale();
-    let ran = in_step(async |step| locale::configure(step, &locale).await).await;
-    assert_eq!(ran.error, None, "{}", ran.screen);
-    assert_eq!(
-        host.calls(),
-        [
-            "locale -a",
-            "update-locale LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8",
-        ]
-    );
+    for listed in ["en_US.utf8", "en_US.UTF-8"] {
+        let host = Host::new();
+        let _ = host.stand_in("locale", &format!("echo C.utf8; echo {listed}; echo POSIX"));
+        let locale = host.locale();
+        let ran = in_step(async |step| locale::configure(step, &locale).await).await;
+        assert_eq!(ran.error, None, "{listed}: {}", ran.screen);
+        assert_eq!(
+            host.calls(),
+            [
+                "locale -a",
+                "update-locale LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8",
+            ],
+            "{listed}"
+        );
+    }
+}
+
+/// Another language, character set or modifier isn't en_US.UTF-8.
+#[tokio::test]
+async fn a_similar_locale_does_not_count_as_installed() {
+    for listed in [
+        "en_GB.utf8",
+        "en_US",
+        "en_US.iso88591",
+        "en_US.utf8@euro",
+        "xen_US.utf8",
+    ] {
+        let host = Host::new();
+        let _ = host.stand_in("locale", &format!("echo C.utf8; echo {listed}; echo POSIX"));
+        let locale = host.locale();
+        let ran = in_step(async |step| locale::configure(step, &locale).await).await;
+        assert_eq!(ran.error, None, "{listed}: {}", ran.screen);
+        assert_eq!(
+            host.calls().get(1).map(String::as_str),
+            Some("locale-gen en_US.UTF-8"),
+            "{listed}"
+        );
+    }
 }
 
 /// update-locale failing is an info line; dpkg-reconfigure runs

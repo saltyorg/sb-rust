@@ -15,6 +15,11 @@ use sb_term_ui::{Labels, Step};
 /// The locale sb sets (sb-go's `targetLocale`).
 pub const TARGET: &str = "en_US.UTF-8";
 
+/// [`TARGET`] as `locale -a` lists it: glibc stores a locale under its
+/// normalised codeset, letters and digits only, in lower case
+/// (<https://sourceware.org/glibc/manual/latest/html_node/Using-gettextized-software.html>).
+const LISTED: &str = "en_US.utf8";
+
 /// `locale -a`'s limit: a local listing. The other three have none:
 /// generating and reconfiguring locales take as long as the host needs,
 /// and Ctrl-C stops them; `update-locale` writes one small file and runs
@@ -48,7 +53,7 @@ impl Locale {
 }
 
 /// The locale configured under `step`:
-/// 1. `locale -a`; without [`TARGET`] in its output (either stream; a
+/// 1. `locale -a`; without [`TARGET`] among its lines (either stream; a
 ///    failure reads as missing, as sb-go's), a step `Generating locale
 ///    en_US.UTF-8` runs `locale-gen en_US.UTF-8`;
 /// 2. a step `Setting system-wide locale (LC_ALL and LANG) to
@@ -119,15 +124,19 @@ pub async fn configure(step: &mut Step, locale: &Locale) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `locale -a` lists [`TARGET`] (stdout or stderr, as sb-go reads
-/// the combined output, whatever its exit code); a child that can't
-/// start lists nothing.
+/// Whether `locale -a` lists [`TARGET`] under either name (stdout or
+/// stderr, as sb-go reads the combined output, whatever its exit code); a
+/// child that can't start lists nothing.
 async fn installed(step: &Step, locale: &Locale) -> bool {
     let cmd = Cmd::new(locale.locale.as_os_str())
         .arg("-a")
         .timeout(LIST_TIMEOUT);
     match cmd.capture(&step.token()).await {
-        Ok(listed) => listed.stdout.contains(TARGET) || listed.stderr.contains(TARGET),
+        Ok(listed) => listed
+            .stdout
+            .lines()
+            .chain(listed.stderr.lines())
+            .any(|name| [LISTED, TARGET].contains(&name.trim())),
         Err(_) => false,
     }
 }

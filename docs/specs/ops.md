@@ -185,7 +185,8 @@ named as in sb-go (`<name>`, success `<name> completed`):
 3. **Configuring system locale** (`locale`, shared with gha; error
    `error configuring locale: <cause>`), sb-go's `ConfigureLocale`
    (saltbox/setup.go:92-185):
-   - `locale -a` (capture). Without `en_US.UTF-8` in it, a step
+   - `locale -a` (capture). Without en_US.UTF-8 among its lines, as
+     `en_US.utf8` or as written (difference 88), a step
      `Generating locale en_US.UTF-8` runs `locale-gen en_US.UTF-8`; its
      failure ends the phase (`error generating locale: <cause>`).
    - A step `Setting system-wide locale (LC_ALL and LANG) to
@@ -1866,6 +1867,12 @@ Git hooks (the maintainer, 2026-12-12; decision 53):
     installs, with the directories between. apt's fixed work is done
     once less, and the same packages are there before
     `add_repositories` (the maintainer, 2026-12-20).
+
+`setup` and `gha`, the locale (2026-12-21):
+88. A line of `locale -a` that is `en_US.utf8` or `en_US.UTF-8` counts
+    as installed. sb-go looks for the text `en_US.UTF-8`, but glibc
+    lists the locale as `en_US.utf8`, so sb-go runs `locale-gen` in
+    every run (the maintainer, 2026-12-21).
 
 ## Scope
 
