@@ -202,7 +202,7 @@ fn inherited_steering_variables_never_reach_the_child() {
         .env("PIP_INDEX_URL", "https://example.invalid/simple")
         .env("PYTHONPATH", "/somewhere")
         .env("VIRTUAL_ENV", "/somewhere/venv")
-        .env("UV_NATIVE_TLS", "1")
+        .env("UV_TLS_CA_STORE", "system")
         .output()
         .expect("run the inner test");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -231,7 +231,7 @@ async fn inherited_inner() {
     for name in ["UV_INDEX_URL", "PIP_INDEX_URL", "PYTHONPATH", "VIRTUAL_ENV"] {
         assert!(!got.env.contains_key(name), "{name} reached the child");
     }
-    assert_eq!(got.env["UV_NATIVE_TLS"], "1");
+    assert_eq!(got.env["UV_TLS_CA_STORE"], "system");
     assert_eq!(got.env[INNER], "1");
 }
 

@@ -27,7 +27,7 @@ fn uv(parent: &[(&str, &str)]) -> Changes {
     .expect("changes")
 }
 
-/// Every prefix sb-go drops, and the two uv TLS choices it keeps.
+/// Every prefix sb-go drops, and the two uv TLS choices sb keeps.
 #[test]
 fn steering_variables_are_removed_but_uvs_tls_choices() {
     let parent = [
@@ -43,7 +43,7 @@ fn steering_variables_are_removed_but_uvs_tls_choices() {
         ("_CONDA_ROOT", "x"),
         ("__PYVENV_LAUNCHER__", "x"),
         ("UV_SYSTEM_CERTS", "1"),
-        ("UV_NATIVE_TLS", "1"),
+        ("UV_TLS_CA_STORE", "system"),
         ("UVICORN_HOST", "x"),
         ("HOME", "/root"),
         ("ANSIBLE_CONFIG", "x"),
@@ -65,7 +65,8 @@ fn steering_variables_are_removed_but_uvs_tls_choices() {
             "__PYVENV_LAUNCHER__",
         ]
     );
-    for kept in ["UV_SYSTEM_CERTS", "UV_NATIVE_TLS", "HOME", "UVICORN_HOST"] {
+    // Names only: their values are this test's own, above.
+    for kept in ["UV_SYSTEM_CERTS", "UV_TLS_CA_STORE", "HOME", "UVICORN_HOST"] {
         assert!(!got.set.contains_key(kept), "{kept}");
     }
 }

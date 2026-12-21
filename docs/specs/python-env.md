@@ -401,8 +401,9 @@ Every uv, Python and entrypoint child:
   `sb-python-`), removed after the call;
 - **removed:** `UV` and every `UV_*`, `PIP_*`, `PYTHON*`, `VIRTUAL_ENV*`,
   `CONDA_*` and `_CONDA_*` variable, and `__PYVENV_LAUNCHER__`, except
-  `UV_SYSTEM_CERTS` and `UV_NATIVE_TLS` (sb-go's
-  `filteredManagedEnvironmentName`; a name like `UVICORN_HOST` stays);
+  `UV_SYSTEM_CERTS` and `UV_TLS_CA_STORE` (sb-go's
+  `filteredManagedEnvironmentName`, which kept `UV_NATIVE_TLS`: uv 0.14.0
+  reads `UV_TLS_CA_STORE` in its place; a name like `UVICORN_HOST` stays);
   relative `SSL_CERT_FILE`, `SSL_CLIENT_CERT`, `REQUESTS_CA_BUNDLE` and
   `CURL_CA_BUNDLE`, and each relative entry of `SSL_CERT_DIR`, are made
   absolute against the caller's cwd;
@@ -798,7 +799,7 @@ moved), so `ops` callers and the tests can read them.
 
 | Crate | Version | Why | Docs | In Cargo.lock / linked by `sb` |
 |---|---|---|---|---|
-| uv (host CLI) | `cli-core::UV_VERSION` (0.13.15) | Python, venv and hashed install; Saltbox's `.uv-version` is only its minimum | https://docs.astral.sh/uv/reference/cli/ | n/a |
+| uv (host CLI) | `cli-core::UV_VERSION` (0.14.0) | Python, venv and hashed install; Saltbox's `.uv-version` is only its minimum | https://docs.astral.sh/uv/reference/cli/ | n/a |
 | `sb-release` | workspace | metadata, verified download, activation, ELF check | release spec | new crate |
 | `sb-exec`, `sb-term-ui`, `sb-host` | workspace | children, steps, apt, ownership, release check | their specs | yes / yes |
 | `tar` | 0.4.46 | reads uv's archive, pure Rust | https://docs.rs/tar/0.4.46/tar/struct.Archive.html | no / no |

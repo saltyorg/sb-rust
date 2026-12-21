@@ -30,6 +30,10 @@ are tagged `X.Y.Z-rc.N`.
   `sb logs` opens and searches sooner, Tab after `sb install` no longer
   reads the inventory for a tag that can't be Sandbox's, and
   `sb validate-config` no longer parses each file's YAML twice.
+- **sb installs uv 0.14.0,** up from 0.13.15. uv's download cache is
+  kept. This uv no longer reads `UV_NATIVE_TLS`: to have it trust the
+  host's certificates, set `UV_TLS_CA_STORE=system` or
+  `UV_SYSTEM_CERTS=1`, which sb passes on to it.
 - **`sb setup` and `sb gha` install git, curl and the repository tools in
   one apt run,** under one progress line.
 - **A malformed field that sb doesn't read in a container's Docker details

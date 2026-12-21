@@ -181,7 +181,7 @@ daemon_args=()
 
 # The containers job's Docker (--containers): DIND, the docker:29-dind
 # image the sidecar runs, privileged, pinned to its multi-architecture
-# index's digest (29.10.2, read 2026-12-15), which Renovate follows
+# index's digest (29.10.2, read 2026-12-21), which Renovate follows
 # (.github/renovate.json); its CLI and plugins are copied out of it once a
 # run, for the runner.
 DIND=docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c

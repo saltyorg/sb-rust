@@ -104,9 +104,12 @@ pub(crate) struct Changes {
 /// What a child inherits that would steer it away from sb's own setup
 /// (sb-go's `filteredManagedEnvironmentName`): uv's, pip's, Python's,
 /// virtualenv's and conda's variables, but uv's two TLS choices, which
-/// the host's certificate setup may need.
+/// the host's certificate setup may need. sb-go kept `UV_NATIVE_TLS` where
+/// `UV_TLS_CA_STORE` is here: uv 0.14.0 no longer reads the first and has
+/// the second in its place
+/// (<https://docs.astral.sh/uv/reference/environment/#uv_tls_ca_store>).
 fn dropped(name: &str) -> bool {
-    if name == "UV_SYSTEM_CERTS" || name == "UV_NATIVE_TLS" {
+    if name == "UV_SYSTEM_CERTS" || name == "UV_TLS_CA_STORE" {
         return false;
     }
     name == "UV"
