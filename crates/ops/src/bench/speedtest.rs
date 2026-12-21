@@ -109,8 +109,8 @@ pub const NODES: [Node; 11] = [
         id: Some("22288"),
     },
     // Beanfield's Montreal server (sponsor `Beanfield`), chosen
-    // 2026-12-21: in Ookla's server list, a carrier's own host. UNVERIFIED:
-    // no real test through it has completed yet. bench.sh's 64420 answers
+    // 2026-12-21: in Ookla's server list, a real test through it with the
+    // CLI 1.3.0 completed, a carrier's own host. bench.sh's 64420 answers
     // `NoServersException`.
     Node {
         name: "Montreal, CA",

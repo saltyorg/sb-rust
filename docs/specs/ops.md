@@ -2826,7 +2826,8 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     *Amended 2026-12-21:* Montreal's 64420 was gone too, with the CLI
     1.2.0 and 1.3.0 alike. It is Beanfield's 16045 now: of the four
     Montreal servers Ookla lists, the fibre carrier with its own host and
-    the lowest id. A real test through it is still to be done.
+    the lowest id. A real test through it completed
+    (the maintainer, 2026-12-21).
 49. **`update` runs no `apt-get update` of its own** (the maintainer,
     2026-11-23, from the apt research of round 5). It supersedes the
     maintainer's choice of 2026-11-22 to keep the refresh on every run,
