@@ -207,6 +207,9 @@ class CheckFastTest(GuardTestCase):
                 any(c.tool == "cross" and c.args == "--version" for c in res.calls),
                 res.output,
             )
+            self.assertFalse(
+                any(c.args == "synced a toolchain" for c in res.calls), res.output
+            )
 
         self.assert_refuses(
             check_run("task", versions={"cargo-nextest": "own 0.9.150"}),

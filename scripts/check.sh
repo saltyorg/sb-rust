@@ -306,8 +306,10 @@ need() { command -v "$1" >/dev/null || { echo "check: $1 not installed (see CONS
 #   when `--version` gives nothing.
 # - `cross`: run with `rustc`'s sysroot on PATH and without `rustup` when
 #   `rustup` is installed, so `cross --version` prints its version without
-#   syncing a toolchain; fall back to `cross --version` or
-#   `cargo install --list`.
+#   syncing a toolchain. It then exits 1, having no `rustup` to list the
+#   toolchains with, so 1 is read as 0 is. Fall back to
+#   `cargo install --list`, which has no record of a prebuilt cross
+#   (install-action's, in release.yml).
 # - gitleaks, from `gitleaks version`, whole: its release build
 #   (scripts/install-gitleaks.sh) prints the bare version; a `go install`
 #   build prints "version is set by build process", no version, and is refused.
@@ -331,12 +333,14 @@ tool_version() {
     fi
     ;;
   cross)
-    local cross_bin rustc_path
+    local cross_bin rustc_path cross_path=$PATH shown status=0
     cross_bin=$(command -v cross 2>/dev/null) || cross_bin=''
-    if [[ -n $cross_bin ]] && command -v rustup >/dev/null 2>&1 && rustc_path=$(rustup which rustc 2>/dev/null); then
-      out=$(env PATH="$(dirname "$rustc_path"):/usr/bin:/bin" "$cross_bin" --version 2>/dev/null | awk 'NR == 1 && $1 == "cross" { print $2 }') || out=''
-    elif [[ -n $cross_bin ]]; then
-      out=$("$cross_bin" --version 2>/dev/null | awk 'NR == 1 && $1 == "cross" { print $2 }') || out=''
+    if command -v rustup >/dev/null 2>&1 && rustc_path=$(rustup which rustc 2>/dev/null); then
+      cross_path="$(dirname "$rustc_path"):/usr/bin:/bin"
+    fi
+    if [[ -n $cross_bin ]]; then
+      shown=$(env PATH="$cross_path" "$cross_bin" --version 2>/dev/null) || status=$?
+      if ((status <= 1)); then out=$(awk 'NR == 1 && $1 == "cross" { print $2 }' <<<"$shown"); fi
     fi
     if [[ -z $out ]]; then
       record=$(cargo install --list 2>/dev/null | awk -v t="$1" '$1 == t && /:$/') || record=''
@@ -1807,6 +1811,11 @@ ubuntu_smoke_one() {
   echo "ubuntu:$release: $out"
 }
 
+# The two cross lanes set CI: cross runs `rustup toolchain add`, which
+# updates rustup itself when a newer one is out, and two at once then fail
+# one another ("unable to run updater ...: Text file busy"). With CI set,
+# rustup doesn't (its SelfUpdateMode::from_cfg,
+# https://github.com/rust-lang/rustup/blob/1.29.4/src/cli/self_update.rs#L475).
 full_cross_x86_lane() {
   local size_ratchet=$((SIZE_RATCHET_MAX_BYTES + SIZE_RATCHET_MAX_BYTES * SIZE_TOLERANCE_MAX_PCT / 100))
   step "binary size <= ${size_ratchet} bytes (the ratchet's ${SIZE_RATCHET_MAX_BYTES} plus ${SIZE_TOLERANCE_MAX_PCT}%) and <= ${SIZE_MAX_BYTES} (production glibc, built on ubuntu:${RUNTIME_RELEASES[0]} through cross)"
@@ -1818,7 +1827,7 @@ full_cross_x86_lane() {
   local cross_target="$root/target/cross-gnu" cpus
   cpus=$(nproc --all)
   if ((cpus > 8)); then cpus=8; fi
-  in_group env CARGO_TARGET_DIR="$cross_target" CROSS_CONTAINER_OPTS="--memory 16g --cpus $cpus" \
+  in_group env CI=true CARGO_TARGET_DIR="$cross_target" CROSS_CONTAINER_OPTS="--memory 16g --cpus $cpus" \
     cross build --locked --quiet -p sb --profile production \
       --target x86_64-unknown-linux-gnu
   local sb="$cross_target/x86_64-unknown-linux-gnu/production/sb"
@@ -1850,7 +1859,7 @@ full_cross_arm64_lane() {
   cpus=$(nproc --all)
   if ((cpus > 8)); then cpus=8; fi
   step "the aarch64 production build, and its sb version under QEMU on 22.04's arm64 glibc (build/qemu.Dockerfile)"
-  in_group env CARGO_TARGET_DIR="$cross_target" CROSS_CONTAINER_OPTS="--memory 16g --cpus $cpus" \
+  in_group env CI=true CARGO_TARGET_DIR="$cross_target" CROSS_CONTAINER_OPTS="--memory 16g --cpus $cpus" \
     cross build --locked --quiet -p sb --profile production \
       --target aarch64-unknown-linux-gnu
   local arm="$cross_target/aarch64-unknown-linux-gnu/production/sb"

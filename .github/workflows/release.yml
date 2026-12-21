@@ -417,10 +417,10 @@ jobs:
       # assets, as sb-go publishes, pinned to its commit; only the
       # publication below goes through `gh api`.
       # Created as a draft, so no one sees the release before every asset
-      # is uploaded: v3.0.6 drafts a stable release by itself and publishes
+      # is uploaded: v3.1.0 drafts a stable release by itself and publishes
       # it once the uploads are done, but creates a prerelease published
-      # (`const draft = prerelease === true ? config.input_draft === true : true;`,
-      # https://github.com/softprops/action-gh-release/blob/76df9a0d4636bcedaa4271df5a97749b18adabf5/src/github.ts#L1158), so a
+      # (`draft: config.input_prerelease !== true || config.input_draft === true`,
+      # https://github.com/softprops/action-gh-release/blob/b8fc24e13ab96efed5a0dd7ec0e96411a26065e3/src/metadata.ts#L30), so a
       # beta self-update could find it without assets. `draft: true` keeps
       # both kinds a draft, and the next step publishes it. (The step keeps
       # its name, Publish, with its zizmor line.)

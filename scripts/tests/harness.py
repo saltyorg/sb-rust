@@ -686,8 +686,15 @@ def build_stubs(versions: dict[str, str | None], arch: str) -> dict[str, str]:
             '  printf \'{"results":[{"command":"target/release/sb --help","summary":%s},{"command":"target/release/sb version","summary":%s}]}\\n\' "$t" "$s" >"$o"\n'
             "fi\n"
         ),
+        # A toolchain's directory without `rustup` in it.
+        "rustup": 'if [ "$1 $2" = "which rustc" ]; then echo /usr/bin/rustc; fi\n',
+        # As cross 0.2.5: the version, then with `rustup` on PATH a
+        # toolchain sync, and without it exit 1.
         "cross": (
-            f'if [ "$1" = --version ]; then echo "{own_version("cross")}"; exit 0; fi\n'
+            f'if [ "$1" = --version ]; then echo "{own_version("cross")}"; '
+            "command -v rustup >&2 && { "
+            "echo 'cross|unset|unset|unset|synced a toolchain' >>\"$STUB_LOG\"; exit 0; }; "
+            "exit 1; fi\n"
             't=x86_64-unknown-linux-gnu; p=; for a in "$@"; do [ "$p" = --target ] && t="$a"; p="$a"; done\n'
             'mkdir -p "$CARGO_TARGET_DIR/$t/production"\n'
             'printf sb >"$CARGO_TARGET_DIR/$t/production/sb"\n'
