@@ -32,7 +32,7 @@ Average                  710.0 MB/s
 Speedtest
 --------------------------------------------------------------
 Skipped              Speedtest unavailable: download release
-                     asset "ookla-speedtest-1.2.0-linux-x86
+                     asset "ookla-speedtest-1.3.0-linux-x86
                      _64.tgz": error sending request: client
                      error (Connect): dns error: error
                      resolving DNS: failed to lookup address

@@ -32,7 +32,7 @@ expression: "example(false, truecolor(), true, width).replace('\\x1b', \"␛\")"
 ␛[1m␛[38;2;126;166;255mSpeedtest␛[0m
 ␛[38;2;139;149;167m──────────────────────────────────────────────────────────────␛[0m
 ␛[38;2;139;149;167mSkipped␛[0m              ␛[38;2;245;181;91mSpeedtest unavailable: download release␛[0m
-                     ␛[38;2;245;181;91masset "ookla-speedtest-1.2.0-linux-x86␛[0m
+                     ␛[38;2;245;181;91masset "ookla-speedtest-1.3.0-linux-x86␛[0m
                      ␛[38;2;245;181;91m_64.tgz": error sending request: client␛[0m
                      ␛[38;2;245;181;91merror (Connect): dns error: error␛[0m
                      ␛[38;2;245;181;91mresolving DNS: failed to lookup address␛[0m

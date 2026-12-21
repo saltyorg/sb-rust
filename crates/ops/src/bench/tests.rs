@@ -683,7 +683,7 @@ fn example(network: bool, theme: Theme, colour: bool, width: usize) -> String {
         example_nodes()
     } else {
         speedtest::Outcome::Unavailable(
-            "download release asset \"ookla-speedtest-1.2.0-linux-x86_64.tgz\": error \
+            "download release asset \"ookla-speedtest-1.3.0-linux-x86_64.tgz\": error \
              sending request: client error (Connect): dns error: error resolving DNS: \
              failed to lookup address information: Temporary failure in name resolution"
                 .to_owned(),
@@ -802,7 +802,7 @@ fn four_digit_rates_keep_the_columns_flush() {
 
 /// The roles of the failure and skip cells: a failed node, a failed
 /// disk run and a run that couldn't parse in Problem; a node whose
-/// server is gone and every `Skipped` reason in Warn; `Average` Muted
+/// server is gone or limited and every `Skipped` reason in Warn; `Average` Muted
 /// and bold, in the printed section and the live block.
 #[test]
 fn failures_take_problem_and_skips_take_warn() {
@@ -813,6 +813,7 @@ fn failures_take_problem_and_skips_take_warn() {
         (speedtest::NODES[1], speedtest::Measured::Failed),
         (speedtest::NODES[2], speedtest::Measured::Unparsed),
         (speedtest::NODES[3], speedtest::Measured::Gone),
+        (speedtest::NODES[4], speedtest::Measured::Limited),
     ])));
     for text in ["Test failed", "Failed to parse results"] {
         assert!(
@@ -820,10 +821,12 @@ fn failures_take_problem_and_skips_take_warn() {
             "{failed:?}"
         );
     }
-    assert!(
-        failed.contains(&paint(&theme, Role::Warn, true, "Server gone")),
-        "{failed:?}"
-    );
+    for text in ["Server gone", "Rate limit"] {
+        assert!(
+            failed.contains(&paint(&theme, Role::Warn, true, text)),
+            "{failed:?}"
+        );
+    }
     let runs = render(&disk::table(&disk::Outcome::Runs(vec![
         Some(1.0),
         None,

@@ -5,26 +5,30 @@ use sb_cli_core::theme::Theme;
 use super::*;
 
 #[test]
-fn the_pins_are_ookla_s_1_2_0_archives() {
+fn the_pins_are_ookla_s_1_3_0_archives() {
     let amd64 = Pin::for_arch(Arch::Amd64);
     // The URL as a literal, so a version bumped alone (Renovate's,
     // ADR-043) fails here until the size and digest follow.
     assert_eq!(
         amd64.url,
-        "https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz"
+        "https://install.speedtest.net/app/cli/ookla-speedtest-1.3.0-linux-x86_64.tgz"
     );
-    assert_eq!(amd64.size, 1_106_829);
+    assert_eq!(amd64.size, 1_013_225);
     assert_eq!(
         amd64.sha256,
-        "5690596c54ff9bed63fa3732f818a05dbc2db19ad36ed68f21ca5f64d5cfeeb7"
+        "e0ab79b62393c1d8950ac35cbf49385544b7bc515b6d2c354475dbccca055a7d"
     );
     let arm64 = Pin::for_arch(Arch::Arm64);
     assert!(
         arm64
             .url
-            .ends_with("ookla-speedtest-1.2.0-linux-aarch64.tgz")
+            .ends_with("ookla-speedtest-1.3.0-linux-aarch64.tgz")
     );
-    assert_eq!(arm64.size, 1_082_287);
+    assert_eq!(arm64.size, 1_031_946);
+    assert_eq!(
+        arm64.sha256,
+        "ef97c6f3c3717744e71ea986452599251c2f66105b84186fe7a364ebcb2279a6"
+    );
     for pin in [amd64, arm64] {
         let asset = pin.asset().expect("asset");
         assert_eq!(asset.size(), pin.size);
@@ -46,8 +50,8 @@ fn a_bad_pin_is_refused() {
 }
 
 /// bench.sh's nodes less the ones Ookla retired (ops decision 48):
-/// Los Angeles on Frontier's server, Suzhou and Ningbo dropped, the
-/// order kept; and Johannesburg on Openserve's server, an addition
+/// Los Angeles on Frontier's server, Montreal on Beanfield's, Suzhou and
+/// Ningbo dropped, the order kept; and Johannesburg on Openserve's server, an addition
 /// to bench.sh's (ops decision 50), between Amsterdam and Hong Kong.
 #[test]
 fn the_nodes_are_bench_sh_s_live_ones() {
@@ -62,7 +66,7 @@ fn the_nodes_are_bench_sh_s_live_ones() {
     assert_eq!(
         ids,
         [
-            "14236", "22288", "64420", "61933", "41423", "48611", "32155", "13623", "65092",
+            "14236", "22288", "16045", "61933", "41423", "48611", "32155", "13623", "65092",
             "48463"
         ]
     );
@@ -274,7 +278,7 @@ fn an_entry_over_64_mib_is_refused_before_it_is_read() {
     );
 }
 
-/// JSON as the CLI 1.2.0 writes it (docs/platform-notes/speedtest.md),
+/// JSON as the CLI 1.3.0 writes it (docs/platform-notes/speedtest.md),
 /// synthetic values, the address fields included to show they're
 /// never read.
 const RESULT: &str = r#"{"type":"result","ping":{"jitter":0.1,"latency":12.345,"low":12.0,"high":13.0},
@@ -459,7 +463,7 @@ fn erring(dir: &Path, name: &str, stderr: &str, code: i32) -> PathBuf {
     path
 }
 
-/// The CLI 1.2.0's answer to a server id Ookla retired
+/// The CLI 1.3.0's answer to a server id Ookla retired
 /// (docs/platform-notes/speedtest.md): exit 2 and this one log line.
 const NO_SERVERS: &str = r#"{"type":"log","timestamp":"2026-01-15T10:00:00Z","message":"Configuration - No servers defined (NoServersException)","level":"error"}"#;
 
@@ -553,6 +557,51 @@ async fn a_retired_server_is_server_gone_in_warn() {
     )
     .render(&theme, true, None);
     assert!(live.contains(&paint(Role::Warn, "Server gone")), "{live:?}");
+}
+
+/// The CLI's stderr when Ookla limits the address's requests, as it is
+/// with `--format=json` too: its own line, then the server's text
+/// (docs/platform-notes/speedtest.md), with exit 173.
+const LIMITED: &str = "[2026-01-15 10:00:00.000] [error] Limit reached:\n\n\
+     Too many requests received.";
+
+/// Ookla's limit is `Rate limit` (its Warn is
+/// `failures_take_problem_and_skips_take_warn`'s), for Speedtest.net's own
+/// choice too; the server's text alone, or the words in another line,
+/// stays `Test failed`.
+#[tokio::test]
+async fn a_limit_on_requests_is_rate_limit() {
+    let _spawns = crate::bench::SPAWNS.lock().await;
+    let dir = tempfile::tempdir().expect("dir");
+    let token = CancellationToken::new();
+    let run = async |name: &str, stderr: &str, node| {
+        let program = erring(dir.path(), name, stderr, 173);
+        run_node(&program, dir.path(), node, NODE_TIMEOUT, &token)
+            .await
+            .expect("ran")
+    };
+    for (name, node) in [("chosen", NODES[0]), ("id", NODES[1])] {
+        let noisy = format!("licence notice\n{LIMITED}");
+        assert_eq!(run(name, &noisy, node).await, Measured::Limited, "{name}");
+    }
+    for (name, stderr) in [
+        ("text", "Too many requests received."),
+        ("info", "[2026-01-15 10:00:00.000] [info] Limit reached:"),
+        ("within", "no [error] Limit reached: here"),
+    ] {
+        assert_eq!(
+            run(name, stderr, NODES[1]).await,
+            Measured::Failed,
+            "{name}"
+        );
+    }
+
+    let outcome = Outcome::Nodes(vec![(NODES[0], Measured::Limited)]);
+    let text = rendered(&outcome);
+    assert!(
+        text.ends_with("\nSpeedtest.net            Rate limit"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

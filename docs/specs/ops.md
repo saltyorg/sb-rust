@@ -638,7 +638,8 @@ shows it:
   failed node's `Test failed` or `Failed to parse results`
   right-aligned in the Upload column, in Problem, its other cells
   empty; a node whose server is gone, its `Server gone` the same way,
-  in Warn;
+  in Warn, and one Ookla refused for too many requests, its `Rate
+  limit`;
 - a `Skipped` row (Disk write: no space, free space unknown, no write
   permission; Speedtest unavailable) keeps its text, in Warn;
 - the footer: a blank line, a Muted rule, then `Finished in` and
@@ -715,8 +716,9 @@ in either answer are never printed or logged.
 - nodes, sb-go's (bench_script.sh:115-128) in its order, less the ones
   Ookla retired (decision 48, difference 74), with Johannesburg added
   (decision 50, difference 76): Speedtest.net (no id), Los Angeles, US
-  14236 (Frontier; sb-go's 7190 is gone), Dallas, US 22288, Montreal,
-  CA 64420, Paris, FR 61933, Amsterdam, NL 41423, Johannesburg, ZA
+  14236 (Frontier; in place of sb-go's 7190), Dallas, US 22288,
+  Montreal, CA 16045 (Beanfield; in place of sb-go's 64420, decision
+  48), Paris, FR 61933, Amsterdam, NL 41423, Johannesburg, ZA
   48611 (Openserve; not in sb-go's list), Hong Kong, CN 32155,
   Singapore, SG 13623, Taipei, CN 65092, Tokyo, JP 48463; eleven
   nodes, the heading's `11 nodes`;
@@ -733,7 +735,9 @@ in either answer are never printed or logged.
   log line with `type`
   `log`, `level` `error` and a `message` containing
   `NoServersException` (the server id isn't in Ookla's list) is the
-  row's `Server gone` instead (difference 74);
+  row's `Server gone` instead (difference 74); any node's run that
+  doesn't exit 0 and whose stderr has the CLI's line ending in ` [error]
+  Limit reached:` is the row's `Rate limit` (decision 55, difference 89);
 - the JSON's interface, server and result fields are never read, and
   the CLI's output reaches neither the screen nor the log;
 - a Speedtest that can't be prepared (the architecture, the client, the
@@ -1692,8 +1696,8 @@ resolved paths are never logged.
     directory is made in `/tmp` whatever `$TMPDIR` says (sb-go's
     `os.MkdirTemp("")` followed it; a non-sticky one another user can
     write would let them swap the directory before it runs), the CLI
-    runs without `XDG_CONFIG_HOME` (its licence file would go there
-    before `HOME`), and icanhazip's and ipinfo's answers are read up to
+    runs without `XDG_CONFIG_HOME` (which would move the licence file
+    out of the private directory in a CLI that reads it), and icanhazip's and ipinfo's answers are read up to
     64 KiB (curl had no limit).
 59. `update` and `setup` hold completion's "Refreshing shell
     completions" in a step of their own, "Checking shell completions"
@@ -1795,10 +1799,11 @@ decision 46):
 bench's retired Speedtest nodes (the maintainer, 2026-11-23; decision
 48):
 74. Of bench.sh's nodes, Speedtest runs ten: Los Angeles is Frontier's
-    server 14236, and Suzhou and Ningbo are gone. sb-go's
-    bench_script.sh and upstream bench.sh still run Los Angeles 7190,
-    Suzhou 5396 and Ningbo 59387, servers Ookla no longer has, so those
-    rows always say `Test failed`. A node whose server Ookla no longer
+    server 14236, Montreal is Beanfield's 16045 (2026-12-21), and Suzhou
+    and Ningbo are gone. sb-go's bench_script.sh and upstream bench.sh
+    still run Montreal 64420, Suzhou 5396 and Ningbo 59387, servers
+    Ookla no longer has, so those rows always say `Test failed`, and Los
+    Angeles 7190, which was gone on 2026-11-23 and is back. A node whose server Ookla no longer
     has says `Server gone`, in Warn, in the live section and the
     printed report; bench.sh's `Test failed`, in Problem, stays for a
     test that ran and failed (the network, the server's own error).
@@ -1873,6 +1878,10 @@ Git hooks (the maintainer, 2026-12-12; decision 53):
     as installed. sb-go looks for the text `en_US.UTF-8`, but glibc
     lists the locale as `en_US.utf8`, so sb-go runs `locale-gen` in
     every run (the maintainer, 2026-12-21).
+
+bench's Speedtest limit (the maintainer, 2026-12-21; decision 55):
+89. A test Ookla refuses, as the address asked for too many, says `Rate
+    limit`, in Warn. bench.sh says `Test failed`, as for any failure.
 
 ## Scope
 
@@ -2444,14 +2453,15 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
 12. **The disk test writes in the working directory**, as bench.sh, and
     needs 2 GiB free (host's disk-space floor). Writing in `/tmp` could
     measure a tmpfs.
-13. **Speedtest is pinned per architecture:** sb-go's
-    `ookla-speedtest-1.2.0-linux-x86_64.tgz` (size 1106829, sha256
-    `5690596c54ff9bed63fa3732f818a05dbc2db19ad36ed68f21ca5f64d5cfeeb7`,
-    host/benchmark.go:20-22) and Ookla's 1.2.0 `linux-aarch64` asset
-    (size 1082287, sha256
-    `3953d231da3783e2bf8904b6dd72767c5c6e533e163d3742fd0437affa431bd3`,
-    taken from Ookla's download at M78; docs/platform-notes/speedtest.md).
-    arm64 sb binaries are published (map decision 6).
+13. **Speedtest is pinned per architecture:** Ookla's
+    `ookla-speedtest-1.3.0-linux-x86_64.tgz` (size 1013225, sha256
+    `e0ab79b62393c1d8950ac35cbf49385544b7bc515b6d2c354475dbccca055a7d`)
+    and its 1.3.0 `linux-aarch64` asset (size 1031946, sha256
+    `ef97c6f3c3717744e71ea986452599251c2f66105b84186fe7a364ebcb2279a6`),
+    both taken from Ookla's download (docs/platform-notes/speedtest.md).
+    arm64 sb binaries are published (map decision 6). It was 1.2.0,
+    sb-go's pin (host/benchmark.go:20-22), until 2026-12-21 (the
+    maintainer): 1.3.0 answers as 1.2.0 did in every form sb reads.
 14. **No disk-space check is added to setup or gha.** sb-go has none;
     adding one would be an unrequested difference.
 15. **restore keeps creating a missing Saltbox root** (sb-go). The docs
@@ -2813,6 +2823,10 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     was found at all, which stays `Test failed` (the code review's
     finding). An id that never existed gives the same line, so a
     mistyped id would show `Server gone` too.
+    *Amended 2026-12-21:* Montreal's 64420 was gone too, with the CLI
+    1.2.0 and 1.3.0 alike. It is Beanfield's 16045 now: of the four
+    Montreal servers Ookla lists, the fibre carrier with its own host and
+    the lowest id. A real test through it is still to be done.
 49. **`update` runs no `apt-get update` of its own** (the maintainer,
     2026-11-23, from the apt research of round 5). It supersedes the
     maintainer's choice of 2026-11-22 to keep the refresh on every run,
@@ -2959,6 +2973,12 @@ Announcement conditions (the maintainer, 2026-12-08; decision 52):
     checkout left as it is neither write, use nor remove that
     checkout's record. The "What moved" pointer stays, for what is
     pending now. sb-go kept nothing across runs.
+55. **A test Ookla refuses says so** (the maintainer, 2026-12-21): Ookla
+    limits how many tests an address may run, and the row then says `Rate
+    limit`, in Warn, as nothing is wrong with the server's network. It is
+    found from the CLI's own plain line on stderr
+    (docs/platform-notes/speedtest.md); the later nodes still run, each
+    refused at once (difference 89).
 
 ## Known limits
 

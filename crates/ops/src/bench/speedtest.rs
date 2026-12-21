@@ -29,18 +29,19 @@ pub struct Pin {
     pub sha256: String,
 }
 
-/// sb-go's pin (host/benchmark.go:20-22).
+/// Ookla's 1.3.0 `linux-x86_64` archive (sb-go pins 1.2.0,
+/// host/benchmark.go:20-22), its size and digest taken from Ookla's
+/// download (docs/platform-notes/speedtest.md).
 const X86_64_URL: &str =
-    "https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz";
-const X86_64_SIZE: u64 = 1_106_829;
-const X86_64_SHA256: &str = "5690596c54ff9bed63fa3732f818a05dbc2db19ad36ed68f21ca5f64d5cfeeb7";
+    "https://install.speedtest.net/app/cli/ookla-speedtest-1.3.0-linux-x86_64.tgz";
+const X86_64_SIZE: u64 = 1_013_225;
+const X86_64_SHA256: &str = "e0ab79b62393c1d8950ac35cbf49385544b7bc515b6d2c354475dbccca055a7d";
 
-/// Ookla's 1.2.0 `linux-aarch64` archive, its size and digest taken from
-/// Ookla's download (docs/platform-notes/speedtest.md).
+/// Ookla's 1.3.0 `linux-aarch64` archive, as above.
 const AARCH64_URL: &str =
-    "https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-aarch64.tgz";
-const AARCH64_SIZE: u64 = 1_082_287;
-const AARCH64_SHA256: &str = "3953d231da3783e2bf8904b6dd72767c5c6e533e163d3742fd0437affa431bd3";
+    "https://install.speedtest.net/app/cli/ookla-speedtest-1.3.0-linux-aarch64.tgz";
+const AARCH64_SIZE: u64 = 1_031_946;
+const AARCH64_SHA256: &str = "ef97c6f3c3717744e71ea986452599251c2f66105b84186fe7a364ebcb2279a6";
 
 /// The largest archive and `speedtest` entry accepted (sb-go's 64 MiB).
 pub const MAX_SIZE: u64 = 64 << 20;
@@ -87,8 +88,9 @@ pub struct Node {
 /// bench.sh's nodes, in its order (`speed`, bench_script.sh:115-128),
 /// less the ones Ookla retired (ops decision 48, 2026-11-23): Suzhou
 /// (5396) and Ningbo (59387) dropped, no mainland-China server being
-/// left in Ookla's list for them, and Los Angeles moved off 7190; with
-/// Johannesburg added (ops decision 50, 2026-11-24).
+/// left in Ookla's list for them, Los Angeles moved off 7190, and
+/// Montreal off 64420 (2026-12-21); with Johannesburg added (ops decision
+/// 50, 2026-11-24).
 pub const NODES: [Node; 11] = [
     Node {
         name: "Speedtest.net",
@@ -97,7 +99,7 @@ pub const NODES: [Node; 11] = [
     // Frontier's Los Angeles server (sponsor `Frontier`), chosen
     // 2026-11-23: in Ookla's server list, a real test through it with
     // the CLI 1.2.0 completed, a carrier's own host. bench.sh's 7190
-    // answers `NoServersException`.
+    // answered `NoServersException` then.
     Node {
         name: "Los Angeles, US",
         id: Some("14236"),
@@ -106,9 +108,13 @@ pub const NODES: [Node; 11] = [
         name: "Dallas, US",
         id: Some("22288"),
     },
+    // Beanfield's Montreal server (sponsor `Beanfield`), chosen
+    // 2026-12-21: in Ookla's server list, a carrier's own host. UNVERIFIED:
+    // no real test through it has completed yet. bench.sh's 64420 answers
+    // `NoServersException`.
     Node {
         name: "Montreal, CA",
-        id: Some("64420"),
+        id: Some("16045"),
     },
     Node {
         name: "Paris, FR",
@@ -283,6 +289,9 @@ pub enum Measured {
     /// report's layout is sized by before the nodes run
     /// (`later_tables`).
     Gone,
+    /// Ookla refused the test, as this address asked for too many
+    /// (`Rate limit`, ops decision 55): nothing is wrong with the network.
+    Limited,
     /// It answered without the three values (`Failed to parse results`).
     Unparsed,
 }
@@ -330,6 +339,18 @@ fn server_gone(stderr: &str) -> bool {
         })
 }
 
+/// Whether the CLI's `stderr` has its line for Ookla's limit on an
+/// address's requests, `[<time>] [error] Limit reached:`
+/// (docs/platform-notes/speedtest.md). Read as text: the CLI writes this
+/// one as plain text with `--format=json` too. Not by its exit code, 173,
+/// which its documentation doesn't give, nor by the text below the line,
+/// which is the server's.
+fn limited(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .any(|line| line.trim_end().ends_with(" [error] Limit reached:"))
+}
+
 /// A node's row from the CLI's JSON (`--format=json`): `upload.bandwidth`
 /// and `download.bandwidth` in bytes per second, shown in Mbps (10^6
 /// bits) as the CLI's text does, and `ping.latency` in ms, its text's
@@ -351,7 +372,8 @@ pub fn parse(stdout: &str) -> Measured {
 /// `home` (and `XDG_CONFIG_HOME` removed) so its licence file stays there, within `timeout`, stopped by
 /// `token`. Only an exit of 0 with the three values measures; a failed
 /// run of a node with a server id whose stderr says the server is gone
-/// is [`Measured::Gone`]. Its
+/// is [`Measured::Gone`], and one Ookla refused for too many requests
+/// [`Measured::Limited`]. Its
 /// stdout and stderr reach neither the screen nor the log.
 ///
 /// # Errors
@@ -372,8 +394,9 @@ pub async fn run_node(
     if let Some(id) = node.id {
         cmd = cmd.shown_value(format!("--server-id={id}"));
     }
-    // The licence file goes to `$XDG_CONFIG_HOME` before `$HOME`; neither
-    // may be root's.
+    // The licence file goes under `$HOME`, which mustn't be root's.
+    // `XDG_CONFIG_HOME`, which the CLI doesn't read today, is removed so a
+    // later one that does stays in `home` too.
     let ran = cmd
         .env("HOME", home.to_string_lossy())
         .env_remove("XDG_CONFIG_HOME")
@@ -401,6 +424,10 @@ pub async fn run_node(
         ending if node.id.is_some() && server_gone(&ran.stderr) => {
             tracing::warn!(node = node.name, id = node.id, %ending, "speedtest's server is gone");
             Ok(Measured::Gone)
+        }
+        ending if limited(&ran.stderr) => {
+            tracing::warn!(node = node.name, %ending, "Ookla limits this address's speedtests");
+            Ok(Measured::Limited)
         }
         ending => {
             tracing::warn!(node = node.name, %ending, "speedtest failed");
@@ -432,9 +459,9 @@ pub fn heading(outcome: &Outcome) -> Heading {
 /// The Speedtest section's rows (bench's ruled layout): `Node`, `Upload`,
 /// `Download` and `Latency` under muted headings, the figures
 /// right-aligned in columns 14, 14 and 11 wide, a failed node's text
-/// right-aligned in the Upload column in Problem (a gone server's in
-/// Warn); or the one `Skipped`
-/// row saying why it didn't run, in Warn.
+/// right-aligned in the Upload column in Problem (a gone server's and
+/// Ookla's limit's in Warn); or the one `Skipped` row saying why it
+/// didn't run, in Warn.
 #[must_use]
 pub fn table(outcome: &Outcome) -> Table {
     match outcome {
@@ -471,7 +498,7 @@ fn nodes_table() -> Table {
 }
 
 /// A node's row: its name and figures, or its failure in the Upload
-/// column, in Problem (a gone server in Warn).
+/// column, in Problem (a gone server and Ookla's limit in Warn).
 fn node_row(node: &Node, measured: &Measured) -> Vec<Cell> {
     let failed = |text: &str, role| vec![Cell::new(node.name), Cell::new(text).role(role)];
     match measured {
@@ -484,6 +511,7 @@ fn node_row(node: &Node, measured: &Measured) -> Vec<Cell> {
             .to_vec(),
         Measured::Failed => failed("Test failed", Role::Problem),
         Measured::Gone => failed("Server gone", Role::Warn),
+        Measured::Limited => failed("Rate limit", Role::Warn),
         Measured::Unparsed => failed("Failed to parse results", Role::Problem),
     }
 }

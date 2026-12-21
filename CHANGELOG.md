@@ -7,6 +7,8 @@ are tagged `X.Y.Z-rc.N`.
 
 ## [Unreleased]
 
+## [1.0.1] - unreleased
+
 ### Changed
 
 - **validate-config points at a block scalar's `|` or `>`** when it
@@ -34,6 +36,11 @@ are tagged `X.Y.Z-rc.N`.
   kept. This uv no longer reads `UV_NATIVE_TLS`: to have it trust the
   host's certificates, set `UV_TLS_CA_STORE=system` or
   `UV_SYSTEM_CERTS=1`, which sb passes on to it.
+- **`sb bench` runs Ookla's Speedtest 1.3.0,** up from 1.2.0. Ookla
+  lists fixes for tests that failed where DNS doesn't answer IPv6
+  queries, and for HTTPS connections that failed on some Linux devices.
+- **`sb bench` says `Rate limit`** for a speed test that Ookla refuses
+  because too many ran from the same address, instead of `Test failed`.
 - **`sb setup` and `sb gha` install git, curl and the repository tools in
   one apt run,** under one progress line.
 - **A malformed field that sb doesn't read in a container's Docker details
@@ -44,6 +51,8 @@ are tagged `X.Y.Z-rc.N`.
 
 ### Fixed
 
+- **`sb bench`'s Montreal test uses Beanfield's server.** Ookla removed
+  the one it used, so its row said `Server gone`.
 - **Ctrl-C early in `sb update`** no longer leaves `'master' is not a
   valid branch name` in the run log.
 - `sb setup` clones Saltbox from `https://github.com/saltyorg/Saltbox.git`,
@@ -507,5 +516,6 @@ you could trip over.
   an entry with only them is shown to everyone, and `sb announcements
   check` reports them. sb-go still reads them.
 
-[Unreleased]: https://github.com/saltyorg/sb-rust/compare/1.0.0...HEAD
+[Unreleased]: https://github.com/saltyorg/sb-rust/compare/1.0.1...HEAD
+[1.0.1]: https://github.com/saltyorg/sb-rust/releases/tag/1.0.1
 [1.0.0]: https://github.com/saltyorg/sb-rust/releases/tag/1.0.0
