@@ -321,6 +321,16 @@ dbg_macro = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
+# sb-toilet lightly optimized in debug builds and tests (the maintainer,
+# 2026-12-21): its hostile-input tests give each run ten seconds, and the
+# two that reach a limit (67 million cells erased; a megabyte of output)
+# took ten to eleven in CI's coverage run, unoptimized, where a release
+# build takes under a quarter of one. Level 1 more than halves them; debug
+# assertions and overflow checks stay on.
+# https://doc.rust-lang.org/cargo/reference/profiles.html#overrides
+[profile.dev.package.sb-toilet]
+opt-level = 1
+
 # What a shipped binary would be built with (`--profile production`).
 [profile.production]
 inherits = "release"

@@ -200,7 +200,9 @@ mod bounded {
 
     use super::{FontPaths, fixture, run};
 
-    /// A debug build's bound; the release profile is ten times faster.
+    /// The bound in CI's coverage run, the slowest build (sb-toilet at
+    /// `opt-level` 1, Cargo.toml); a release build takes well under a
+    /// second.
     const BOUND: Duration = Duration::from_secs(10);
 
     fn paths(dir: &std::path::Path) -> FontPaths {
