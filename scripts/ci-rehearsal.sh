@@ -184,7 +184,7 @@ daemon_args=()
 # index's digest (29.10.2, read 2026-12-15), which Renovate follows
 # (.github/renovate.json); its CLI and plugins are copied out of it once a
 # run, for the runner.
-DIND=docker:29-dind@sha256:ff6bd2b68a433ad63bb88db1db2087d0e6d1a5a913b3ca42dfe3cb3bd6475881
+DIND=docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
 # containers_daemon LABEL: starts LABEL's sidecar daemon and its network
 # and shared /home/runner volume, and sets `daemon_args` to the runner
 # container's options for them. Waits until the daemon answers.
