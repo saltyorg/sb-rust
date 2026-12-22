@@ -7,7 +7,7 @@ are tagged `X.Y.Z-rc.N`.
 
 ## [Unreleased]
 
-## [1.0.1] - unreleased
+## [1.0.1] - 2026-12-22
 
 ### Changed
 
