@@ -753,8 +753,11 @@ fn a_tag_with_a_suggestion_runs_nothing() {
     let log = world.log();
     assert!(log.contains("tag validation found some issues"), "{log}");
     assert!(log.contains("count=4"), "{log}");
+    // Without the paths under the test's own directory, whose random name
+    // can hold a short tag such as "plx".
+    let logged = log.replace(&world.dir.path().display().to_string(), "<dir>");
     for tag in ["kubernetes", "plx", "tautulli"] {
-        assert!(!log.contains(tag), "{tag}: {log}");
+        assert!(!logged.contains(tag), "{tag}: {log}");
     }
 }
 

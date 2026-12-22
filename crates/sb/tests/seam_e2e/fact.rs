@@ -573,7 +573,10 @@ fn an_edit_is_saved_to_the_file() {
         log.contains("outcome=\"applied\"") || log.contains("outcome=applied"),
         "{log}"
     );
-    assert!(!log.contains("Away"), "{log}");
+    // Without the paths under the test's own directory, whose random name
+    // can hold the value.
+    let logged = log.replace(&world.dir.path().display().to_string(), "<dir>");
+    assert!(!logged.contains("Away"), "{log}");
 }
 
 /// The facts directory follows the inventory's `server_appdata_path`.
