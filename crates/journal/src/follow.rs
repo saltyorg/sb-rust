@@ -292,8 +292,10 @@ struct Follow {
     /// Errors opening files (at the start and by rescans) and watching,
     /// shown with the next poll's.
     pending: Vec<ReadError>,
-    /// Listed files that failed to open at the last rescan.
-    unopened: Vec<PathBuf>,
+    /// Listed files that failed to open at the last rescan, each with the
+    /// inode its name had: a newer file under the same name (the next
+    /// system.journal of a rotation) is a first failure of its own.
+    unopened: Vec<(PathBuf, (u64, u64))>,
     /// Opens the files a rescan finds, counting as the journal's opener.
     opener: Opener,
     /// The release's order between boots.
@@ -377,6 +379,48 @@ impl Follow {
         follow
     }
 
+    /// Rescan, listing the directories again while a rotation changes them.
+    ///
+    /// As a page opens its files (`walk::open_listed`, Difference 11): a
+    /// rotation between the listing and the opens renames the active file
+    /// away and its successor takes the name, so the successor would open
+    /// without it and be shown first. The renamed file, opened at a later
+    /// rescan, would then hold only entries older than the last shown, all
+    /// taken for copies (`Copies::Leading`). So `list`'s listing is matched
+    /// (`rescan`), listed again, and matched again while it changes, up to
+    /// `walk::RELISTS` times: both files open in this rescan, and the
+    /// poll's merge orders them. Each match starts from the state before
+    /// the rescan (its errors, failed opens and `unlisted` counts), so the
+    /// last match's listing decides, as one rescan would.
+    fn rescan_listed(&mut self, mut list: impl FnMut() -> walk::Listing) {
+        let pending = self.pending.len();
+        let unopened = self.unopened.clone();
+        let unlisted: HashMap<(u64, u64), u8> = self
+            .files
+            .iter()
+            .map(|f| (f.file.inode, f.unlisted))
+            .collect();
+        let mut listing = list();
+        for _ in 0..walk::RELISTS {
+            self.rescan(&listing.paths);
+            let again = list();
+            if again.paths == listing.paths {
+                self.pending.extend(again.errors);
+                return;
+            }
+            listing = again;
+            self.pending.truncate(pending);
+            self.unopened.clone_from(&unopened);
+            for f in &mut self.files {
+                f.unlisted = unlisted.get(&f.file.inode).copied().unwrap_or(0);
+            }
+        }
+        self.rescan(&listing.paths);
+        self.pending.extend(listing.errors);
+        self.pending
+            .push(ReadError::of_page(ReadErrorKind::ListChanging));
+    }
+
     /// Match the open files to `paths` (the journal directories' listing,
     /// in search order): a known inode keeps its position under its new
     /// name, a new file is read from its start, and one no longer listed
@@ -444,10 +488,11 @@ impl Follow {
                 // it stays unopened, its next modification rescans, and
                 // only a second failure is reported.
                 Err(e) => {
-                    if unopened.contains(p) {
+                    let failed = (p.clone(), inode);
+                    if unopened.contains(&failed) {
                         self.pending.push(e);
                     }
-                    self.unopened.push(p.clone());
+                    self.unopened.push(failed);
                 }
             }
         }
@@ -464,7 +509,7 @@ impl Follow {
 
     /// Whether `path` failed to open at the last rescan.
     fn is_unopened(&self, path: &Path) -> bool {
-        self.unopened.iter().any(|p| p == path)
+        self.unopened.iter().any(|(p, _)| p == path)
     }
 
     /// The order between boots for this poll: on 24.04 and 26.04 the
@@ -1428,9 +1473,8 @@ impl Follower {
                 },
             });
         }
-        let listing = self.roots.list();
-        self.follow.pending.extend(listing.errors);
-        self.follow.rescan(&listing.paths);
+        let roots = &self.roots;
+        self.follow.rescan_listed(|| roots.list());
         for p in changed {
             if !self.follow.has(p) && !self.follow.is_unopened(p) && !self.ignored.contains(p) {
                 self.ignored.push(p.clone());

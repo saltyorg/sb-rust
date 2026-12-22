@@ -69,6 +69,21 @@ impl T {
         self.f.rescan(paths);
     }
 
+    /// A rescan whose listings are `lists` in turn, the last one
+    /// repeated; how many listings it took.
+    fn rescan_listed(&mut self, lists: &[Vec<PathBuf>]) -> usize {
+        let mut at = 0;
+        self.f.rescan_listed(|| {
+            let paths = lists[at.min(lists.len() - 1)].clone();
+            at += 1;
+            walk::Listing {
+                paths,
+                errors: Vec::new(),
+            }
+        });
+        at
+    }
+
     fn has(&self, path: &Path) -> bool {
         self.f.has(path)
     }
@@ -3214,4 +3229,131 @@ fn other_files_are_ignored() {
     for flags in [ReadFlags::CREATE, ReadFlags::DELETE, ReadFlags::MODIFY] {
         assert_eq!(classify(&dirs(), 1, flags, Some(c"junk.1")), Wake::Ignore);
     }
+}
+
+/// A rotation between a rescan's listing and its opens: the listing
+/// named system.journal before the rotation renamed it, and the open found
+/// its successor under the name. The rescan lists again and opens the
+/// renamed file too, so one poll shows both files' entries in order,
+/// none taken for copies of the successor's.
+#[test]
+fn a_rescan_lists_again_after_a_rotation_races_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let a = dir.path().join("system@a.journal");
+    let b = dir.path().join("system@b.journal");
+    let c = dir.path().join("system.journal");
+    journal(&a, 1, &FOUR[..2], 1);
+    let mut f = T::of(std::slice::from_ref(&a));
+    set_n(&a, 2);
+    assert_eq!(seqnums(&f.poll(&[])), vec![2]);
+    journal(&b, 1, &[(3, 30), (4, 40)], 2);
+    journal(&c, 1, &[(5, 50), (6, 60)], 2);
+    f.rescan_listed(&[
+        vec![a.clone(), c.clone()],
+        vec![a.clone(), b.clone(), c.clone()],
+    ]);
+    assert_eq!(seqnums(&f.poll(&[])), vec![3, 4, 5, 6]);
+    assert!(f.poll(&[]).is_empty());
+    assert!(f.errors.is_empty(), "{:?}", f.errors);
+}
+
+/// A listing that keeps changing is listed and matched four times, then
+/// reported; a file missing from the last listing is counted once.
+#[test]
+fn a_rescan_whose_listing_keeps_changing_says_so() {
+    let dir = tempfile::tempdir().expect("dir");
+    let a = dir.path().join("system@a.journal");
+    let b = dir.path().join("b.journal");
+    journal(&a, 1, &FOUR, 4);
+    journal(&b, 1, &FOUR, 4);
+    let mut f = T::of(std::slice::from_ref(&a));
+    let lists: Vec<Vec<PathBuf>> = (0..5)
+        .map(|k| if k % 2 == 0 { vec![] } else { vec![b.clone()] })
+        .collect();
+    assert_eq!(f.rescan_listed(&lists), 4);
+    assert_eq!(
+        f.f.files
+            .iter()
+            .find(|x| x.file.path == a)
+            .map(|x| x.unlisted),
+        Some(1)
+    );
+    // b, found by the rescan, is read from its start.
+    assert_eq!(seqnums(&f.poll(&[])), vec![1, 2, 3, 4]);
+    assert_eq!(f.errors.len(), 1, "{:?}", f.errors);
+    assert!(f.errors[0].contains("kept changing"), "{:?}", f.errors);
+}
+
+/// A file that fails to open is reported at its second failure, but a
+/// newer file under the same name (a rotation's next system.journal,
+/// caught before journald wrote its header too) is a first failure.
+#[test]
+fn a_newer_file_under_an_unopened_name_is_a_first_failure() {
+    let dir = tempfile::tempdir().expect("dir");
+    let a = dir.path().join("system@a.journal");
+    let s = dir.path().join("system.journal");
+    journal(&a, 1, &FOUR, 4);
+    let mut f = T::of(std::slice::from_ref(&a));
+    std::fs::write(&s, [0u8; 100]).expect("created");
+    f.rescan(&[a.clone(), s.clone()]);
+    let moved = dir.path().join("moved.journal");
+    std::fs::rename(&s, &moved).expect("rename");
+    std::fs::write(&s, [0u8; 100]).expect("created again");
+    f.rescan(&[a.clone(), s.clone()]);
+    assert!(f.f.pending.is_empty(), "{:?}", f.f.pending);
+    f.rescan(&[a.clone(), s.clone()]);
+    assert_eq!(f.f.pending.len(), 1, "{:?}", f.f.pending);
+}
+
+/// The matches of one rescan report as one rescan: a file that fails in
+/// two of them (a new system.journal before journald wrote its header,
+/// while the rotation that made it changes the listing) is a first
+/// failure, not reported; at the next rescan it is reported once.
+#[test]
+fn a_rescan_that_lists_again_reports_a_failure_once() {
+    let dir = tempfile::tempdir().expect("dir");
+    let a = dir.path().join("system@a.journal");
+    let b = dir.path().join("system@b.journal");
+    let c = dir.path().join("system@c.journal");
+    let active = dir.path().join("system.journal");
+    journal(&a, 1, &FOUR, 4);
+    let mut f = T::of(std::slice::from_ref(&a));
+    journal(&b, 1, &FOUR, 4);
+    journal(&c, 1, &FOUR, 4);
+    std::fs::write(&active, [0u8; 100]).expect("created");
+    f.rescan_listed(&[
+        vec![a.clone(), active.clone()],
+        vec![a.clone(), b.clone(), active.clone()],
+    ]);
+    assert!(f.f.pending.is_empty(), "{:?}", f.f.pending);
+    f.rescan_listed(&[
+        vec![a.clone(), b.clone(), active.clone()],
+        vec![a.clone(), b.clone(), c.clone(), active.clone()],
+    ]);
+    assert_eq!(f.f.pending.len(), 1, "{:?}", f.f.pending);
+}
+
+/// A rescan's listing errors are the confirming listing's: those of a
+/// listing that was then listed again are dropped with its matches.
+#[test]
+fn a_rescans_listing_errors_are_the_last_listings() {
+    let dir = tempfile::tempdir().expect("dir");
+    let a = dir.path().join("a.journal");
+    journal(&a, 1, &FOUR, 4);
+    let mut f = T::of(std::slice::from_ref(&a));
+    let mut k = 0;
+    f.f.rescan_listed(|| {
+        k += 1;
+        walk::Listing {
+            paths: vec![a.clone()],
+            errors: vec![ReadError::of_page(ReadErrorKind::Io {
+                context: format!("listing {k}"),
+                source: std::io::Error::other("unreadable"),
+            })],
+        }
+    });
+    assert_eq!(k, 2);
+    let shown: Vec<String> = f.f.pending.iter().map(ToString::to_string).collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("listing 2"), "{shown:?}");
 }

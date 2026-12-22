@@ -164,11 +164,17 @@ fn open(paths: &[PathBuf], opener: &Opener, output: usize) -> (Vec<JournalFile>,
     (files, errors)
 }
 
+/// How many times a listing that changed is opened again (a page,
+/// `open_listed`) or matched again (a follow's rescan), before
+/// `ListChanging` is reported.
+pub(crate) const RELISTS: usize = 3;
+
 /// Open the files `list` names, then list again. A rotation between
 /// listing and opening renames the active file away and a new file takes
 /// its name, so the archived file's entries would be missing without an
-/// error; when the list changed, open again, up to three times. (journalctl
-/// lists once and has the same race: Difference 11.) A rotation after the
+/// error; when the list changed, open again, up to `RELISTS` times.
+/// (journalctl lists once and has the same race: Difference 11.) A
+/// rotation after the
 /// second listing is harmless: an open file is read through its descriptor
 /// under its new name. The errors listing and opening are one per file at
 /// most, so they are shown outside the read errors' cap. Each file is
@@ -182,7 +188,7 @@ pub(crate) fn open_listed(
     errors: &mut ReadErrors,
 ) -> Vec<JournalFile> {
     let mut listing = list();
-    for _ in 0..3 {
+    for _ in 0..RELISTS {
         let (files, failed) = open(&listing.paths, opener, output);
         let again = list();
         if again.paths == listing.paths {

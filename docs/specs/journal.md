@@ -512,7 +512,9 @@ Only on corrupt, live or foreign files:
     array (reported, never shown wrong).
 11. **The file list is read again after opening.** journalctl lists
     once, so a rotation in between loses entries in journalctl but not
-    here.
+    here. A follow's rescan lists again too (2026-12-22): the successor
+    would otherwise open without the renamed file, whose entries, older
+    than the successor's shown ones, would be taken for copies.
 12. **An entry journald was cut off from linking into its values'
     lists** is shown by the follow, for entries it reads, which it matches
     by their items; a filtered journalctl, and a filtered page, find

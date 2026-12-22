@@ -51,6 +51,10 @@ are tagged `X.Y.Z-rc.N`.
 
 ### Fixed
 
+- **`sb logs`' follow no longer misses a journal file's entries** when
+  journald rotates a file while the follow lists the journal directory.
+  The renamed file then opened after its successor, and its entries were
+  taken for copies of entries already shown.
 - **The login message's Disk Usage leaves out snaps** and any other
   squashfs image. Each is a read-only image with no free space, so it
   always showed 100% used with a red bar.
