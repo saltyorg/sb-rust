@@ -500,9 +500,9 @@ mount points.
   it reads `user at Day Mon D HH:MM from IP`.
 
 **Disk Usage, df's rules.** The mounts come from `/proc/self/mountinfo`.
-- The filesystem types tmpfs, overlay, fuse.mergerfs and fuse.rclone are
-  skipped, as are mount points under /dev, /sys, /proc and /run (sb-go's
-  filters).
+- The filesystem types tmpfs, overlay, fuse.mergerfs and fuse.rclone
+  are skipped, as are mount points under /dev, /sys, /proc and /run
+  (sb-go's filters), and squashfs (difference 46).
 - So are df's dummy filesystems (zero total blocks), and duplicate mounts
   of one device, using coreutils' `filter_mount_list` rule
   (https://github.com/coreutils/coreutils/blob/master/src/df.c).
@@ -963,6 +963,11 @@ they hold for sb-go too, which ran the same programs.
     passes `--` before the title. No title drew a banner through an
     option: the title is one argument, so an option in it leaves toilet
     no text to draw.
+46. **Disk Usage skips squashfs** (the maintainer, 2026-12-22). sb-go's
+    df showed every mounted snap, each a read-only squashfs image, as a
+    row at 100% used with a critical bar; a host with a few snaps had
+    more such rows than disks. Any squashfs mount is left out, as
+    tmpfs is: it reports no free blocks, so every one reads full.
 
 ### Scope
 

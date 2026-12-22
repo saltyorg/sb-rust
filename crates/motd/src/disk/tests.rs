@@ -133,7 +133,13 @@ fn dummy_remote_and_excluded_follow_gnulib_and_sb_go() {
         assert!(m("x", fs_type).dummy(), "{fs_type}");
     }
     assert!(!m("/dev/sda1", "ext4").dummy());
-    for fs_type in ["tmpfs", "overlay", "fuse.mergerfs", "fuse.rclone"] {
+    for fs_type in [
+        "tmpfs",
+        "overlay",
+        "fuse.mergerfs",
+        "fuse.rclone",
+        "squashfs",
+    ] {
         assert!(m("x", fs_type).excluded(), "{fs_type}");
     }
     assert!(!m("x", "devtmpfs").excluded());
@@ -144,7 +150,8 @@ fn dummy_remote_and_excluded_follow_gnulib_and_sb_go() {
     assert!(!m("/dev/sda1", "ext4").remote());
 }
 
-/// The fixture's choice: dummy and excluded types gone, the bind
+/// The fixture's choice: dummy and excluded types gone (the snap's
+/// squashfs too: difference 46), the bind
 /// mount folded into its device's first mount, mountinfo's order.
 #[test]
 fn df_chooses_one_entry_per_device_in_mount_order() {
@@ -155,7 +162,6 @@ fn df_chooses_one_entry_per_device_in_mount_order() {
             "/dev",
             "/",
             "/sys/fs/cgroup",
-            "/snap/core20/2318",
             "/boot/efi",
             "/mnt/local",
             "/mnt/nfs"
@@ -298,7 +304,6 @@ fn the_fixtures_rows_follow_dfs_and_sb_gos_filters() {
         shown,
         [
             ("/", 64, "21G"),
-            ("/snap/core20/2318", 100, "66M"),
             ("/boot/efi", 3, "536M"),
             ("/mnt/local", 95, "2.0T"),
             ("/mnt/nfs", 85, "105G"),

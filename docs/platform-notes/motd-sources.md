@@ -188,7 +188,9 @@ privileged: `CAP_SYS_ADMIN` only to remount its own cgroup and to mount,
    gone), `last -w -n 5`, `df -H -x tmpfs -x overlay -x fuse.mergerfs -x
    fuse.rclone --output=target,pcent,size` with sb-go's `/dev`, `/sys`,
    `/proc` and `/run` rows dropped, and `lspci`'s display controllers
-   with sb-go's exclusions.
+   with sb-go's exclusions. The script adds `-x squashfs` to df from
+   2026-12-22 (motd spec, difference 46); no squashfs is mounted in
+   these containers, so the results below are unchanged by it.
 5. `last -w -n 5`, loginctl's JSON and `loginctl show-session -p Id -p
    State` of every session written as the unit tests' fixtures
    (`crates/motd/tests/fixtures/logins/<release>/`, removed 2026-11-28

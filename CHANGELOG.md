@@ -51,6 +51,9 @@ are tagged `X.Y.Z-rc.N`.
 
 ### Fixed
 
+- **The login message's Disk Usage leaves out snaps** and any other
+  squashfs image. Each is a read-only image with no free space, so it
+  always showed 100% used with a red bar.
 - **`sb bench`'s Montreal test uses Beanfield's server.** Ookla removed
   the one it used, so its row said `Server gone`.
 - **Ctrl-C early in `sb update`** no longer leaves `'master' is not a

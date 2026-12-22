@@ -339,8 +339,9 @@ check kernel "$(sb --kernel)" "$(uname -r)"
 up_sb=$(sb --uptime); up_tool=$(uptime -p | sed 's/^up //')
 [ "$up_sb" = "$up_tool" ] || { up_sb=$(sb --uptime); up_tool=$(uptime -p | sed 's/^up //'); }
 check uptime "$up_sb" "$up_tool"
-# df as sb-go ran it, its /dev, /sys, /proc and /run rows dropped.
-df_rows=$(df -H -x tmpfs -x overlay -x fuse.mergerfs -x fuse.rclone --output=target,pcent,size 2>/dev/null \
+# df as sb-go ran it plus `-x squashfs`, with its /dev, /sys, /proc and
+# /run rows dropped.
+df_rows=$(df -H -x tmpfs -x overlay -x fuse.mergerfs -x fuse.rclone -x squashfs --output=target,pcent,size 2>/dev/null \
   | tail -n +2 | awk '{size=$NF; pc=$(NF-1); $NF=""; $(NF-1)=""; sub(/ +$/, ""); print $0 "|" pc "|" size}' \
   | grep -Ev '^/(dev|sys|proc|run)(/|\|)' | sort)
 sb_rows=$(NO_COLOR=1 SB_LOG_DIR=/tmp/sb-log /sb motd --title '' --disk | grep 'used out of' | sed -e 's/^Disk Usage://' -e 's/^ *//' \

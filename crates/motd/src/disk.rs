@@ -6,7 +6,8 @@
 //! (<https://docs.rs/rustix/1.1.6/rustix/fs/fn.statvfs.html>,
 //! <https://docs.rs/rustix/1.1.6/rustix/fs/fn.stat.html>), chosen and
 //! printed as `df -H -x tmpfs -x overlay -x fuse.mergerfs -x fuse.rclone
-//! --output=target,pcent,size` does for sb-go (`motd/info.go:1050-1184`).
+//! --output=target,pcent,size` does for sb-go (`motd/info.go:1050-1184`),
+//! with `-x squashfs` as well.
 //!
 //! df's rules are coreutils' and gnulib's, ported as domain logic: the
 //! dummy and remote file systems (gnulib `lib/mountlist.c`, `ME_DUMMY`,
@@ -42,8 +43,16 @@ use crate::system::NOT_AVAILABLE;
 use crate::text::one_line;
 use crate::{Level, Paint};
 
-/// sb-go's `-x` types: never shown, never merged with another entry.
-const EXCLUDED: [&str; 4] = ["tmpfs", "overlay", "fuse.mergerfs", "fuse.rclone"];
+/// sb-go's `-x` types and squashfs: never shown, never merged with
+/// another entry. squashfs is a read-only image, a snap's on Ubuntu, so
+/// its row always read 100% used (motd spec, difference 46).
+const EXCLUDED: [&str; 5] = [
+    "tmpfs",
+    "overlay",
+    "fuse.mergerfs",
+    "fuse.rclone",
+    "squashfs",
+];
 
 /// gnulib's `ME_DUMMY_0` types.
 const DUMMY: [&str; 13] = [
