@@ -113,19 +113,23 @@ feat/role-metadata branch.
 
 ## The final format (schema 1, trimmed)
 
-Verified 2026-12-10 on the `feat/role-metadata` branches: Saltbox
-commit 95774979 and Sandbox commit 1ba50404. The instance-name pattern
-was verified again 2026-12-11 at Saltbox commit ef5b649a; commit
-30b2cc8f made it Docker's.
+Verified 2026-12-10 on the `feat/role-metadata` branches, and again
+2026-12-23 at the commits they merged to master as: Saltbox commit
+2e7c7a0e and Sandbox commit e7fb0466. Between the two checks, the
+instance-name pattern became Docker's, renamed keys moved from Saltbox's
+and Sandbox's sanity checks to `sb validate-config`, and a role folder
+without metadata stopped hiding a later directory's.
 
-**Method:** the files were read at those commits through GitHub's API:
+**Method:** on 2026-12-10 the files were read through GitHub's API:
 Saltbox's `schema/saltbox_role.v1.md`, `schema/saltbox_role.v1.schema.json`,
 `vars_plugins/saltbox_role_defaults.py`, the conformance corpus
 (`schema/conformance/` in Saltbox, `.github/conformance/` in Sandbox),
 and every `roles/<role>/meta/saltbox_role.yml` (53 in Saltbox, 171 in
 Sandbox; neither has a `roles_retired/` yet). Each role file was then
 read with sb's metadata reader, which accepted all of them. No Ansible
-run.
+run. On 2026-12-23 the same files were compared at master's commits with
+the ones read then, and the role files recounted; sb's conformance
+workflow then passed against both masters.
 
 - **Fields:** `schema` (the integer 1), `instances` (exactly one of
   `single` and `multi`), `paths`, `renamed_from` and `retired`; any
@@ -151,8 +155,13 @@ run.
   role-level `immich_role_postgres_paths_folder`, so a per-instance
   `immich_postgres_paths_folder` doesn't move the database's data, as
   before the metadata.
+- **Lookup:** a role's metadata comes from the first roles directory
+  that has the role's `meta/saltbox_role.yml` (for a Sandbox run,
+  Sandbox's `roles/`, then Saltbox's `roles/` and `resources/roles/`); a
+  role folder without that file is passed over.
 - **Renamed keys:** an old name in `renamed_from` has no effect, and
-  Saltbox's and Sandbox's sanity checks fail while a user sets one. A
+  appears once across all live roles. `sb validate-config` reports one
+  that a user still sets in `localhost.yml`, with its new name. A
   name that a role's `role_var` lookups read as a per-instance key, such
   as `whisparr_paths_location` for the instance `whisparr`, is not a
   rename and isn't listed. whisparr lists `whisparr_paths_folder`, which
