@@ -97,10 +97,13 @@ script=/sbtest/install/install.sh
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 apt-get update -qq >/dev/null
-# The script's dependencies (curl or wget, file, and python3, which an
+# The script's dependencies (curl or wget, and python3, which an
 # Ubuntu server has and the container image hasn't), script(1) for a
-# terminal, and systemd for setup's virtualization check.
-apt-get install -y -qq ca-certificates curl wget file python3 bsdutils systemd >"$logs/packages.log" 2>&1
+# terminal, and systemd for setup's virtualization check. `file` is
+# deliberately omitted: minimal Ubuntu cloud images ship without it,
+# and install.sh must not require it (sb setup installs it later).
+apt-get install -y -qq ca-certificates curl wget python3 bsdutils systemd >"$logs/packages.log" 2>&1
+! command -v file >/dev/null 2>&1 || fail "file is unexpectedly preinstalled in the container"
 
 # The policy cases, on a terminal.
 script -qec "SB_INSTALL_TEST_TERMINAL=yes bash /sbtest/install/tests/policy.sh" /dev/null \
@@ -127,12 +130,15 @@ else
   for tool in curl wget; do
     verbose=()
     [ "$tool" = wget ] || verbose=(-v)
-    rm -f /usr/local/bin/sb
+    rm -f /usr/local/bin/sb /var/log/sb/sb.log
     status=0
     { cat "$script"; echo 'echo "TRAILER RAN"'; } \
       | bash -s -- --repair --force-$tool "${verbose[@]}" >"$logs/repair-$tool.log" 2>&1 || status=$?
     [ "$status" = 0 ] || { tail -n 30 "$logs/repair-$tool.log" >&2; fail "repair with $tool exited $status"; }
     grep -q '^TRAILER RAN$' "$logs/repair-$tool.log" || fail "repair with $tool: the piped lines after the script didn't run"
+    ! grep -q 'File type:' "$logs/repair-$tool.log" || fail "repair with $tool: detail lines leaked to terminal"
+    grep -q 'install: File type: ELF 64-bit' /var/log/sb/sb.log || fail "repair with $tool: missing ELF detail in /var/log/sb/sb.log"
+    grep -q 'install: run finished outcome="done"' /var/log/sb/sb.log || fail "repair with $tool: missing run finished in /var/log/sb/sb.log"
     [ "$(stat -c '%U:%G %a' /usr/local/bin/sb)" = "root:root 755" ] || fail "repair with $tool: $(stat -c '%U:%G %a' /usr/local/bin/sb)"
     /usr/local/bin/sb version </dev/null | grep -q '^Saltbox CLI version: ' || fail "repair with $tool: sb version"
     ! ls /usr/local/bin/sb.install.* >/dev/null 2>&1 || fail "repair with $tool left a staged file"
@@ -169,7 +175,7 @@ RELEASE
 sed 's|^  parse_args "\$@"$|  source /sbtest/out/release.sh\n  parse_args "$@"|' "$script" >/sbtest/out/install-test.sh
 [ "$(grep -c '^  source /sbtest/out/release.sh$' /sbtest/out/install-test.sh)" = 1 ] \
   || fail "the release replacement didn't go in"
-rm -f /usr/local/bin/sb /sbtest/out/after
+rm -f /usr/local/bin/sb /sbtest/out/after /var/log/sb/sb.log
 status=0
 { { cat /sbtest/out/install-test.sh; echo 'echo "TRAILER RAN"'; } | bash -s -- -b master \
   && touch /sbtest/out/after; } >"$logs/fresh.log" 2>&1 </dev/null || status=$?
@@ -185,6 +191,8 @@ branch=$(git -C /srv/git/saltbox -c safe.directory='*' rev-parse --abbrev-ref HE
 ansible=$(/srv/ansible/venv/bin/ansible --version) || fail "the venv's ansible"
 ansible=${ansible%%$'\n'*}
 if grep -rqs -- "--verbose given" /var/log/sb; then fail "-v reached sb setup"; fi
+grep -q 'install: run started command="install.sh"' /var/log/sb/sb.log || fail "installer didn't log to /var/log/sb/sb.log"
+grep -q 'run started.*command="setup"' /var/log/sb/sb.log || fail "sb setup didn't append to /var/log/sb/sb.log"
 pass "a fresh install of the sb under test, piped with -b master, no terminal"
 
 # Over that install, the documented form: refused, && not run.

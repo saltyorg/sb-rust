@@ -7,6 +7,22 @@ are tagged `X.Y.Z-rc.N`.
 
 ## [Unreleased]
 
+### Changed
+
+- **The install script logs its details to `/var/log/sb/sb.log`** (with
+  a run id and a `details:` pointer on failure, matching `sb`) instead
+  of gating them behind `-v`/`--verbose`. `-v` and `--verbose` are
+  still accepted with a notice pointing to the run log and are omitted
+  from usage.
+
+### Fixed
+
+- **The install script no longer requires `file(1)`.** Minimal Ubuntu
+  24.04 and 26.04 cloud images omit `file`, causing fresh installs to
+  fail before `sb setup` runs (which installs `file` itself). The
+  installer now checks the downloaded binary's 64-bit x86-64 ELF header
+  directly with `python3`.
+
 ## [1.0.1] - 2026-12-22
 
 ### Changed

@@ -68,6 +68,7 @@ run_main() {
     OS_RELEASE_FILE="$dir/os-release"
     SALTBOX_ROOT="$dir/saltbox"
     INSTALL_PATH="$dir/installed-sb"
+    LOG_DIR="$dir/logs"
     TEMP_DIR=""
     trace() { echo "$1" >>"$dir/trace"; }
     check_privileges() { trace check_privileges; }
@@ -77,6 +78,7 @@ run_main() {
       trace initialize_temp_dir
       TEMP_DIR="$dir/installer-temp"
     }
+    init_log() { trace init_log; }
     get_latest_version() {
       trace get_latest_version
       echo "v9.9.9"
@@ -108,7 +110,7 @@ status_is() {
 # original; its stderr holds `$2`.
 refused_before_changes() {
   local entry
-  for entry in check_dependencies initialize_temp_dir get_latest_version download_binary \
+  for entry in check_dependencies initialize_temp_dir init_log get_latest_version download_binary \
     verify_binary install_binary run_setup; do
     if has_line "$entry" "$1/trace"; then
       fail "$1 ran $entry before refusing"
@@ -122,7 +124,7 @@ refused_before_changes() {
 ran_through() {
   local entry
   for entry in check_privileges detect_platform check_dependencies initialize_temp_dir \
-    get_latest_version download_binary verify_binary install_binary; do
+    init_log get_latest_version download_binary verify_binary install_binary; do
     has_line "$entry" "$1/trace" || fail "$1 didn't run $entry"
   done
   has_line installed-binary "$1/installed-binary" || fail "$1 didn't install"
@@ -408,13 +410,13 @@ for tool in curl wget; do
   chmod +x "$d/bin/$tool"
   [[ $(latest_in "$d" "$tool" false) == 1 ]] || fail "tag-fail-silent-$tool: stdout '$(cat "$d/stdout")'"
   grep -Fq "GitHub API: $tool exited with status 4" "$d/stderr" || fail "tag-fail-silent-$tool: $(cat "$d/stderr")"
-  # A proxy that fails while GitHub answers: its error with -v only.
+  # A proxy that fails while GitHub answers: its error goes to the run
+  # log, not stderr.
   d=$(world "tag-proxy-error-$tool" 24.04)
   stub_fetch "$d" '' "$(release_json v1.0.3)" 22
-  [[ $(latest_in "$d" "$tool" false) == 0 ]] || fail "tag-proxy-error-$tool: $(cat "$d/stderr")"
+  [[ $(LOG_STAGE="$d/run.log" latest_in "$d" "$tool" false) == 0 ]] || fail "tag-proxy-error-$tool: $(cat "$d/stderr")"
   ! grep -Fq "the proxy broke" "$d/stderr" || fail "tag-proxy-error-$tool: $(cat "$d/stderr")"
-  [[ $(VERBOSE_MODE=true latest_in "$d" "$tool" false) == 0 ]] || fail "tag-proxy-error-$tool -v: $(cat "$d/stderr")"
-  grep -Fq "SVM proxy: $tool: (22) the proxy broke" "$d/stderr" || fail "tag-proxy-error-$tool -v: $(cat "$d/stderr")"
+  grep -Fq "SVM proxy: $tool: (22) the proxy broke" "$d/run.log" || fail "tag-proxy-error-$tool log: $(tr '\0' '\n' <"$d/run.log")"
   # Both answering with an empty body: exit 1.
   d=$(world "tag-empty-both-$tool" 24.04)
   stub_fetch "$d" '' ''
@@ -486,13 +488,14 @@ stub_fetch "$d" '{"tag_name":"v1.2.3","assets":[{"name":"sb_linux_amd64"}]}' "$(
 grep -Fq "SVM proxy's answer has no SHA-256 digest, falling back to GitHub API" "$d/stderr" \
   || fail "digest-fallback: $(cat "$d/stderr")"
 
-# The dependencies: python3 (the release JSON) and sha256sum (the
-# download's digest) are required with the rest; a host without one is
-# refused, naming each missing command. PATH holds only what the case
-# gives it (bash's builtins need none).
+# The dependencies: python3 (the release JSON and ELF header) and
+# sha256sum (the download's digest) are required with the rest; `file`
+# is not required (minimal Ubuntu cloud images omit it). A host without
+# a required command is refused, naming each missing command. PATH holds
+# only what the case gives it (bash's builtins need none).
 d=$(world deps 24.04)
 mkdir -p "$d/bin"
-for cmd in curl file mktemp install python3 sha256sum; do
+for cmd in curl mktemp install python3 sha256sum; do
   ln -s "$(command -v "$cmd" || command -v true)" "$d/bin/$cmd"
 done
 (PATH="$d/bin" check_dependencies) >/dev/null 2>"$d/stderr" || fail "deps all: $(cat "$d/stderr")"
@@ -512,8 +515,10 @@ d=$(world beta-option 24.04)
 (
   parse_args --beta -v
   [[ ${BETA_MODE} == true ]] || fail "--beta not read"
+  [[ ${VERBOSE_GIVEN} == true ]] || fail "-v not recorded"
 )
 grep -Fq -- "--beta" <(usage) || fail "usage has no --beta"
+! grep -Fq -- "--verbose" <(usage) || fail "usage still lists --verbose"
 
 # The architecture: x86_64 (and its Debian name) only; arm64 binaries
 # are published for later, but no script installs them until Saltbox
@@ -594,18 +599,58 @@ status=0
 if [[ $status != 1 ]] || ! grep -Fq "not a valid Linux executable" "$d/stderr"; then
   fail "verify zeros: $(cat "$d/stderr")"
 fi
-# An ELF executable for another machine (an arm64 sb, say): refused, as
-# the script installs x86-64 only. A `file` stand-in names the machine.
-mkdir -p "$d/fakefile"
-printf '#!/bin/sh\necho "ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV), dynamically linked"\n' \
-  >"$d/fakefile/file"
-chmod +x "$d/fakefile/file"
+# Invented ELF headers (padded to 2 MB when passed through verify_binary)
+# covering wrong machine (aarch64), 32-bit, big-endian, non-executable
+# type (ET_REL), and valid ET_EXEC / ET_DYN x86-64 headers.
+make_elf() { # path class data version type machine total_size
+  python3 -I -c '
+import struct
+import sys
+
+path = sys.argv[1]
+cls, data, ver, etype, emachine, size = (int(x) for x in sys.argv[2:8])
+hdr = bytearray(64)
+hdr[0:4] = b"\x7fELF"
+hdr[4] = cls
+hdr[5] = data
+hdr[6] = ver
+endian = "<" if data == 1 else ">"
+struct.pack_into(endian + "HH", hdr, 16, etype, emachine)
+with open(path, "wb") as f:
+    f.write(hdr[:size])
+    if size > len(hdr):
+        f.write(b"\x00" * (size - len(hdr)))
+' "$@"
+}
+for elf_case in \
+  "aarch64 2 1 1 3 183 unsupported machine (183, expected x86-64)" \
+  "elf32 1 1 1 3 3 unsupported ELF header" \
+  "bigendian 2 2 1 3 62 unsupported ELF header" \
+  "bad-version 2 1 2 3 62 unsupported ELF header" \
+  "et-rel 2 1 1 1 62 unsupported type (1)" \
+  "et-core 2 1 1 4 62 unsupported type (4)"; do
+  read -r elf_name cls data ver etype emachine want_msg <<<"$elf_case"
+  make_elf "$d/$elf_name" "$cls" "$data" "$ver" "$etype" "$emachine" 2000000
+  elf_digest="sha256:$(sha256sum <"$d/$elf_name" | cut -d' ' -f1)"
+  status=0
+  (verify_binary "$d/$elf_name" v1.2.3 "$elf_digest") >/dev/null 2>"$d/stderr" || status=$?
+  if [[ $status != 1 ]] || ! grep -Fq "not a valid Linux executable" "$d/stderr" \
+    || ! grep -Fq "$want_msg" "$d/stderr"; then
+    fail "verify $elf_name: status $status; $(cat "$d/stderr")"
+  fi
+done
+# Direct check_elf_x86_64 cases: ET_EXEC and ET_DYN pass, short header fails.
+make_elf "$d/et-exec" 2 1 1 2 62 64
+[[ $(check_elf_x86_64 "$d/et-exec") == "ELF 64-bit LSB executable, x86-64" ]] \
+  || fail "check_elf_x86_64 ET_EXEC failed"
+make_elf "$d/et-dyn" 2 1 1 3 62 64
+[[ $(check_elf_x86_64 "$d/et-dyn") == "ELF 64-bit LSB pie executable, x86-64" ]] \
+  || fail "check_elf_x86_64 ET_DYN failed"
+make_elf "$d/et-short" 2 1 1 3 62 32
 status=0
-# shellcheck disable=SC2031 # PATH local to this subshell, on purpose
-(PATH="$d/fakefile:$PATH" verify_binary "$d/zeros" v1.2.3 "$zeros_digest") >/dev/null 2>"$d/stderr" || status=$?
-if [[ $status != 1 ]] || ! grep -Fq "not a valid Linux executable" "$d/stderr"; then
-  fail "verify aarch64: $(cat "$d/stderr")"
-fi
+out=$(check_elf_x86_64 "$d/et-short") || status=$?
+[[ $status == 1 && $out == "not an ELF file" ]] \
+  || fail "check_elf_x86_64 short: status $status, out '$out'"
 # An ELF executable that isn't sb: bash, run as `bash version`, fails.
 cp "$(command -v bash)" "$d/bash"
 bash_digest="sha256:$(sha256sum <"$d/bash" | cut -d' ' -f1)"
@@ -615,23 +660,23 @@ status=0
 grep -Fq "Binary failed to execute" "$d/stderr" || fail "verify bash: $(cat "$d/stderr")"
 
 # The download's SHA-256 against the release asset's digest, before
-# anything parses it (`file`, a stand-in here that records its call) or
-# it is made executable or run: another digest, or none, is refused, the
-# file left as downloaded (0644 here), never typed and never run.
+# anything parses it (`python3`, a stand-in here that records its call)
+# or it is made executable or run: another digest, or none, is refused,
+# the file left as downloaded (0644 here), never typed and never run.
 cp "$d/bash" "$d/unverified"
 chmod 0644 "$d/unverified"
-mkdir -p "$d/recfile"
+mkdir -p "$d/recpy"
 printf '#!/bin/sh
 echo called >>"%s"
 echo "ELF 64-bit LSB pie executable, x86-64"
-' "$d/file-called" >"$d/recfile/file"
-chmod +x "$d/recfile/file"
+' "$d/elf-called" >"$d/recpy/python3"
+chmod +x "$d/recpy/python3"
 for digest in "$(digest_of other)" "" "-"; do
   status=0
-  rm -f "$d/file-called"
+  rm -f "$d/elf-called" "$d/run.log"
   # shellcheck disable=SC2031 # PATH local to this subshell, on purpose
-  (PATH="$d/recfile:$PATH" VERBOSE_MODE=true verify_binary "$d/unverified" v1.2.3 "$digest") >/dev/null 2>"$d/stderr" || status=$?
-  [[ ! -e $d/file-called ]] || fail "verify digest '$digest': file ran before the digest check"
+  (PATH="$d/recpy:$PATH" LOG_STAGE="$d/run.log" verify_binary "$d/unverified" v1.2.3 "$digest") >/dev/null 2>"$d/stderr" || status=$?
+  [[ ! -e $d/elf-called ]] || fail "verify digest '$digest': ELF parser ran before the digest check"
   [[ $status == 1 ]] || fail "verify digest '$digest': status $status; $(cat "$d/stderr")"
   if [[ -n $digest && $digest != - ]]; then
     grep -Fq "SHA-256 mismatch!" "$d/stderr" || fail "verify digest '$digest': $(cat "$d/stderr")"
@@ -641,7 +686,7 @@ for digest in "$(digest_of other)" "" "-"; do
     grep -Fq "No SHA-256 digest to check the download against" "$d/stderr" || fail "verify digest '$digest': $(cat "$d/stderr")"
   fi
   [[ $(stat -c %a "$d/unverified") == 644 ]] || fail "verify digest '$digest': made executable"
-  ! grep -Fq "Testing binary execution" "$d/stderr" || fail "verify digest '$digest': run"
+  ! grep -Fq "Testing binary execution" "$d/run.log" 2>/dev/null || fail "verify digest '$digest': run"
 done
 
 # The version line: the same copy of bash run as `bash version` in a
@@ -809,5 +854,108 @@ for cut in 23 200 2000 $((size / 2)) $((size - 3)); do
   head -c "$cut" "$script" | bash >/dev/null 2>&1 || status=$?
   [[ $status != 0 ]] || fail "a script cut at $cut of $size bytes exited 0"
 done
+
+# Run log: details go to `${LOG_DIR}/sb.log` (0700 directory, matching
+# sb's RunLog::open), never stderr; failures print `details: <file> (run <id>)`
+# except when `sb setup` failed (which prints its own); `-v` prints a
+# one-line notice pointing at the log; multi-line/control-char messages
+# stay one line; unsafe paths/links/dirs are refused with a warning.
+d=$(world log-ok 24.04)
+(
+  LOG_DIR="$d/logs"
+  TEMP_DIR="$d/tmp"
+  mkdir -p "$TEMP_DIR"
+  trap cleanup EXIT
+  log_detail "early detail line"
+  init_log
+  log_detail "later detail line"
+  log_info "visible info line"
+) >"$d/stdout" 2>"$d/stderr"
+[[ $(stat -c %a "$d/logs") == 700 ]] || fail "log-ok: dir mode $(stat -c %a "$d/logs")"
+grep -Fq "visible info line" "$d/stderr" || fail "log-ok: missing info on stderr"
+! grep -Fq "early detail line" "$d/stderr" || fail "log-ok: detail leaked to stderr"
+! grep -Fq "later detail line" "$d/stderr" || fail "log-ok: detail leaked to stderr"
+! grep -Fq "details:" "$d/stderr" || fail "log-ok: details pointer shown on success"
+grep -Fq 'run started command="install.sh"' "$d/logs/sb.log" || fail "log-ok: no run started"
+grep -Fq "DEBUG run{run=" "$d/logs/sb.log" || fail "log-ok: no DEBUG level"
+grep -Fq "early detail line" "$d/logs/sb.log" || fail "log-ok: missing early detail"
+grep -Fq "later detail line" "$d/logs/sb.log" || fail "log-ok: missing later detail"
+grep -Fq 'run finished outcome="done"' "$d/logs/sb.log" || fail "log-ok: no run finished"
+
+d=$(world log-fail 24.04)
+status=0
+(
+  LOG_DIR="$d/logs"
+  TEMP_DIR="$d/tmp"
+  mkdir -p "$TEMP_DIR"
+  trap cleanup EXIT
+  init_log
+  log_detail $'secret-free detail\nforged line\r\x1b[31mred'
+  log_error "download failed"
+  exit 1
+) >"$d/stdout" 2>"$d/stderr" || status=$?
+[[ $status == 1 ]] || fail "log-fail: status $status"
+pointer_line=$(grep -F "details: $d/logs/sb.log (run " "$d/stderr" || true)
+[[ -n $pointer_line ]] || fail "log-fail: no details pointer: $(cat "$d/stderr")"
+run_id=$(sed -n 's|^details: .* (run \([0-9a-f]\{16\}\))$|\1|p' <<<"$pointer_line")
+[[ -n $run_id ]] || fail "log-fail: bad run id in '$pointer_line'"
+grep -Fq "run{run=$run_id}: install: run finished outcome=\"failed (exit 1)\"" "$d/logs/sb.log" \
+  || fail "log-fail: missing run finished for $run_id: $(cat "$d/logs/sb.log")"
+grep -Fq 'secret-free detail\nforged line\r\x1b[31mred' "$d/logs/sb.log" \
+  || fail "log-fail: control chars not escaped: $(cat "$d/logs/sb.log")"
+! grep -Fqx "forged line" "$d/logs/sb.log" || fail "log-fail: newline split record"
+
+d=$(world log-setup-fail 24.04)
+status=0
+(
+  LOG_DIR="$d/logs"
+  TEMP_DIR="$d/tmp"
+  mkdir -p "$TEMP_DIR"
+  trap cleanup EXIT
+  init_log
+  SETUP_FAILED=true
+  exit 3
+) >"$d/stdout" 2>"$d/stderr" || status=$?
+[[ $status == 3 ]] || fail "log-setup-fail: status $status"
+! grep -Fq "details:" "$d/stderr" || fail "log-setup-fail: duplicate details pointer: $(cat "$d/stderr")"
+grep -Fq 'run finished outcome="failed (exit 3)"' "$d/logs/sb.log" \
+  || fail "log-setup-fail: no run finished"
+
+d=$(world log-verbose-flag 24.04)
+(
+  LOG_DIR="$d/logs"
+  TEMP_DIR="$d/tmp"
+  mkdir -p "$TEMP_DIR"
+  trap cleanup EXIT
+  parse_args -v
+  init_log
+) >"$d/stdout" 2>"$d/stderr"
+grep -Fq -- "-v isn't needed: installer logs full detail to $d/logs/sb.log (run " "$d/stderr" \
+  || fail "log-verbose-flag: $(cat "$d/stderr")"
+
+# Unsafe log locations: refused with a warning, nothing clobbered or chmodded.
+d=$(world log-unsafe 24.04)
+mkdir -p "$d/tmp" "$d/mixed" "$d/symdir" "$d/harddir"
+chmod 0755 "$d/mixed"
+printf 'not-a-log\n' >"$d/mixed/other.txt"
+printf 'keep\n' >"$d/outside"
+ln -s "$d/outside" "$d/symdir/sb.log"
+chmod 0700 "$d/symdir"
+printf 'keep-hard\n' >"$d/hardtarget"
+ln "$d/hardtarget" "$d/harddir/sb.log"
+chmod 0700 "$d/harddir"
+printf 'file-not-dir\n' >"$d/asfile"
+for bad in "$d/../escape" "$d/mixed" "$d/symdir" "$d/harddir" "$d/asfile"; do
+  (
+    LOG_DIR="$bad"
+    TEMP_DIR="$d/tmp"
+    init_log
+    [[ -z $LOG_POINTER ]] || fail "log-unsafe '$bad': opened log unexpectedly"
+  ) >"$d/stdout" 2>"$d/stderr"
+  grep -Fq "no run log this time" "$d/stderr" || fail "log-unsafe '$bad': no warning: $(cat "$d/stderr")"
+done
+[[ $(stat -c %a "$d/mixed") == 755 ]] || fail "log-unsafe mixed: mode changed to $(stat -c %a "$d/mixed")"
+[[ $(cat "$d/outside") == keep ]] || fail "log-unsafe symlink: target modified"
+[[ $(cat "$d/hardtarget") == keep-hard ]] || fail "log-unsafe hardlink: target modified"
 
 echo "PASS: install.sh's release lists, root guard, options, setup call, tag, download and checks"

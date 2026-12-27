@@ -25,7 +25,9 @@ and sha256sum, which every supported Ubuntu server release has. It
 downloads sb from this repository's releases and checks it: the download
 URL is pinned, its SHA-256 must match the release's digest, the size and
 type are checked, and the binary must report the release's version and
-channel. It installs sb as `/usr/local/bin/sb` and runs `sb setup`.
+channel. It logs full detail to `/var/log/sb/sb.log` (printing a
+`details:` pointer on failure, as sb does), installs sb as
+`/usr/local/bin/sb`, and runs `sb setup`.
 
 Options, passed after `bash -s --`:
 
@@ -34,7 +36,6 @@ Options, passed after `bash -s --`:
 | `-b <branch>` | Install that Saltbox branch (default `master`) |
 | `--beta` | Install the beta channel, which includes prereleases |
 | `--repair` | Put the sb binary back on an existing install, nothing else; never an older release than the installed one, except going from a prerelease to the release channel |
-| `-v`, `--verbose` | Show the installer's own detail lines |
 | `--force-curl`, `--force-wget` | Choose the download tool |
 | `-h`, `--help` | Show the options |
 

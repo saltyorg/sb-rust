@@ -9,7 +9,7 @@
 # install.sh, plus `-b <branch>` from the served sb_install.sh:
 #
 #   curl -sL https://install.saltbox.dev | sudo -H bash && cd /srv/git/saltbox
-#   curl -sL https://install.saltbox.dev | sudo -H bash -s -- -b develop -v
+#   curl -sL https://install.saltbox.dev | sudo -H bash -s -- -b develop
 #   curl -sL https://install.saltbox.dev | sudo -H bash -s -- --beta
 #
 # (or `wget -qO-` for `curl -sL`). Nothing here reads stdin, which under
@@ -36,21 +36,28 @@ readonly DOWNLOAD_ATTEMPTS=3
 # A tag is a version (`v1.2.3`, `1.2.3-rc.1`): it goes into a URL and a
 # comparison, so nothing else is taken from the release metadata.
 readonly TAG_PATTERN='^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'
-# Fixed here, never read from the environment; the policy test, sourcing
-# the script, sets them on its own world. STAGED is the binary while it is
-# being put in place, removed on exit if it is still there.
+# Fixed here, never read from the environment (except SB_LOG_DIR, as sb
+# reads it); the policy test, sourcing the script, sets them on its own
+# world. STAGED is the binary while it is being put in place, removed on
+# exit if it is still there.
 INSTALL_PATH="/usr/local/bin/${BINARY_NAME}"
 SALTBOX_ROOT="/srv/git/saltbox"
 OS_RELEASE_FILE="/etc/os-release"
+LOG_DIR="${SB_LOG_DIR:-/var/log/sb}"
 RETRY_DELAY=2
 DOWNLOAD_TOOL=""       # set by check_dependencies
 FORCE_DOWNLOAD_TOOL="" # --force-curl / --force-wget
 REPAIR_MODE=false
-VERBOSE_MODE=false
+VERBOSE_GIVEN=false    # -v/--verbose accepted for compatibility; details go to sb.log
 BETA_MODE=false # --beta: the beta channel's asset, prereleases included
 BRANCH="master"
 TEMP_DIR=""
 STAGED=""
+RUN_ID=""
+LOG_STAGE=""
+LOG_POINTER=""
+SETUP_FAILED=false
+EARLY_LOG_LINES=()
 # Network limits: a stalled server ends the try instead of hanging it.
 readonly CONNECT_TIMEOUT=10
 readonly METADATA_TIMEOUT=30
@@ -64,6 +71,18 @@ readonly NC='\033[0m'
 
 # shellcheck disable=SC2317 # called by the EXIT trap
 cleanup() {
+  local exit_code=$?
+  if [[ -n ${LOG_POINTER} ]]; then
+    if [[ ${exit_code} -eq 0 ]]; then
+      log_record INFO 'run finished outcome="done"'
+    else
+      log_record INFO "run finished outcome=\"failed (exit ${exit_code})\""
+    fi
+    flush_log
+    if [[ ${exit_code} -ne 0 && ${SETUP_FAILED} != true ]]; then
+      printf 'details: %s\n' "${LOG_POINTER}" >&2
+    fi
+  fi
   if [[ -n ${TEMP_DIR} && -d ${TEMP_DIR} ]]; then
     rm -rf -- "${TEMP_DIR}"
   fi
@@ -73,17 +92,239 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Record one log entry (level, message) for the run log: written to
+# LOG_STAGE (NUL-delimited so multi-line errors stay one record and
+# subshells share the stage) once init_log opens it, else buffered in
+# EARLY_LOG_LINES until then.
+log_record() {
+  local level="$1" ts=""
+  shift
+  TZ=UTC printf -v ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1
+  if [[ -n ${LOG_STAGE} ]]; then
+    printf '%s\t%s\t%s\0' "${ts}" "${level}" "$*" >>"${LOG_STAGE}" 2>/dev/null || true
+  else
+    EARLY_LOG_LINES+=("${ts}"$'\t'"${level}"$'\t'"$*")
+  fi
+}
+
 # The colour codes expanded, the message as given: text from a download
-# or a program's output never has its escapes turned into codes.
-log_info() { printf '%b[INFO]%b %s\n' "${BLUE}" "${NC}" "$*" >&2; }
-log_success() { printf '%b[SUCCESS]%b %s\n' "${GREEN}" "${NC}" "$*" >&2; }
-log_warn() { printf '%b[WARN]%b %s\n' "${YELLOW}" "${NC}" "$*" >&2; }
-log_error() { printf '%b[ERROR]%b %s\n' "${RED}" "${NC}" "$*" >&2; }
-# The installer's own detail lines, shown with -v (sb setup has no
-# verbose mode, so -v stays here).
+# or a program's output never has its escapes turned into codes. Every
+# message is also recorded in the run log; detail lines go only there,
+# matching sb's run log (crates/cli-core/src/log.rs).
+log_info() {
+  log_record INFO "$*"
+  printf '%b[INFO]%b %s\n' "${BLUE}" "${NC}" "$*" >&2
+}
+log_success() {
+  log_record INFO "$*"
+  printf '%b[SUCCESS]%b %s\n' "${GREEN}" "${NC}" "$*" >&2
+}
+log_warn() {
+  log_record WARN "$*"
+  printf '%b[WARN]%b %s\n' "${YELLOW}" "${NC}" "$*" >&2
+}
+log_error() {
+  log_record ERROR "$*"
+  printf '%b[ERROR]%b %s\n' "${RED}" "${NC}" "$*" >&2
+}
 log_detail() {
-  if [[ ${VERBOSE_MODE} == true ]]; then
-    log_info "$@"
+  log_record DEBUG "$*"
+}
+
+# Safely open `${LOG_DIR}/sb.log` with the same checks as sb's
+# `RunLog::open` (crates/cli-core/src/log.rs) using python3's stdlib
+# `os` and `stat` (https://docs.python.org/3/library/os.html#os.open):
+# no `..`, owned root-only 0700 directory (locking down only when it
+# holds nothing but sb's logs), `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`
+# openat on `sb.log`, regular file owned by euid with nlink == 1, and
+# single-line control-character escaping. Prints `<run_id>\t<log_file>`
+# on stdout when it succeeds.
+sb_log_append() { # log_dir run_id [stage_file]
+  python3 -I -c '
+import errno
+import os
+import pathlib
+import stat
+import sys
+import time
+
+raw_dir = sys.argv[1]
+run_id = sys.argv[2]
+stage_path = sys.argv[3] if len(sys.argv) > 3 else ""
+
+def fail(msg: str) -> None:
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+if not raw_dir:
+    fail("empty log directory; not logging there")
+
+parts = pathlib.PurePosixPath(raw_dir).parts
+if ".." in parts:
+    fail(f"{raw_dir} names a parent directory (..); not logging there")
+dir_path = str(pathlib.PurePosixPath(*parts)) if parts else "."
+euid = os.geteuid()
+
+try:
+    os.lstat(dir_path)
+except FileNotFoundError:
+    try:
+        os.makedirs(dir_path, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        fail(str(exc))
+except OSError as exc:
+    fail(str(exc))
+
+try:
+    lmeta = os.lstat(dir_path)
+except OSError as exc:
+    fail(str(exc))
+
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+is_link = stat.S_ISLNK(lmeta.st_mode)
+if is_link:
+    if lmeta.st_uid != euid:
+        fail(f"{dir_path} is a link of another user; not logging there")
+elif stat.S_ISDIR(lmeta.st_mode):
+    dir_flags |= os.O_NOFOLLOW
+else:
+    fail(f"{dir_path} is not a directory; not logging there")
+
+try:
+    dir_fd = os.open(dir_path, dir_flags)
+except OSError as exc:
+    fail(str(exc))
+
+def holds_only_sb_logs(fd: int) -> bool:
+    for name in os.listdir(fd):
+        if not (name == "sb.log" or name.startswith(("sb.log.", "sb.log-"))):
+            return False
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != euid:
+            return False
+    return True
+
+try:
+    if is_link:
+        again = os.lstat(dir_path)
+        if (again.st_dev, again.st_ino) != (lmeta.st_dev, lmeta.st_ino) or again.st_uid != euid:
+            fail(f"{dir_path} changed while it was opened; not logging there")
+    dmeta = os.fstat(dir_fd)
+    if dmeta.st_uid != euid:
+        fail(f"{dir_path} belongs to another user; not logging there")
+    if stat.S_IMODE(dmeta.st_mode) != 0o700:
+        if not holds_only_sb_logs(dir_fd):
+            fail(f"{dir_path} holds files that are not sb logs; not making it root-only")
+        os.fchmod(dir_fd, 0o700)
+        if not holds_only_sb_logs(dir_fd):
+            fail(f"{dir_path} changed while it was made root-only; not logging there")
+    log_flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_APPEND
+        | os.O_NOFOLLOW
+        | os.O_NONBLOCK
+        | os.O_NOCTTY
+        | os.O_CLOEXEC
+    )
+    try:
+        log_fd = os.open("sb.log", log_flags, 0o644, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENXIO, errno.EISDIR):
+            fail(f"{dir_path} has an sb.log that is not a regular file; not logging there")
+        fail(str(exc))
+    try:
+        fmeta = os.fstat(log_fd)
+        if not stat.S_ISREG(fmeta.st_mode):
+            fail(f"{dir_path} has an sb.log that is not a regular file; not logging there")
+        if fmeta.st_uid != euid:
+            fail(f"{dir_path} has an sb.log of another user; not logging there")
+        if fmeta.st_nlink != 1:
+            fail(f"{dir_path} has an sb.log with other links; not logging there")
+        if not run_id:
+            val = (time.time_ns() ^ os.getpid()) & 0xFFFFFFFFFFFFFFFF
+            run_id = f"{val:016x}"
+        if stage_path and os.path.exists(stage_path):
+            with open(stage_path, "rb") as sf:
+                raw = sf.read()
+            lines = []
+            for rec in raw.split(b"\x00"):
+                if not rec:
+                    continue
+                decoded = rec.decode("utf-8", errors="replace")
+                parts_rec = decoded.split("\t", 2)
+                if len(parts_rec) != 3:
+                    continue
+                ts, level, msg = parts_rec
+                clean = "".join(
+                    ascii(ch)[1:-1]
+                    if (
+                        ord(ch) < 0x20
+                        or ord(ch) == 0x7F
+                        or 0x80 <= ord(ch) <= 0x9F
+                        or ch in ("\u2028", "\u2029")
+                    )
+                    else ch
+                    for ch in msg
+                )
+                lines.append(f"{ts} {level:>5} run{{run={run_id}}}: install: {clean}\n")
+            if lines:
+                payload = "".join(lines).encode("utf-8")
+                view = memoryview(payload)
+                while view:
+                    written = os.write(log_fd, view)
+                    view = view[written:]
+    finally:
+        os.close(log_fd)
+except OSError as exc:
+    fail(str(exc))
+finally:
+    os.close(dir_fd)
+
+log_path = os.path.join(dir_path, "sb.log")
+print(f"{run_id}\t{log_path}")
+' "$1" "$2" "${3-}" </dev/null
+}
+
+# Open the run log once TEMP_DIR and python3 are ready; an unopenable
+# log is only a warning and never blocks the install.
+init_log() {
+  local stage="${TEMP_DIR}/run.log" result="" err_file="${TEMP_DIR}/log.err"
+  local log_file="" entry ts=""
+  TZ=UTC printf -v ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1
+  printf '%s\tINFO\trun started command="install.sh"\0' "${ts}" >"${stage}"
+  for entry in "${EARLY_LOG_LINES[@]}"; do
+    printf '%s\0' "${entry}" >>"${stage}"
+  done
+  EARLY_LOG_LINES=()
+  if result=$(sb_log_append "${LOG_DIR}" "" "${stage}" 2>"${err_file}"); then
+    IFS=$'\t' read -r RUN_ID log_file <<<"${result}"
+    LOG_STAGE="${stage}"
+    LOG_POINTER="${log_file} (run ${RUN_ID})"
+    : >"${LOG_STAGE}"
+  else
+    local err_msg=""
+    err_msg=$(tr '\n' ' ' <"${err_file}")
+    err_msg="${err_msg% }"
+    log_warn "no run log this time (${err_msg})"
+    rm -f -- "${stage}"
+  fi
+  rm -f -- "${err_file}"
+  if [[ ${VERBOSE_GIVEN} == true ]]; then
+    if [[ -n ${LOG_POINTER} ]]; then
+      log_info "-v isn't needed: installer logs full detail to ${LOG_POINTER}"
+    else
+      log_info "-v isn't needed: installer has no verbose output"
+    fi
+  fi
+}
+
+# Append staged log records to sb.log and clear the stage. A failed
+# write (full disk, removed dir) never aborts the install.
+flush_log() {
+  [[ -n ${LOG_POINTER} && -n ${LOG_STAGE} && -s ${LOG_STAGE} ]] || return 0
+  if sb_log_append "${LOG_DIR}" "${RUN_ID}" "${LOG_STAGE}" >/dev/null 2>&1; then
+    : >"${LOG_STAGE}" 2>/dev/null || true
   fi
 }
 
@@ -206,9 +447,12 @@ check_dependencies() {
   else
     missing_deps+=("curl or wget")
   fi
-  # python3 reads the release JSON; every Ubuntu server release has it
-  # (the live-server manifests of 22.04, 24.04 and 26.04 list it).
-  for cmd in file mktemp install python3 sha256sum; do
+  # python3 reads the release JSON and checks the downloaded ELF header;
+  # every Ubuntu server release has it (the live-server manifests of
+  # 22.04, 24.04 and 26.04 list it, and minimal cloud images include it).
+  # `file` is omitted on minimal Ubuntu images and installed later by
+  # `sb setup`.
+  for cmd in mktemp install python3 sha256sum; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
       missing_deps+=("${cmd}")
     fi
@@ -354,7 +598,8 @@ get_latest_version() {
     pick=highest_release
   fi
   local fallback="" proxy_error="" github_error=""
-  # A failed fetch's error is shown with -v, and on the final failure.
+  # A failed fetch's error is recorded in the run log, and printed on
+  # stderr on the final failure.
   if ! release=$(release_from "https://svm.saltbox.dev/version?url=${github_api_url}" "${pick}"); then
     proxy_error=${release}
     release=""
@@ -427,6 +672,52 @@ download_binary() {
   echo "${temp_binary}"
 }
 
+# Whether `$1` is a 64-bit little-endian x86-64 ELF executable or PIE
+# (`ET_EXEC` or `ET_DYN`), printing a short description on stdout and
+# returning non-zero otherwise. Reads only the 64-byte `Elf64_Ehdr`
+# header (elf(5): https://man7.org/linux/man-pages/man5/elf.5.html)
+# with python3's stdlib `struct` module
+# (https://docs.python.org/3/library/struct.html), isolated (-I) from
+# the environment and the working directory, matching sb-release's
+# `check_elf`: `file(1)` is not installed on minimal Ubuntu cloud images.
+check_elf_x86_64() {
+  python3 -I -c '
+import struct
+import sys
+
+try:
+    with open(sys.argv[1], "rb") as f:
+        header = f.read(64)
+except OSError as exc:
+    print(str(exc))
+    sys.exit(1)
+
+if len(header) < 64 or header[:4] != b"\x7fELF":
+    print("not an ELF file")
+    sys.exit(1)
+
+ei_class, ei_data, ei_version = header[4], header[5], header[6]
+if ei_class != 2 or ei_data != 1 or ei_version != 1:
+    print(
+        f"unsupported ELF header (class={ei_class}, data={ei_data}, version={ei_version})"
+    )
+    sys.exit(1)
+
+e_type, e_machine = struct.unpack("<HH", header[16:20])
+if e_machine != 62:
+    print(f"ELF 64-bit LSB, unsupported machine ({e_machine}, expected x86-64)")
+    sys.exit(1)
+
+if e_type == 2:
+    print("ELF 64-bit LSB executable, x86-64")
+elif e_type == 3:
+    print("ELF 64-bit LSB pie executable, x86-64")
+else:
+    print(f"ELF 64-bit LSB, unsupported type ({e_type})")
+    sys.exit(1)
+' "$1" </dev/null
+}
+
 # The download is of a sane size, its SHA-256 is the release asset's
 # digest (checked before anything parses it, makes it executable or runs
 # it), it is an x86-64 ELF executable, and its `version` reports the tag
@@ -466,10 +757,9 @@ verify_binary() {
     exit 1
   fi
   log_detail "SHA-256: ${actual_digest}"
-  file_type=$(file -b "${binary_path}")
-  if [[ ! ${file_type} =~ ELF\ 64-bit.*executable.*x86-64 ]]; then
+  if ! file_type=$(check_elf_x86_64 "${binary_path}" 2>&1); then
     log_error "Downloaded file is not a valid Linux executable"
-    log_error "File type: ${file_type}"
+    log_error "File type: ${file_type:-unknown}"
     exit 1
   fi
   log_detail "File type: ${file_type}"
@@ -586,9 +876,11 @@ install_binary() {
 run_setup() {
   local status=0
   log_info "Running setup command..."
+  flush_log
   echo "" >&2
   "${INSTALL_PATH}" setup -b "${BRANCH}" </dev/null || status=$?
   if [[ ${status} -ne 0 ]]; then
+    SETUP_FAILED=true
     log_error "Setup command failed"
     exit "${status}"
   fi
@@ -602,7 +894,6 @@ Usage: $0 [OPTIONS]
 
 Options:
   -b <branch>        Saltbox branch to install (default: master)
-  -v, --verbose      Show the installer's own detail lines
   --force-curl       Force using curl for downloads
   --force-wget       Force using wget for downloads
   --repair           Restore only the sb binary on an existing installation
@@ -625,7 +916,9 @@ parse_args() {
         shift 2
         ;;
       -v | --verbose)
-        VERBOSE_MODE=true
+        # Accepted for compatibility (hidden from usage, never passed to
+        # sb setup); full detail is always written to sb.log.
+        VERBOSE_GIVEN=true
         shift
         ;;
       --force-curl)
@@ -668,6 +961,7 @@ main() {
   check_ubuntu_support
   check_dependencies
   initialize_temp_dir
+  init_log
   log_info "Fetching latest release information..."
   release=$(get_latest_version)
   read -r version digest <<<"${release}"

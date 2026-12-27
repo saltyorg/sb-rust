@@ -1918,16 +1918,18 @@ sb-go's `install.sh` plus `-b` (decided.md G-Q5):
   that breaks after part of the body arrived is a failure, its partial
   body never parsed), exit 1 when neither gives one (the maintainer,
   2026-12-13), naming each failed transfer's own error (curl's or
-  wget's), the proxy's also with `-v` when GitHub then answers
-  (2026-12-17); the download from
+  wget's), with the proxy's error also recorded in the run log when
+  GitHub then answers; the download from
   `https://github.com/saltyorg/<repo>/releases/download/<tag>/<asset>`
   only (decided.md D-Q2), retried, then the size check, the download's
   SHA-256 against the release asset's `digest` from the same release
   JSON as the tag (checked before anything parses the file, makes it
   executable or runs it; a release without one is refused), the ELF
-  check, and `sb version` matching the tag; the release JSON is read
-  with python3's `json` module, never matched as text (python3 is on
-  every supported Ubuntu server release); `--repair` refuses a release
+  check (the 64-byte `Elf64_Ehdr` header checked with python3's `struct`
+  module rather than `file(1)`, which minimal Ubuntu cloud images omit),
+  and `sb version` matching the tag; the release JSON is read with
+  python3's `json` module, never matched as text (python3 is on every
+  supported Ubuntu server release); `--repair` refuses a release
   older than the installed `sb version` (a proxy can't roll a host
   back), except a prerelease going to the release channel, as `sb
   self-update --channel release` does; the binary is staged beside the
@@ -1936,12 +1938,18 @@ sb-go's `install.sh` plus `-b` (decided.md G-Q5):
   assets wait for Saltbox to support arm64), and `--beta` installs the
   `_beta` asset of the highest release, prereleases included
   (maintainer, 2026-11-18; release spec, "Release channels");
-- options: sb-go's `-v/--verbose`, `--force-curl`, `--force-wget`,
-  `--repair`, `-h/--help`, plus `-b <branch>` (from the served
-  `sb_install.sh`), passed to `sb setup -b <branch>` as one argument;
-- `-v` makes the script's own lines verbose and is **not** passed to `sb
-  setup` (sb has no verbose mode; the served script's `-v` is why setup
-  keeps it hidden);
+- options: sb-go's `--force-curl`, `--force-wget`, `--repair`,
+  `-h/--help`, plus `-b <branch>` (from the served `sb_install.sh`),
+  passed to `sb setup -b <branch>` as one argument;
+- installer detail lines (platform, download tool, fallback proxy error,
+  download URL, binary size, SHA-256, ELF type, version output,
+  installed version) are logged to `${SB_LOG_DIR:-/var/log/sb}/sb.log`
+  with a run id and the same safe open checks as `sb` (`RunLog::open`),
+  and failures before `sb setup` print `details: <file> (run <id>)` on
+  stderr; `-v/--verbose` is accepted hidden from usage with a one-line
+  notice pointing at the run log and is **not** passed to `sb setup`
+  (sb has no verbose mode; the served script's `-v` is why setup keeps
+  it hidden);
 - `sb setup` runs attached to the terminal, never captured; nothing
   reads stdin; the script exits non-zero on any failure, so `&& cd
   /srv/git/saltbox` only runs after success;
