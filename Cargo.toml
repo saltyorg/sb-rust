@@ -169,7 +169,7 @@ siphasher = "1.0.4"
 # https://docs.rs/foldhash/0.2.0/foldhash/fast/struct.RandomState.html
 foldhash = "0.2.0"
 # Data payload decompression: one crate per algorithm, all pure Rust.
-lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "safe-decode"] }
+lz4_flex = { version = "1.0.0", default-features = false, features = ["std", "safe-decode"] }
 # 0.9.1 fixes RUSTSEC-2026-0344 (decompression bomb).
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # Without `optimization` it is forbid(unsafe_code); its reader takes a
