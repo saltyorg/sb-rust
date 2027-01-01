@@ -76,10 +76,10 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # The test fakes' handler panics, caught as an answer naming the panic
 # (sb-docker's `testing`); a copy beside the 0.6 reqwest brings.
 tower-http = { version = "0.7.0", default-features = false, features = ["catch-panic"] }
-saphyr = { version = "0.4.0", default-features = false }
+saphyr = { version = "0.5.0", default-features = false }
 # Every config file's events; Saltbox's schema files are read from them
 # into their typed rules by sb-config (ADR-028).
-saphyr-parser = "0.4.0"
+saphyr-parser = "0.5.0"
 # Schema `pattern` rules (config spec).
 regex = "1.13.1"
 # Its parser, for a pattern error's reason on one line (regex's own
@@ -88,7 +88,7 @@ regex-syntax = { version = "0.8.11", default-features = false, features = ["std"
 # boxes' replace rules (boxes spec, Tech Stack): lookaround and
 # backreferences as PCRE2 has them, the rest on regex's engine; without
 # the variable-lookbehinds feature.
-fancy-regex = { version = "0.21.0", default-features = false, features = ["std", "unicode", "perf"] }
+fancy-regex = { version = "0.22.0", default-features = false, features = ["std", "unicode", "perf"] }
 # Time zone files, parsed as found (`TimeZone::tzif`): no embedded
 # database and no lookup of its own (config spec, decision 7).
 jiff = { version = "1.0.0", default-features = false, features = ["std"] }
